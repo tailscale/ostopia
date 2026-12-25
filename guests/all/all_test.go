@@ -47,16 +47,16 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 
 	// Verify key short aliases resolve cleanly.
 	aliasChecks := map[string]string{
-		"ubuntu":          "linux-ubuntu-24.04-amd64",
-		"ubuntu-26.04":    "linux-ubuntu-26.04-amd64",
-		"ubuntu-arm64":    "linux-ubuntu-24.04-arm64",
-		"alpine":          "linux-alpine-3.25-amd64",
-		"windows":         "windows-server-2022-amd64",
-		"windows-2025":    "windows-server-2025-amd64",
-		"linux-s390x":     "linux-ubuntu-26.04-s390x",
-		"9front":          "plan9-9front-amd64",
-		"plan9":           "plan9-9legacy-386",
-		"hurd":            "hurd-debian-2025-amd64",
+		"ubuntu":       "linux-ubuntu-24.04-amd64",
+		"ubuntu-26.04": "linux-ubuntu-26.04-amd64",
+		"ubuntu-arm64": "linux-ubuntu-24.04-arm64",
+		"alpine":       "linux-alpine-3.25-amd64",
+		"windows":      "windows-server-2022-amd64",
+		"windows-2025": "windows-server-2025-amd64",
+		"linux-s390x":  "linux-ubuntu-26.04-s390x",
+		"9front":       "plan9-9front-amd64",
+		"plan9":        "plan9-9legacy-386",
+		"hurd":         "hurd-debian-2025-amd64",
 	}
 	for alias, wantID := range aliasChecks {
 		b := r.Lookup(alias)
