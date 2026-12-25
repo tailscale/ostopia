@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package image defines OStopia's structured guest image labels ([Spec]),
-// manifest metadata ([Manifest]), and local/S3 image resolution.
+// manifest metadata ([Manifest]), and image resolution.
+//
+// This package depends only on the Go standard library. For S3 resolution, see
+// [github.com/tailscale/ostopia/image/images3].
 //
 // By default, built images are laid out under:
 //
@@ -17,11 +20,13 @@
 package image
 
 import (
+	"context"
 	jsonv1 "encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,7 +34,7 @@ import (
 	"time"
 )
 
-// Image holds the resolved on-host paths (or S3 keys) for a VM image.
+// Image holds the resolved on-host paths (or remote keys) for a VM image.
 type Image struct {
 	Disk        string
 	Kernel      string
@@ -107,6 +112,17 @@ func channelOf(name string, m *Manifest) Channel {
 	return byName
 }
 
+// Store is a read-only image storage backend (such as S3 or an HTTP mirror)
+// used by [ResolveVersionFrom] and [ResolveVersionFromAt].
+type Store interface {
+	// ListDirs returns the immediate subdirectory names under parent.
+	ListDirs(ctx context.Context, parent string) ([]string, error)
+	// ListFiles returns the immediate file names inside dir.
+	ListFiles(ctx context.Context, dir string) ([]string, error)
+	// ReadFile reads the contents of the file at key.
+	ReadFile(ctx context.Context, key string) ([]byte, error)
+}
+
 // ResolveVersion resolves the image for spec and version under root/<spec.ID()>.
 func ResolveVersion(root string, spec Spec, version Version) (*Image, error) {
 	return ResolveVersionAt(filepath.Join(root, spec.ID()), version)
@@ -146,6 +162,62 @@ func ResolveVersionAt(parentDir string, version Version) (*Image, error) {
 	}
 
 	return nil, fmt.Errorf("%w: no valid image in %s for version %q", ErrImageNotFound, parentDir, version)
+}
+
+// ResolveVersionFrom resolves the image for spec and version from store under
+// "<spec.ID()>/". Returned Image paths hold slash-separated keys.
+func ResolveVersionFrom(ctx context.Context, store Store, spec Spec, version Version) (*Image, error) {
+	return ResolveVersionFromAt(ctx, store, spec.ID(), version)
+}
+
+// ResolveVersionFromAt resolves the newest valid image matching version from
+// store under prefix. Returned Image paths hold slash-separated keys.
+func ResolveVersionFromAt(ctx context.Context, store Store, prefix string, version Version) (*Image, error) {
+	if _, ok := ParseVersion(string(version)); !ok {
+		return nil, fmt.Errorf("invalid image version %q", version)
+	}
+	wantChannel, wantDir := version.channel(), version.dirName()
+
+	parent := strings.Trim(prefix, "/")
+	var dirs []string
+	if wantDir != "" {
+		dirs = []string{wantDir}
+	} else {
+		all, err := store.ListDirs(ctx, parent)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range all {
+			if name == "" || channelOfName(name) != wantChannel {
+				continue
+			}
+			dirs = append(dirs, name)
+		}
+		slices.SortFunc(dirs, func(a, b string) int {
+			return strings.Compare(b, a)
+		})
+	}
+
+	for _, dir := range dirs {
+		dirKey := path.Join(parent, dir)
+		files, err := store.ListFiles(ctx, dirKey)
+		if err != nil || !slices.Contains(files, "manifest.json") {
+			continue
+		}
+		manifestBytes, err := store.ReadFile(ctx, path.Join(dirKey, "manifest.json"))
+		if err != nil {
+			continue
+		}
+		img, err := loadImage(dirKey, dir, manifestBytes, func(file string) bool {
+			return slices.Contains(files, file)
+		}, path.Join)
+		if err != nil || channelOf(dir, img.Manifest) != wantChannel {
+			continue
+		}
+		return img, nil
+	}
+
+	return nil, fmt.Errorf("%w: no valid image under %s for version %q", ErrImageNotFound, parent, version)
 }
 
 // LoadDir loads and validates the image in a version directory containing
