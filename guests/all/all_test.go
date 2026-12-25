@@ -1,0 +1,103 @@
+// Copyright (c) Tailscale Inc & AUTHORS
+// SPDX-License-Identifier: BSD-3-Clause
+
+package all
+
+import (
+	"bytes"
+	"path/filepath"
+	"testing"
+
+	"github.com/tailscale/ostopia"
+	"github.com/tailscale/ostopia/buildy"
+	"github.com/tailscale/ostopia/image"
+)
+
+func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
+	r := NewRegistry(nil)
+	wantIDs := []string{
+		"android-blissos-20.2-amd64",
+		"freebsd-15.0-amd64",
+		"haiku-r1beta6-amd64",
+		"hostkernel-nitro-6.18-amd64",
+		"illumos-omnios-r151060-amd64",
+		"linux-alpine-3.25-amd64",
+		"linux-arch-rolling-amd64",
+		"linux-fedora-45-amd64",
+		"linux-nixos-26.11-amd64",
+		"linux-openwrt-25.12-amd64",
+		"linux-rocky-8-amd64",
+		"linux-ubuntu-24.04-amd64",
+		"linux-ubuntu-24.04-arm64",
+		"linux-ubuntu-26.04-amd64",
+		"linux-ubuntu-26.04-arm64",
+		"linux-ubuntu-26.04-s390x",
+		"linux-void-rolling-amd64",
+		"openbsd-8.0-amd64",
+		"plan9-9front-amd64",
+		"plan9-9legacy-386",
+		"windows-server-2022-amd64",
+		"windows-server-2025-amd64",
+	}
+
+	gotIDs := r.IDs()
+	if len(gotIDs) != len(wantIDs) {
+		t.Fatalf("registered %d builders (%v), want %d (%v)", len(gotIDs), gotIDs, len(wantIDs), wantIDs)
+	}
+
+	// Verify key short aliases resolve cleanly.
+	aliasChecks := map[string]string{
+		"ubuntu":          "linux-ubuntu-24.04-amd64",
+		"ubuntu-26.04":    "linux-ubuntu-26.04-amd64",
+		"ubuntu-arm64":    "linux-ubuntu-24.04-arm64",
+		"alpine":          "linux-alpine-3.25-amd64",
+		"windows":         "windows-server-2022-amd64",
+		"windows-2025":    "windows-server-2025-amd64",
+		"linux-s390x":     "linux-ubuntu-26.04-s390x",
+		"9front":          "plan9-9front-amd64",
+		"plan9":           "plan9-9legacy-386",
+		"nitrohostkernel": "hostkernel-nitro-6.18-amd64",
+	}
+	for alias, wantID := range aliasChecks {
+		b := r.Lookup(alias)
+		if b == nil || b.Spec().ID() != wantID {
+			t.Errorf("Lookup(%q) = %v, want %q", alias, b, wantID)
+		}
+	}
+
+	// Verify filtering by arch.
+	if got := r.Matching(image.Filter{OS: "linux", Distro: "ubuntu", Arch: "arm64"}); len(got) != 2 {
+		t.Fatalf("Matching(linux/ubuntu/arm64) = %d, want 2", len(got))
+	}
+
+	cfg, err := (ostopia.Config{
+		OutputRoot: filepath.Join(t.TempDir(), "output"),
+		CacheRoot:  filepath.Join(t.TempDir(), "cache"),
+	}).Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range wantIDs {
+		builder := r.Lookup(id)
+		if builder == nil {
+			t.Fatalf("missing builder %q", id)
+		}
+		if _, err := image.ParseSpec(id); err != nil {
+			t.Errorf("ParseSpec(%q): %v", id, err)
+		}
+		b := buildy.New()
+		if err := builder.Register(b, cfg); err != nil {
+			t.Fatalf("builder %q Register: %v", id, err)
+		}
+		for _, target := range []string{"build", "push"} {
+			if b.Lookup(target) == nil {
+				t.Errorf("builder %q missing standard target %q", id, target)
+			}
+		}
+		var buf bytes.Buffer
+		if err := b.PrintGraph(&buf, []string{"push"}, true); err != nil {
+			t.Errorf("builder %q PrintGraph(push): %v", id, err)
+		}
+	}
+}

@@ -1,0 +1,85 @@
+// Copyright (c) Tailscale Inc & AUTHORS
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Package all registers all built-in OStopia VM image builders into an
+// [*ostopia.Registry].
+//
+// Callers that want to attach repository-specific components (such as Nix,
+// Terraform, pnpm, or CLI tool caches) to the Ubuntu builders pass a
+// CustomizeUbuntu callback to [RegisterAll] or [NewRegistry].
+package all
+
+import (
+	"github.com/tailscale/ostopia"
+	"github.com/tailscale/ostopia/guests/android"
+	"github.com/tailscale/ostopia/guests/cloudinit"
+	"github.com/tailscale/ostopia/guests/haiku"
+	"github.com/tailscale/ostopia/guests/ninefront"
+	"github.com/tailscale/ostopia/guests/nitrohostkernel"
+	"github.com/tailscale/ostopia/guests/nixos"
+	"github.com/tailscale/ostopia/guests/openbsd"
+	"github.com/tailscale/ostopia/guests/openwrt"
+	"github.com/tailscale/ostopia/guests/plan9"
+	"github.com/tailscale/ostopia/guests/ubuntu"
+	"github.com/tailscale/ostopia/guests/void"
+	"github.com/tailscale/ostopia/guests/windows"
+)
+
+// Options customizes how [RegisterAll] constructs built-in builders.
+type Options struct {
+	// CustomizeUbuntu, if non-nil, is called for every Ubuntu builder after
+	// default generic components are registered so callers can attach their
+	// own component policy via ub.AddComponent(...).
+	CustomizeUbuntu func(ub *ubuntu.Builder)
+
+	// BareUbuntu, when true, constructs Ubuntu builders with [ubuntu.New]
+	// (no default components) instead of [ubuntu.NewDefault], giving
+	// CustomizeUbuntu full control over every component.
+	BareUbuntu bool
+}
+
+// RegisterAll registers all built-in OStopia builders into r.
+func RegisterAll(r *ostopia.Registry, opts *Options) {
+	var o Options
+	if opts != nil {
+		o = *opts
+	}
+	for _, uo := range []ubuntu.Options{
+		ubuntu.Ubuntu2404AMD64(),
+		ubuntu.Ubuntu2404ARM64(),
+		ubuntu.Ubuntu2604AMD64(),
+		ubuntu.Ubuntu2604ARM64(),
+	} {
+		var ub *ubuntu.Builder
+		if o.BareUbuntu {
+			ub = ubuntu.New(uo)
+		} else {
+			ub = ubuntu.NewDefault(uo)
+		}
+		if o.CustomizeUbuntu != nil {
+			o.CustomizeUbuntu(ub)
+		}
+		r.Register(ub)
+	}
+
+	r.Register(windows.New2022())
+	r.Register(windows.New2025())
+	cloudinit.RegisterAll(r)
+	r.Register(openbsd.New())
+	r.Register(nixos.New())
+	r.Register(void.New())
+	r.Register(openwrt.New())
+	r.Register(plan9.New())
+	r.Register(ninefront.New())
+	r.Register(haiku.New())
+	r.Register(android.New())
+	r.Register(nitrohostkernel.New())
+}
+
+// NewRegistry returns a new [*ostopia.Registry] populated with all built-in
+// OStopia builders.
+func NewRegistry(opts *Options) *ostopia.Registry {
+	r := ostopia.NewRegistry()
+	RegisterAll(r, opts)
+	return r
+}
