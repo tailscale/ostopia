@@ -9,6 +9,7 @@ require (
 	github.com/aws/smithy-go v1.28.5
 	github.com/tailscale/tb v0.0.0-20261218174625-9ee9b01ef4ad
 	golang.org/x/crypto v0.61.0
+	golang.org/x/sync v0.25.0
 	tailscale.com v1.107.0-pre.0.20261223010419-71dd0c84df5f
 )
 

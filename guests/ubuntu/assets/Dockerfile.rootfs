@@ -1,0 +1,16 @@
+# Dockerfile.rootfs defines the lightweight container environment used to run
+# debootstrap and provision.sh for the Ubuntu 24.04 Firecracker base rootfs.
+FROM ubuntu:24.04
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    eatmydata \
+    debootstrap \
+    curl \
+    ca-certificates \
+    gnupg \
+    zstd \
+    rsync \
+    && rm -rf /var/lib/apt/lists/*

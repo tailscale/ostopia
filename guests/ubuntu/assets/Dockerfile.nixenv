@@ -1,0 +1,19 @@
+# Dockerfile.nixenv builds a lightweight container with nix pre-installed,
+# used by component-nix.sh to build the nix component tarball.
+# The corp repo and nix store are bind-mounted at runtime.
+FROM ubuntu:24.04
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+    curl xz-utils sudo ca-certificates zstd squashfs-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create the ubuntu user with uid/gid 1234 (not 1000) to avoid
+# depending on the build host's uid.
+# Delete any existing ubuntu user/group from the base image, then
+# recreate with our explicit uid/gid.
+RUN (userdel -r ubuntu 2>/dev/null; groupdel ubuntu 2>/dev/null; true) \
+    && groupadd -g 1234 ubuntu \
+    && useradd -m -s /bin/bash -u 1234 -g 1234 ubuntu

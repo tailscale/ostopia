@@ -1,0 +1,135 @@
+# kernel-config-additions holds the guest kernel options that we add to
+# kernel-config.
+#
+# kernel-config is an unchanged copy of Firecracker's guest config,
+# resources/guest_configs/microvm-kernel-ci-x86_64-6.18.config at
+# Firecracker v1.18.0 (eaf83bb718a559d324613d566eaf776b31a62340). Do not
+# edit kernel-config. To upgrade it, copy a new Firecracker config over it.
+#
+# The build-env Dockerfile appends this file to kernel-config and runs
+# "make olddefconfig". Values here override the values in kernel-config.
+# The build fails if an option line here ("CONFIG_X=..." or "# CONFIG_X is
+# not set") is not in the final .config, for example because an option has
+# unmet dependencies or a new name.
+#
+# Some options here are already set in kernel-config. Keep them here, so
+# that a new kernel-config cannot remove an option that we need.
+
+# To make Docker work:
+CONFIG_IP_NF_RAW=y
+
+# To make it possible to mount NFS volumes:
+CONFIG_NFS_FS=y
+CONFIG_NFS_V3=y
+CONFIG_NFS_USE_KERNEL_DNS=y
+CONFIG_NFS_DISABLE_UDP_SUPPORT=y
+CONFIG_LOCKD=y
+CONFIG_NFS_COMMON=y
+CONFIG_GRACE_PERIOD=y
+
+# To make kind (Kubernetes-in-Docker) clusters work:
+#
+# iptables extensions that kube-proxy and kindnet install inside the kind
+# node (without these, "Extension X revision 0 not supported, missing
+# kernel module" stops rule installation):
+CONFIG_NETFILTER_XT_MATCH_COMMENT=y
+CONFIG_NETFILTER_XT_MATCH_STATISTIC=y
+CONFIG_NETFILTER_XT_MATCH_MULTIPORT=y
+CONFIG_NETFILTER_XT_MATCH_STATE=y
+CONFIG_NETFILTER_XT_MATCH_MARK=y
+CONFIG_NETFILTER_XT_TARGET_MARK=y
+CONFIG_NETFILTER_XT_MATCH_CONNMARK=y
+CONFIG_NETFILTER_XT_TARGET_CONNMARK=y
+CONFIG_NETFILTER_XT_MATCH_RECENT=y
+CONFIG_NETFILTER_XT_MATCH_OWNER=y
+CONFIG_NETFILTER_XT_MATCH_PHYSDEV=y
+CONFIG_NETFILTER_XT_MATCH_NFACCT=y
+CONFIG_IP_SET=y
+#
+# IPv6 netfilter (kind runs "docker network create --ipv6" for its default
+# bridge; without these Docker fails with "ip6tables: Protocol not
+# supported"):
+CONFIG_NF_DEFRAG_IPV6=y
+CONFIG_NF_REJECT_IPV6=y
+CONFIG_NF_LOG_IPV6=y
+CONFIG_IP6_NF_IPTABLES=y
+CONFIG_IP6_NF_FILTER=y
+CONFIG_IP6_NF_MANGLE=y
+CONFIG_IP6_NF_RAW=y
+CONFIG_IP6_NF_NAT=y
+CONFIG_IP6_NF_TARGET_MASQUERADE=y
+CONFIG_IP6_NF_TARGET_REJECT=y
+#
+# CNI and container networking:
+CONFIG_VXLAN=y
+CONFIG_MACVLAN=y
+CONFIG_BRIDGE_NF_EBTABLES=y
+CONFIG_NF_CT_NETLINK=y
+# For kube-proxy nfacct metrics:
+CONFIG_NETFILTER_NETLINK_ACCT=y
+
+# To make the Tailscale k8s-operator ingress proxy work (containerboot
+# installs "iptables -t mangle -j TCPMSS --clamp-mss-to-pmtu" rules):
+CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
+
+# To support container images whose iptables uses the nft backend:
+CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_INET=y
+CONFIG_NFT_CT=y
+CONFIG_NFT_MASQ=y
+CONFIG_NFT_REDIR=y
+CONFIG_NFT_NAT=y
+CONFIG_NFT_REJECT=y
+CONFIG_NFT_COMPAT=y
+
+# The multi-gen LRU. Its thrashing prevention
+# (/sys/kernel/mm/lru_gen/min_ttl_ms) stays disabled, see
+# TestImageMinTTLWithDeferredWriteback and tailscale/corp#52822:
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+
+# To measure memory, CPU and I/O stalls (/proc/pressure/*):
+CONFIG_PSI=y
+# CONFIG_PSI_DEFAULT_DISABLED is not set
+
+# To initialize the struct pages of most guest RAM after SMP bringup, in
+# parallel on all vCPUs. This makes boot of large VMs much faster:
+CONFIG_DEFERRED_STRUCT_PAGE_INIT=y
+
+# ciguestlet boots the guest with "acpi=off", so the kernel cannot use ACPI
+# to find the virtio devices and CPUs. Firecracker also gives these on the
+# kernel command line (virtio_mmio.device=...) and in an MP table:
+CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y
+CONFIG_X86_MPPARSE=y
+
+# Options that the 6.8 kernel had, which Firecracker's config does not set:
+#
+# The BPF JIT, so that BPF programs (for example, the cgroup device filters
+# of systemd and Docker) do not run in the slower interpreter:
+CONFIG_BPF_JIT=y
+CONFIG_BPF_JIT_ALWAYS_ON=y
+#
+# MBR partition tables, for disk images with partitions on loop devices.
+# (Firecracker's own CI kernels also set this.)
+CONFIG_MSDOS_PARTITION=y
+#
+# Let block devices be mounted while they are open for writing, and the
+# reverse. Without this, "mount -o loop" in the guest (Ubuntu 24.04,
+# util-linux 2.39) fails with "already mounted or mount point busy".
+CONFIG_BLK_DEV_WRITE_MOUNTED=y
+
+# To boot as an AWS Nitro Sandbox (Firecracker with an "enclave" config). A
+# Nitro Sandbox boots a bzImage through UEFI with its EFI stub, and
+# enumerates its virtio devices on PCIe; it has no virtio-mmio. KVM guests
+# boot vmlinux directly, so the EFI stub does not change them. kernel-config
+# already sets the PCIe and virtio-pci options; keep them here so that a new
+# kernel-config cannot remove them. See
+# https://github.com/firecracker-microvm/firecracker/blob/main/docs/nitro-sandboxes/getting-started.md#guest-kernel
+CONFIG_PCI=y
+CONFIG_PCI_MSI=y
+CONFIG_PCIEPORTBUS=y
+CONFIG_HOTPLUG_PCI=y
+CONFIG_HOTPLUG_PCI_PCIE=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_EFI=y
+CONFIG_EFI_STUB=y

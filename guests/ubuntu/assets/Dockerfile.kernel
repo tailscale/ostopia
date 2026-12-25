@@ -1,0 +1,67 @@
+# Dockerfile.kernel builds the Firecracker guest Linux kernel (vmlinux for KVM
+# microVMs and bzImage with EFI stub for Nitro Sandboxes) from a verified
+# kernel.org release tarball.
+FROM ubuntu:24.04 AS env
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+WORKDIR /root
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    bison \
+    curl \
+    ca-certificates \
+    gpg \
+    xz-utils \
+    bc \
+    kmod \
+    cpio \
+    flex \
+    libncurses5-dev \
+    libelf-dev \
+    libssl-dev \
+    openssl \
+    libdw-dev \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM env AS kernelsum
+ARG KERNEL_SOURCE_VERSION
+COPY kernel.org-autosigner.asc sha256sums.asc /root/
+RUN test -n "$KERNEL_SOURCE_VERSION" \
+    && gpg --dearmor < kernel.org-autosigner.asc > kernel.org-autosigner.gpg \
+    && gpgv --keyring /root/kernel.org-autosigner.gpg --output sha256sums sha256sums.asc \
+    && tarball="linux-${KERNEL_SOURCE_VERSION}.tar.xz" \
+    && awk -v f="$tarball" '$2 == f' sha256sums > tarball.sha256 \
+    && if [ "$(wc -l < tarball.sha256)" != 1 ]; then \
+        echo "$tarball is not in kernel.org's signed sha256sums.asc" >&2; \
+        exit 1; \
+    fi
+
+FROM env
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG KERNEL_SOURCE_VERSION
+ENV KERNEL_SOURCE_VERSION=${KERNEL_SOURCE_VERSION}
+COPY --from=kernelsum /root/tarball.sha256 /root/
+RUN dir="https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_SOURCE_VERSION%%.*}.x" \
+    && tarball="linux-${KERNEL_SOURCE_VERSION}.tar.xz" \
+    && curl -fsSL --retry 3 -o "$tarball" "$dir/$tarball" \
+    && sha256sum -c tarball.sha256 \
+    && tar xf "$tarball" \
+    && rm "$tarball" tarball.sha256
+
+COPY kernel-config kernel-config-additions /root/
+WORKDIR "/root/linux-$KERNEL_SOURCE_VERSION"
+
+RUN cat /root/kernel-config /root/kernel-config-additions > .config \
+    && make olddefconfig \
+    && missing=$(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' /root/kernel-config-additions | grep -vxFf .config || true) \
+    && if [ -n "$missing" ]; then \
+        printf 'kernel-config-additions: not in .config after olddefconfig:\n%s\n' "$missing" >&2; \
+        exit 1; \
+    fi \
+    && make -j "$(nproc)" vmlinux bzImage \
+    && cp /root/linux-$KERNEL_SOURCE_VERSION/vmlinux /root/vmlinux \
+    && cp /root/linux-$KERNEL_SOURCE_VERSION/arch/x86/boot/bzImage /root/bzImage \
+    && make clean
