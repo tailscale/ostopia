@@ -1,0 +1,259 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  autounattend.xml — Windows unattended installation answer file.
+
+  This file drives a fully hands-free install of Windows Server 2022 or 2025 inside
+  a QEMU/KVM virtual machine. Windows Setup reads it automatically when it
+  is placed on a secondary CD-ROM (the "virtio" driver disc in our case) or
+  in the root of the install media.
+
+  == What is an answer file? ==
+
+  An "answer file" (or "unattend file") provides answers to every dialog
+  that Windows Setup would normally show: language, disk layout, product key,
+  EULA, account creation, etc. With a complete answer file the install runs
+  start-to-finish with zero human interaction.
+
+  == Configuration passes ==
+
+  Windows Setup runs through several ordered "passes". Each <settings pass="…">
+  block targets a specific phase:
+
+    1. windowsPE   — Runs inside the installer (WinPE). Handles locale,
+                     driver injection, disk partitioning, and image selection.
+    2. specialize  — Runs once after the image is applied to disk. Sets the
+                     computer name, timezone, and other machine-wide config.
+    3. oobeSystem  — Runs on first boot (Out-Of-Box Experience). Creates the
+                     admin account, skips all OOBE dialogs, and executes our
+                     first-logon provisioning commands.
+
+  == VirtIO drivers ==
+
+  QEMU presents disks and NICs as VirtIO devices, which Windows doesn't
+  include drivers for. The windowsPE pass loads drivers from the VirtIO
+  guest tools ISO (mounted as drive E:) so the installer can see the disk
+  and network.
+
+  The driver paths contain an @VIRTIO_OS@ placeholder (e.g. "2k22" or
+  "2k25"), which build.go replaces according to the Windows version being built.
+
+  == First-logon provisioning (oobeSystem) ==
+
+  A single FirstLogonCommand runs setup.ps1 from the answer-file ISO.
+  That script handles all provisioning steps with proper error handling:
+  if any step fails, it logs the error to COM1 and shuts down immediately.
+  See setup.ps1 for the full step list (OpenSSH, Git, PowerShell Core,
+  WinFSP, QEMU Guest Agent, etc.).
+
+  == Schema and reference ==
+
+  The full schema is defined by Microsoft:
+    https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/
+  Component reference (settings per pass):
+    https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/components-b-unattend
+
+  To edit: any text editor works. Microsoft also ships Windows System Image
+  Manager (WSIM), part of the Windows ADK, which provides a GUI and validates
+  against the schema — but it's Windows-only and heavy. For small tweaks,
+  editing the XML directly is simpler.
+-->
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+
+  <!-- Windows PE: disk partitioning and image selection -->
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-International-Core-WinPE"
+               processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS"
+               xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+      <SetupUILanguage>
+        <UILanguage>en-US</UILanguage>
+      </SetupUILanguage>
+      <InputLocale>en-US</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
+
+    <component name="Microsoft-Windows-PnpCustomizationsWinPE"
+               processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS"
+               xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+      <!-- Load VirtIO drivers during setup so Windows can see the disk -->
+      <DriverPaths>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="1">
+          <Path>E:\vioscsi\@VIRTIO_OS@\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="2">
+          <Path>E:\NetKVM\@VIRTIO_OS@\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="3">
+          <Path>E:\viostor\@VIRTIO_OS@\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="4">
+          <Path>E:\Balloon\@VIRTIO_OS@\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="5">
+          <Path>E:\qxldod\2k19\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="6">
+          <Path>E:\vioserial\@VIRTIO_OS@\amd64</Path>
+        </PathAndCredentials>
+      </DriverPaths>
+    </component>
+
+    <component name="Microsoft-Windows-Setup"
+               processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS"
+               xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+
+      <DiskConfiguration>
+        <Disk wcm:action="add">
+          <DiskID>0</DiskID>
+          <WillWipeDisk>true</WillWipeDisk>
+          <CreatePartitions>
+            <!-- System Reserved (boot) -->
+            <CreatePartition wcm:action="add">
+              <Order>1</Order>
+              <Size>500</Size>
+              <Type>Primary</Type>
+            </CreatePartition>
+            <!-- Windows -->
+            <CreatePartition wcm:action="add">
+              <Order>2</Order>
+              <Extend>true</Extend>
+              <Type>Primary</Type>
+            </CreatePartition>
+          </CreatePartitions>
+          <ModifyPartitions>
+            <ModifyPartition wcm:action="add">
+              <Order>1</Order>
+              <PartitionID>1</PartitionID>
+              <Active>true</Active>
+              <Format>NTFS</Format>
+              <Label>System Reserved</Label>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>2</Order>
+              <PartitionID>2</PartitionID>
+              <Format>NTFS</Format>
+              <Label>Windows</Label>
+            </ModifyPartition>
+          </ModifyPartitions>
+        </Disk>
+      </DiskConfiguration>
+
+      <ImageInstall>
+        <OSImage>
+          <InstallTo>
+            <DiskID>0</DiskID>
+            <PartitionID>2</PartitionID>
+          </InstallTo>
+          <!-- Index 2 = Standard (Desktop Experience) on both the 2022 and 2025 eval ISOs -->
+          <InstallFrom>
+            <MetaData wcm:action="add">
+              <Key>/IMAGE/INDEX</Key>
+              <Value>2</Value>
+            </MetaData>
+          </InstallFrom>
+        </OSImage>
+      </ImageInstall>
+
+      <UserData>
+        <AcceptEula>true</AcceptEula>
+        <ProductKey>
+          <!-- Evaluation key (no real key needed for eval ISO) -->
+          <WillShowUI>OnError</WillShowUI>
+        </ProductKey>
+      </UserData>
+    </component>
+  </settings>
+
+  <!-- Specialize: computer name, timezone, serial status -->
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-Shell-Setup"
+               processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <ComputerName>ci-windows</ComputerName>
+      <TimeZone>UTC</TimeZone>
+    </component>
+
+    <component name="Microsoft-Windows-TerminalServices-LocalSessionManager"
+               processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <fDenyTSConnections>false</fDenyTSConnections>
+    </component>
+
+    <component name="Microsoft-Windows-Deployment"
+               processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS"
+               xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>cmd /c echo SPECIALIZE pass started &gt; COM1</Path>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+  </settings>
+
+  <!-- OOBE: admin account, skip dialogs -->
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-Shell-Setup"
+               processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS"
+               xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+      <OOBE>
+        <HideEULAPage>true</HideEULAPage>
+        <HideLocalAccountScreen>true</HideLocalAccountScreen>
+        <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+        <ProtectYourPC>3</ProtectYourPC>
+        <NetworkLocation>Work</NetworkLocation>
+      </OOBE>
+
+      <UserAccounts>
+        <AdministratorPassword>
+          <Value>admin</Value>
+          <PlainText>true</PlainText>
+        </AdministratorPassword>
+      </UserAccounts>
+
+      <AutoLogon>
+        <Enabled>true</Enabled>
+        <Username>Administrator</Username>
+        <Password>
+          <Value>admin</Value>
+          <PlainText>true</PlainText>
+        </Password>
+        <LogonCount>3</LogonCount>
+      </AutoLogon>
+
+      <FirstLogonCommands>
+        <!-- Run setup.ps1 from the answer-file ISO (drive F: after the
+             Windows, VirtIO, and answer ISOs are mounted). The script
+             logs progress to COM1, aborts on any error, and shuts down
+             the VM when done. See setup.ps1 for the full step list. -->
+        <SynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "foreach ($d in (Get-PSDrive -PSProvider FileSystem).Root) { $p = Join-Path $d 'setup.ps1'; if (Test-Path $p) { &amp; $p; exit $LASTEXITCODE } }; Write-Error 'setup.ps1 not found on any drive'; exit 1"</CommandLine>
+          <Description>Run first-boot provisioning</Description>
+        </SynchronousCommand>
+      </FirstLogonCommands>
+    </component>
+  </settings>
+</unattend>

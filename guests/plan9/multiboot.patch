@@ -1,0 +1,130 @@
+This patch to the 9legacy pc kernel (as in rsc/plan9) lets QEMU boot it
+directly with -kernel, reading plan9.ini from the first multiboot module
+(-initrd), so CI guests skip SeaBIOS's disk boot and 9load. The image
+builder in this directory applies it before building the kernel in the
+guest. Booting through 9load still works.
+
+A multiboot loader copies the a.out image as one piece, so the kernel
+first moves its data segment to the page boundary where the linker put it
+and zeroes BSS, as 9load does. 9load also enters the kernel the multiboot
+way, but with the data already in place, which the kernel detects by
+checking for multibootmagic's initial value.
+
+--- a/sys/src/9/pc/l.s
++++ b/sys/src/9/pc/l.s
+@@ -34,6 +34,8 @@
+  * mapped, so behave as if the mmu was not setup
+  */
+ TEXT _startKADDR(SB), $0
++	MOVL	AX, DX			/* multiboot magic, if any; see _startPADDR */
++	BYTE	$0x90; BYTE $0x90	/* NOPs to keep _multibootheader 4-byte aligned */
+ 	MOVL	$_startPADDR(SB), AX
+ 	ANDL	$~KZERO, AX
+ 	JMP*	AX
+@@ -73,6 +75,47 @@
+ TEXT _startPADDR(SB), $0
+ 	CLI					/* make sure interrupts are off */
+ 
++	/* entered from a multiboot loader? (magic in DX, info in BX) */
++	CMPL	DX, $0x2BADB002
++	JNE	_nomultiboot
++
++	/*
++	 * 9load enters this way too, but it puts the data segment at the
++	 * next page boundary after the text, where the linker put it. A
++	 * plain multiboot loader such as QEMU's copies the a.out image as
++	 * one piece, so the data starts right after the text instead, and
++	 * multibootmagic's initial value (see main.c) isn't where it should
++	 * be. In that case, move the data up, copying backwards because the
++	 * regions overlap, and zero BSS.
++	 */
++	MOVL	multibootmagic-KZERO(SB), CX
++	CMPL	CX, $0x9DA7A5E9
++	JEQ	_datainplace
++	MOVL	$etext-KZERO(SB), SI
++	MOVL	SI, DI
++	ADDL	$(BY2PG-1), DI
++	ANDL	$~(BY2PG-1), DI
++	MOVL	$edata-KZERO(SB), CX
++	SUBL	DI, CX
++	ADDL	CX, SI
++	DECL	SI
++	ADDL	CX, DI
++	DECL	DI
++	STD
++	REP;	MOVSB
++	CLD
++	MOVL	$edata-KZERO(SB), DI
++	MOVL	$end-KZERO(SB), CX
++	SUBL	DI, CX
++	XORL	AX, AX
++	REP;	STOSB
++
++_datainplace:
++	/* now that data is in place, record the magic and info pointer */
++	MOVL	DX, multibootmagic-KZERO(SB)
++	MOVL	BX, multibootinfo-KZERO(SB)
++_nomultiboot:
++
+ 	/* set up the gdt so we have sane plan 9 style gdts. */
+ 	MOVL	$tgdtptr(SB), AX
+ 	ANDL	$~KZERO, AX
+--- a/sys/src/9/pc/main.c
++++ b/sys/src/9/pc/main.c
+@@ -25,6 +25,16 @@
+ #define	BOOTARGSLEN	(4096-0x200-BOOTLINELEN)
+ #define	MAXCONF		64
+ 
++/*
++ * Set by l.s at entry from a multiboot loader to the multiboot magic and
++ * the physical address of the multiboot info. They are initialized so
++ * that they live in the data segment, which isn't cleared like BSS is.
++ * l.s also checks for multibootmagic's initial value to tell whether
++ * the loader put the data segment where the linker did.
++ */
++ulong multibootmagic = 0x9DA7A5E9;
++ulong multibootinfo = 1;
++
+ enum {
+ 	/* space for syscall args, return PC, top-of-stack struct */
+ 	Ustkheadroom	= sizeof(Sargs) + sizeof(uintptr) + sizeof(Tos),
+@@ -39,6 +49,31 @@
+ int delaylink;
+ int idle_spin, idle_if_nproc;
+ 
++/*
++ * multibootconf copies plan9.ini from the first multiboot module to
++ * BOOTARGS, when a multiboot loader such as QEMU's -kernel loaded the
++ * kernel instead of 9load.
++ */
++static void
++multibootconf(void)
++{
++	ulong *mbi, *mod;
++	long n;
++
++	if(multibootmagic != 0x2BADB002)
++		return;
++	mbi = KADDR(multibootinfo);
++	if((mbi[0] & (1<<3)) == 0 || mbi[5] == 0)
++		return;
++	mod = KADDR(mbi[6]);
++	n = mod[1] - mod[0];
++	if(n > BOOTARGSLEN-1)
++		n = BOOTARGSLEN-1;
++	memset(BOOTLINE, 0, BOOTLINELEN);
++	memmove(BOOTARGS, KADDR(mod[0]), n);
++	BOOTARGS[n] = 0;
++}
++
+ static void
+ options(void)
+ {
+@@ -115,6 +150,7 @@
+ {
+ 	cgapost(0);
+ 	mach0init();
++	multibootconf();
+ 	options();
+ 	ioinit();
+ 	i8250console();
