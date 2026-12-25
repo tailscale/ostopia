@@ -381,10 +381,14 @@ func (b *Build) Execute(ctx context.Context, opts RunOptions, requestedTargets .
 			if len(t.Deps) > 0 {
 				status.SetBlocked(name)
 			}
+			var anyDepBuilt bool
 			for _, dep := range t.Deps {
 				<-p2Done[dep]
 				mu.Lock()
 				depErr := results[dep].err
+				if results[dep].built {
+					anyDepBuilt = true
+				}
 				mu.Unlock()
 				if depErr != nil {
 					mu.Lock()
@@ -398,6 +402,69 @@ func (b *Build) Execute(ctx context.Context, opts RunOptions, requestedTargets .
 			}
 
 			r := results[name]
+
+			// If any dependency was built in Phase 2, its outputHash was not
+			// known during Phase 1. Recompute this target's inputHash using
+			// the real dependency outputHashes so persisted .inputhash files
+			// and remote cache keys match subsequent warm runs, and allow
+			// early-cutoff cache hits when rebuilt deps produced identical outputs.
+			if anyDepBuilt {
+				depHashes := make(map[string]string, len(t.Deps))
+				mu.Lock()
+				for _, dep := range t.Deps {
+					dr := results[dep]
+					if dr.outputHash != "" {
+						depHashes[dep] = dr.outputHash
+					} else if dr.inputHash != "" {
+						depHashes[dep] = dr.inputHash
+					}
+				}
+				mu.Unlock()
+				newHash, err := computeInputHash(ctx, t, depHashes)
+				if err != nil {
+					mu.Lock()
+					r.err = err
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					return
+				}
+				mu.Lock()
+				r.inputHash = newHash
+				mu.Unlock()
+
+				forceThis := opts.Force || opts.ForceTargets.Contains(name) || t.AlwaysRun
+				if !forceThis && !r.resolved {
+					hashFile := filepath.Join(opts.StateDir, name+".inputhash")
+					outHashFile := filepath.Join(opts.StateDir, name+".outputhash")
+					if readHashFile(hashFile) == newHash && checkLocalArtifact(ctx, t) {
+						outHash := readHashFile(outHashFile)
+						if outHash == "" {
+							outHash, _ = computeOutputHash(ctx, t)
+							if outHash != "" {
+								_ = writeHashFile(outHashFile, outHash)
+							}
+						}
+						if outHash == "" {
+							outHash = newHash
+						}
+						mu.Lock()
+						r.outputHash = outHash
+						r.resolved = true
+						r.localHit = true
+						r.materialized = true
+						mu.Unlock()
+					} else if opts.UseCache && t.Cache != nil {
+						if outHash, err := t.Cache.ResolveHash(ctx, newHash, opts.Channel); err == nil && outHash != "" {
+							mu.Lock()
+							r.outputHash = outHash
+							r.resolved = true
+							mu.Unlock()
+						}
+					}
+				}
+			}
 			if r.resolved {
 				if r.localHit {
 					status.FinishTarget(name, r.outputHash, StateLocalHit)

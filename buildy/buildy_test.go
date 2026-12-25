@@ -331,3 +331,58 @@ func TestBuildxCacheUnstableFallback(t *testing.T) {
 		t.Fatalf("CACHE_TO must write only to unstable tag, got %q", vars["CACHE_TO"])
 	}
 }
+
+func TestColdThenWarmFullChainCacheHit(t *testing.T) {
+	dir := t.TempDir()
+	inA := filepath.Join(dir, "a.in")
+	outA := filepath.Join(dir, "a.out")
+	outB := filepath.Join(dir, "b.out")
+	outC := filepath.Join(dir, "c.out")
+	os.WriteFile(inA, []byte("seed"), 0644)
+
+	var runsA, runsB, runsC atomic.Int32
+	newDAG := func() *Build {
+		b := New()
+		b.Target("a", &Target{
+			Inputs: Inputs{Files: []string{inA}},
+			Output: FileOutput(outA),
+			Run: func(context.Context, *TargetContext) error {
+				runsA.Add(1)
+				return os.WriteFile(outA, []byte("A-output"), 0644)
+			},
+		})
+		b.Target("b", &Target{
+			Deps:   []string{"a"},
+			Output: FileOutput(outB),
+			Run: func(context.Context, *TargetContext) error {
+				runsB.Add(1)
+				return os.WriteFile(outB, []byte("B-output"), 0644)
+			},
+		})
+		b.Target("c", &Target{
+			Deps:   []string{"b"},
+			Output: FileOutput(outC),
+			Run: func(context.Context, *TargetContext) error {
+				runsC.Add(1)
+				return os.WriteFile(outC, []byte("C-output"), 0644)
+			},
+		})
+		return b
+	}
+
+	opts := RunOptions{StateDir: filepath.Join(dir, "state"), Jobs: 2, Stderr: io.Discard}
+	if err := newDAG().Execute(context.Background(), opts, "c"); err != nil {
+		t.Fatalf("cold build: %v", err)
+	}
+	if runsA.Load() != 1 || runsB.Load() != 1 || runsC.Load() != 1 {
+		t.Fatalf("cold builds = (%d,%d,%d), want (1,1,1)", runsA.Load(), runsB.Load(), runsC.Load())
+	}
+
+	// Second run on the same state must hit local cache for ALL three targets.
+	if err := newDAG().Execute(context.Background(), opts, "c"); err != nil {
+		t.Fatalf("warm build: %v", err)
+	}
+	if runsA.Load() != 1 || runsB.Load() != 1 || runsC.Load() != 1 {
+		t.Fatalf("warm builds = (%d,%d,%d), want (1,1,1) (all local hits)", runsA.Load(), runsB.Load(), runsC.Load())
+	}
+}
