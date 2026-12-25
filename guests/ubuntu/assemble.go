@@ -40,10 +40,14 @@ func assembleExt4(ctx context.Context, env *Env, tc *buildy.TargetContext, opts 
 		return err
 	}
 	mounted := false
+	procMounted := false
 	var swapLoop string
 	defer func() {
 		if swapLoop != "" {
 			_ = exec.Command("sudo", "losetup", "-d", swapLoop).Run()
+		}
+		if procMounted {
+			_ = exec.Command("sudo", "umount", filepath.Join(mnt, "proc")).Run()
 		}
 		if mounted {
 			_ = exec.Command("sudo", "umount", mnt).Run()
@@ -127,7 +131,14 @@ if [ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
 		return err
 	}
 
+	// Mount /proc inside the chroot because systemd 259+ (Ubuntu 26.04) opens
+	// catalog files via O_PATH and /proc/self/fd during journalctl --update-catalog.
 	tc.Logf("assemble: running systemd update-done tasks in chroot...")
+	procDir := filepath.Join(mnt, "proc")
+	if err := tc.Command(ctx, "sudo", "mount", "-t", "proc", "proc", procDir); err != nil {
+		return err
+	}
+	procMounted = true
 	for _, chrootArgs := range [][]string{
 		{"ldconfig"},
 		{"systemd-sysusers"},
@@ -138,6 +149,10 @@ if [ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
 			return err
 		}
 	}
+	if err := tc.Command(ctx, "sudo", "umount", procDir); err != nil {
+		return err
+	}
+	procMounted = false
 	usrStat, err := tc.CommandOutput(ctx, "stat", "-c", "%.9Y", filepath.Join(mnt, "usr"))
 	if err != nil {
 		return err

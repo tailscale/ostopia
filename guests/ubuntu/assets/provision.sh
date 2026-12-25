@@ -200,8 +200,12 @@ chown postgres:postgres /etc/postgresql/17/main/conf.d/99-ci.conf
 #
 # TODO(tomhjp): With nft support now built into the kernel, we can probably
 # remove this with some further testing against our current CI jobs.
-update-alternatives --set iptables /usr/sbin/iptables-legacy
-update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
+if [ -x /usr/sbin/iptables-legacy ]; then
+    update-alternatives --set iptables /usr/sbin/iptables-legacy
+fi
+if [ -x /usr/sbin/ip6tables-legacy ]; then
+    update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
+fi
 
 # Socket-activate Docker so it starts on first use rather than at boot,
 # saving ~0.3s off VM boot time. docker.service Wants containerd, so

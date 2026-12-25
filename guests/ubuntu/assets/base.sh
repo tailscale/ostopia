@@ -20,12 +20,20 @@ fi
 echo "127.0.0.1 $(hostname)" >> /etc/hosts
 
 echo "=== base.sh: debootstrap ($CODENAME/$ARCH) ==="
-DEBOOTSTRAP_ARGS=(--variant=minbase --arch="$ARCH"
-    --include "eatmydata,openssh-server,systemd,unzip,rsync,apt,curl,git,ca-certificates,gnupg,libicu74,iputils-ping,sudo,iproute2")
+INCLUDE_PKGS="eatmydata,openssh-server,systemd,unzip,rsync,apt,curl,git,ca-certificates,gnupg,iputils-ping,sudo,iproute2"
+case "$CODENAME" in
+    noble)    INCLUDE_PKGS="${INCLUDE_PKGS},libicu74" ;;
+    resolute) INCLUDE_PKGS="${INCLUDE_PKGS},libicu78" ;;
+esac
+DEBOOTSTRAP_ARGS=(--variant=minbase --arch="$ARCH" --include "$INCLUDE_PKGS")
 if [[ -d /deb-cache ]]; then
     DEBOOTSTRAP_ARGS+=(--cache-dir=/deb-cache)
 fi
-eatmydata debootstrap "${DEBOOTSTRAP_ARGS[@]}" "$CODENAME" /scratch/rootfs "$MIRROR"
+DEBOOTSTRAP_SCRIPT=""
+if [[ ! -e "/usr/share/debootstrap/scripts/$CODENAME" ]]; then
+    DEBOOTSTRAP_SCRIPT="/usr/share/debootstrap/scripts/gutsy"
+fi
+eatmydata debootstrap "${DEBOOTSTRAP_ARGS[@]}" "$CODENAME" /scratch/rootfs "$MIRROR" ${DEBOOTSTRAP_SCRIPT:+"$DEBOOTSTRAP_SCRIPT"}
 
 mkdir -p /scratch/rootfs/mnt/scripts
 mount --bind /scripts /scratch/rootfs/mnt/scripts
