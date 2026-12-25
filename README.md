@@ -119,3 +119,39 @@ reg := all.NewRegistry(&all.Options{
 
 Deployment settings (`S3Bucket`, `S3KMSKey`, `ECRRepo`, `LayoutFunc`, and
 `RecordBootExtents`) are injected via `ostopia.Config`.
+
+## Boot Extents
+
+VM disk images are multiple gigabytes, and CI hosts often boot newly published
+images on demand over the network (through `guestbd` backed by object storage)
+rather than downloading the full `disk.qcow2` before starting the VM. Cold
+booting over lazy remote reads would otherwise stall on thousands of small
+random fetches.
+
+To avoid that, `ostopia.Config.RecordBootExtents` lets a caller boot a freshly
+built image through `guestbd` right before publishing and record every 4 KiB
+page of the logical disk the guest reads on its way to SSH readiness (excluding
+pages the guest writes before reading). The
+[`bootextents`](https://pkg.go.dev/github.com/tailscale/ostopia/bootextents)
+package implements the recorder, archive format, and streaming prefetcher. The
+result is saved next to the disk as `boot-extents.tar.zst` and referenced from
+`manifest.json` via `boot_extents_file`:
+
+* `meta.json`: format version and image metadata.
+* `extents.csv`: `offset,length` pairs of the logical disk, ordered by first read.
+* `data/<offset>`: the raw contents of each recorded extent in the same order.
+
+When a CI host starts a VM from an uncached image, it streams this single
+compact archive sequentially to pre-warm its `guestbd` cache, giving near-local
+boot latency while the rest of the disk stays lazily fetched on demand.
+
+## Related projects
+
+The OStopia images exist primarily for Tailscale's CI and internal testing,
+where we also use:
+
+* **cigocacher** ([cmd](https://pkg.go.dev/tailscale.com/cmd/cigocacher)) & **gocached** ([cmd](https://pkg.go.dev/github.com/tailscale/tb/cmd/gocached) / [pkg](https://pkg.go.dev/github.com/tailscale/tb/gocache)): Go `GOCACHEPROG` client and shared remote build cache server.
+* **gomodfs** ([repo](https://github.com/tailscale/gomodfs) / [cmd](https://pkg.go.dev/github.com/tailscale/gomodfs/cmd/gomodfs) / [pkg](https://pkg.go.dev/github.com/tailscale/gomodfs)): on-demand `GOMODCACHE` virtual filesystem served over FUSE, NFS, WebDAV, and WinFsp.
+* **guestnet** ([pkg](https://pkg.go.dev/github.com/tailscale/tb/guestnet)): private per-VM userspace network stack (gVisor netstack) handling DHCP, DNS, IMDS, and logged egress without host bridges or firewall rules.
+* **guestbd** ([cmd](https://pkg.go.dev/github.com/tailscale/tb/cmd/guestbd) / [pkg](https://pkg.go.dev/github.com/tailscale/tb/guestbd)): userspace NBD server layering ephemeral copy-on-write snapshots over shared read-only base VM images.
+
