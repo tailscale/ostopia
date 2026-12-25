@@ -14,11 +14,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	_ "embed"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,6 +33,9 @@ import (
 	"github.com/tailscale/ostopia/vmm/qemu"
 	"golang.org/x/crypto/ssh"
 )
+
+//go:embed msix.patch
+var msixPatch []byte
 
 const (
 	// ninefrontRelease pins 9front's release qcow2. Because 9front publishes
@@ -75,7 +80,8 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	baseImage := filepath.Join(cacheDir, imageName)
 
 	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
-		Spec: spec,
+		Spec:         spec,
+		RequiredBins: []string{"patch"},
 		Downloads: []ostopia.DownloadSpec{
 			{
 				Dest:       baseImage,
@@ -153,6 +159,8 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 			http.ServeFile(w, r, p)
 		})
 	}
+	patchSrcDir := filepath.Join(tmpDir, "ksrc")
+	mux.Handle("/ksrc/", http.StripPrefix("/ksrc/", http.FileServer(http.Dir(patchSrcDir))))
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
@@ -234,6 +242,10 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 	if err != nil {
 		return err
 	}
+	if err := patchAndRebuildKernel(ctx, tc, sc, con, patchSrcDir, port); err != nil {
+		sc.Close()
+		return fmt.Errorf("patching and rebuilding 9pc64: %w", err)
+	}
 	dir := filepath.Dir(outDisk)
 	if err := qemubuild.SSHFetch(sc, "/n/9fat/9pc64", filepath.Join(dir, kernelFile)); err != nil {
 		sc.Close()
@@ -252,6 +264,49 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 	tc.Logf("plan9.ini:\n%s", b)
 
 	return vm.halt(tc.Logf)
+}
+
+// patchAndRebuildKernel applies the embedded MSI-X patch on the host to the
+// guest's kernel sources under /sys/src/9 and rebuilds /amd64/9pc64 and
+// /n/9fat/9pc64 so the built image supports MSI-X-only VirtIO PCIe functions
+// (such as AWS Nitro Sandboxes) in addition to QEMU's INTx and classic MSI
+// paths.
+func patchAndRebuildKernel(ctx context.Context, tc *buildy.TargetContext, sc *ssh.Client, con *console, patchSrcDir string, httpPort int) error {
+	relFiles := []string{
+		"pc/mp.c",
+		"pc/virtio10pc.c",
+		"pc64/main.c",
+		"port/ethervirtio10.c",
+		"port/sdvirtio10.c",
+	}
+	for _, rel := range relFiles {
+		dst := filepath.Join(patchSrcDir, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := qemubuild.SSHFetch(sc, "/sys/src/9/"+rel, dst); err != nil {
+			return fmt.Errorf("fetching /sys/src/9/%s: %w", rel, err)
+		}
+	}
+	cmd := exec.CommandContext(ctx, "patch", "-d", patchSrcDir, "-p1", "--batch", "--forward")
+	cmd.Stdin = bytes.NewReader(msixPatch)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("applying msix.patch: %w\n%s", err, out)
+	}
+	tc.Logf("applied msix.patch; rebuilding 9pc64 in guest...")
+	for _, rel := range relFiles {
+		if _, err := con.run(fmt.Sprintf("hget http://%s:%d/ksrc/%s >/sys/src/9/%s", slirpHost, httpPort, rel, rel)); err != nil {
+			return fmt.Errorf("uploading patched %s: %w", rel, err)
+		}
+	}
+	out, err := con.run("@{cd /sys/src/9/pc64 && mk && cp 9pc64 /amd64/9pc64 && cp 9pc64 /n/9fat/9pc64} >/tmp/mk.log >[2=1] && echo KERNEL^OK || {echo KERNEL^ERR; tail -25 /tmp/mk.log}")
+	if err != nil {
+		return fmt.Errorf("rebuilding 9pc64: %w", err)
+	}
+	if !strings.Contains(out, "KERNELOK") {
+		return fmt.Errorf("rebuilding 9pc64 failed:\n%s", out)
+	}
+	return nil
 }
 
 // verify boots the image the way CI does, with its kernel and plan9.ini loaded

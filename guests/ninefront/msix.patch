@@ -1,0 +1,262 @@
+diff -u -r a/pc/mp.c b/pc/mp.c
+--- a/pc/mp.c	2026-12-24 09:34:02.213078232 +0000
++++ b/pc/mp.c	2026-12-24 09:34:02.213437677 +0000
+@@ -622,6 +622,80 @@
+ 	return v->vno;
+ }
+ 
++static int
++msixirqenable(Vctl *v, int)
++{
++	Pcidev *pci = v->aux;
++	int bir, cap, ctl, i, n;
++	u32int *t, dst, data;
++	uvlong off, pa;
++
++	if((cap = pcicap(pci, PciCapMSIX)) < 0)
++		return -1;
++	ctl = pcicfgr16(pci, cap + 2);
++	off = pcicfgr32(pci, cap + 4);
++	bir = off & 7;
++	if(bir >= nelem(pci->mem) || (pa = pci->mem[bir].bar & ~0xFULL) == 0)
++		return -1;
++	n = (ctl & 0x7FF) + 1;
++	if((t = vmap(pa + (off & ~7ULL), 16 * n)) == nil)
++		return -1;
++	dst = 0xFEE00000U | ((v->dest & 0xFF) << 12);
++	data = v->vno | (1<<14);
++	for(i = 0; i < n; i++){
++		t[4*i + 0] = dst;
++		t[4*i + 1] = 0;
++		t[4*i + 2] = data;
++		t[4*i + 3] = 0;
++	}
++	coherence();
++	pci->pcr |= 0x400;
++	pcicfgw16(pci, PciPCR, pci->pcr);
++	pcicfgw16(pci, cap + 2, (ctl & ~0x4000) | 0x8000);
++	return 0;
++}
++
++static int
++msixirqdisable(Vctl *v, int)
++{
++	Pcidev *pci = v->aux;
++	int cap;
++
++	if((cap = pcicap(pci, PciCapMSIX)) < 0)
++		return -1;
++	pcicfgw16(pci, cap + 2, 0);
++	return 0;
++}
++
++static int
++msixintrenable(Vctl *v)
++{
++	Pcidev *pci;
++	int tbdf;
++
++	if(getconf("*nomsi") != nil)
++		return -1;
++	tbdf = v->tbdf;
++	if(tbdf == BUSUNKNOWN || BUSTYPE(tbdf) != BusPCI)
++		return -1;
++	pci = pcimatchtbdf(tbdf);
++	if(pci == nil)
++		return -1;
++	if(pcicfgr8(pci, PciINTP) != 0 || pcicap(pci, PciCapMSIX) < 0)
++		return -1;
++	if(htmsienable(pci) < 0)
++		return -1;
++	v->dest = allocdest(&v->machno);
++	if(v->dest < 0)
++		return -1;
++	v->vno = allocvector();
++	v->eoi = lapiceoi;
++	v->aux = pci;
++	v->enable = msixirqenable;
++	v->disable = msixirqdisable;
++	return v->vno;
++}
++
+ int
+ mpintrassign(Vctl* v)
+ {
+@@ -630,6 +704,9 @@
+ 	vno = msiintrenable(v);
+ 	if(vno != -1)
+ 		return vno;
++	vno = msixintrenable(v);
++	if(vno != -1)
++		return vno;
+ 
+ 	/*
+ 	 * If the bus is known, try it.
+diff -u -r a/pc/virtio10pc.c b/pc/virtio10pc.c
+--- a/pc/virtio10pc.c	2026-12-24 09:34:02.213160892 +0000
++++ b/pc/virtio10pc.c	2026-12-24 09:34:02.213506432 +0000
+@@ -41,12 +41,9 @@
+ vin64(Vio *r, int p)
+ {
+ 	u64int v;
+-	if(r->type == Vio_port){
+-		v = inl(r->port+p);
+-		v |= (u64int)inl(r->port+p+4) << 32;
+-	}
+-	else
+-		v = *(u64int*)(r->mem+p);
++
++	v = vin32(r, p);
++	v |= (u64int)vin32(r, p+4) << 32;
+ 	return v;
+ }
+ 
+@@ -80,12 +77,8 @@
+ void
+ vout64(Vio *r, int p, u64int v)
+ {
+-	if(r->type == Vio_port){
+-		outl(r->port+p, v);
+-		outl(r->port+p+4, v >> 32);
+-	}
+-	else
+-		*(u64int *)(r->mem+p) = v;
++	vout32(r, p, v);
++	vout32(r, p+4, v >> 32);
+ }
+ 
+ void
+diff -u -r a/pc64/main.c b/pc64/main.c
+--- a/pc64/main.c	2026-12-24 09:34:02.213334138 +0000
++++ b/pc64/main.c	2026-12-24 09:34:02.213686837 +0000
+@@ -253,6 +253,7 @@
+ void
+ exit(int)
+ {
++	serialoq = nil;
+ 	cpushutdown();
+ 	splhi();
+ 
+diff -u -r a/port/ethervirtio10.c b/port/ethervirtio10.c
+--- a/port/ethervirtio10.c	2026-12-24 09:34:02.213264413 +0000
++++ b/port/ethervirtio10.c	2026-12-24 09:34:02.213647176 +0000
+@@ -134,6 +134,7 @@
+ 	int	active;
+ 	ulong	feat[2];
+ 	int	nqueue;
++	int	msix;
+ 
+ 	Bpool	pool;
+ 
+@@ -383,7 +384,7 @@
+ 
+ 	edev = arg;
+ 	ctlr = edev->ctlr;
+-	if(vin8(&ctlr->isr, 0) & 1){
++	if(ctlr->msix || (vin8(&ctlr->isr, 0) & 1)){
+ 		for(i = 0; i < ctlr->nqueue; i++){
+ 			q = &ctlr->queue[i];
+ 			if(vhasroom(q)){
+@@ -394,6 +395,16 @@
+ 	}
+ }
+ 
++static int
++vmsix(Pcidev *p)
++{
++	int cap;
++
++	if((cap = pcicap(p, PciCapMSIX)) < 0)
++		return 0;
++	return (pcicfgr16(p, cap+2) & 0x8000) != 0;
++}
++
+ static void
+ attach(Ether* edev)
+ {
+@@ -412,6 +423,8 @@
+ 	/* enable the queues */
+ 	for(i = 0; i < ctlr->nqueue; i++){
+ 		vout16(&ctlr->cfg, Vconf_queuesel, i);
++		if(ctlr->msix)
++			vout16(&ctlr->cfg, Vconf_queuemsixvect, i+1);
+ 		vout16(&ctlr->cfg, Vconf_queueenable, 1);
+ 	}
+ 
+@@ -617,7 +630,7 @@
+ 
+ 		vout8(&cfg, Vconf_status, vin8(&cfg, Vconf_status) | Sfeaturesok);
+ 
+-		for(i=0; i<nelem(c->queue); i++){
++		for(i=0; i<nelem(c->queue) && i<vin16(&cfg, Vconf_nqueues); i++){
+ 			vout16(&cfg, Vconf_queuesel, i);
+ 			n = vin16(&cfg, Vconf_queuesize);
+ 			if(n == 0 || (n & (n-1)) != 0){
+@@ -705,6 +718,7 @@
+ 
+ 	pcisetbme(ctlr->pcidev);
+ 	intrenable(edev->irq, interrupt, edev, edev->tbdf, edev->name);
++	ctlr->msix = vmsix(ctlr->pcidev);
+ 
+ 	return 0;
+ }
+diff -u -r a/port/sdvirtio10.c b/port/sdvirtio10.c
+--- a/port/sdvirtio10.c	2026-12-24 09:34:02.213210776 +0000
++++ b/port/sdvirtio10.c	2026-12-24 09:34:02.213569841 +0000
+@@ -118,6 +118,7 @@
+ 	ulong	feat[2];
+ 
+ 	int	nqueue;
++	int	msix;
+ 	Vqueue	*queue[16];
+ 
+ 	Vio	dev;	/* device specific config (for scsi) */
+@@ -270,7 +271,7 @@
+ 		vout8(&cfg, Vconf_status, vin8(&cfg, Vconf_status) | FeaturesOk);
+ 
+ 
+-		for(i=0; i<nelem(vd->queue); i++){
++		for(i=0; i<nelem(vd->queue) && i<vin16(&cfg, Vconf_nqueues); i++){
+ 			vout16(&cfg, Vconf_queuesel, i);
+ 			n = vin16(&cfg, Vconf_queuesize);
+ 			if(n == 0 || (n & (n-1)) != 0)
+@@ -342,7 +343,7 @@
+ {
+ 	Vdev *vd = arg;
+ 
+-	if(vin8(&vd->isr, 0) & 1)
++	if(vd->msix || (vin8(&vd->isr, 0) & 1))
+ 		vqinterrupt(vd->queue[vd->typ == TypSCSI ? 2 : 0]);
+ }
+ 
+@@ -620,6 +621,16 @@
+ SDifc sdvirtio10ifc;
+ 
+ static int
++vmsix(Pcidev *p)
++{
++	int cap;
++
++	if((cap = pcicap(p, PciCapMSIX)) < 0)
++		return 0;
++	return (pcicfgr16(p, cap+2) & 0x8000) != 0;
++}
++
++static int
+ vioenable(SDev *sd)
+ {
+ 	char name[32];
+@@ -630,10 +641,13 @@
+ 	pcisetbme(vd->pci);
+ 	snprint(name, sizeof(name), "%s (%s)", sd->name, sd->ifc->name);
+ 	intrenable(vd->pci->intl, viointerrupt, vd, vd->pci->tbdf, name);
++	vd->msix = vmsix(vd->pci);
+ 	coherence();
+ 
+ 	for(i = 0; i < vd->nqueue; i++){
+ 		vout16(&vd->cfg, Vconf_queuesel, i);
++		if(vd->msix)
++			vout16(&vd->cfg, Vconf_queuemsixvect, i+1);
+ 		vout16(&vd->cfg, Vconf_queueenable, 1);
+ 	}
+ 	vout8(&vd->cfg, Vconf_status, vin8(&vd->cfg, Vconf_status) | DriverOk);

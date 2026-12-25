@@ -241,23 +241,33 @@ func install(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseISO, wor
 	installScript := `
 set -euo pipefail
 
-# Partition /dev/vda with a single BIOS-bootable ext4 root partition.
+if ! command -v mkfs.vfat >/dev/null 2>&1; then
+	xbps-install -S -y -R ` + voidRepo + ` dosfstools
+fi
+
+# Partition /dev/vda as GPT with a BIOS boot partition, a FAT32 EFI System
+# Partition, and an ext4 root partition so both SeaBIOS and UEFI boot it.
 sfdisk /dev/vda << 'SFEOF'
-label: dos
-start=2048, type=83, bootable
+label: gpt
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649
+size=100MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 SFEOF
 udevadm settle || sleep 2
-mkfs.ext4 -F -L void /dev/vda1
+mkfs.vfat -F 32 -n EFI /dev/vda2
+mkfs.ext4 -F -L void /dev/vda3
 udevadm settle || sleep 2
 
-mount -t ext4 /dev/vda1 /mnt
+mount -t ext4 /dev/vda3 /mnt
+mkdir -p /mnt/boot/efi
+mount -t vfat /dev/vda2 /mnt/boot/efi
 
 # Trust Void's official package signing keys from the live ISO and install
-# base-system plus GRUB, OpenSSH, and common dev tools.
+# base-system plus BIOS+UEFI GRUB, OpenSSH, and common dev tools.
 mkdir -p /mnt/var/db/xbps/keys
 cp /var/db/xbps/keys/* /mnt/var/db/xbps/keys/
 XBPS_ARCH=x86_64 xbps-install -S -y -r /mnt -R ` + voidRepo + ` \
-	base-system grub openssh git go curl sudo
+	base-system grub grub-x86_64-efi dosfstools openssh git go curl sudo
 
 install -d /mnt/usr/local/bin /mnt/etc/profile.d
 install -m 0755 /tmp/cigocacher /mnt/usr/local/bin/cigocacher
@@ -266,6 +276,7 @@ printf 'export GOCACHEPROG="/usr/local/bin/cigocacher --cigocached-url=http://16
 echo 'void-ci' > /mnt/etc/hostname
 cat > /mnt/etc/fstab << 'FSTABEOF'
 LABEL=void / ext4 defaults 0 1
+LABEL=EFI /boot/efi vfat umask=0077 0 2
 tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0
 FSTABEOF
 
@@ -321,6 +332,7 @@ ln -sf /etc/sv/sshd /etc/runit/runsvdir/default/sshd
 ln -sf /etc/sv/agetty-ttyS0 /etc/runit/runsvdir/default/agetty-ttyS0
 
 grub-install --target=i386-pc /dev/vda
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram
 update-grub
 rm -rf /var/cache/xbps/*
 CHROOTEOF
@@ -328,6 +340,7 @@ CHROOTEOF
 for fs in run sys proc dev; do
 	umount -R "/mnt/$fs" || true
 done
+umount /mnt/boot/efi
 umount /mnt
 sync
 `

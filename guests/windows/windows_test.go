@@ -10,6 +10,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/tailscale/ostopia"
 )
 
 func TestRenderAutounattend(t *testing.T) {
@@ -39,5 +41,38 @@ func TestRenderAutounattend(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestParseNitroAndManifest(t *testing.T) {
+	cases := []struct {
+		extra   map[string]string
+		want    bool
+		wantErr bool
+	}{
+		{extra: nil, want: false},
+		{extra: map[string]string{"nitro": "0"}, want: false},
+		{extra: map[string]string{"nitro": "false"}, want: false},
+		{extra: map[string]string{"nitro": "1"}, want: true},
+		{extra: map[string]string{"nitro": "true"}, want: true},
+		{extra: map[string]string{"nitro": "invalid"}, wantErr: true},
+	}
+	for _, tc := range cases {
+		got, err := parseNitro(ostopia.Config{Extra: tc.extra})
+		if (err != nil) != tc.wantErr {
+			t.Errorf("parseNitro(%v) err=%v, wantErr=%v", tc.extra, err, tc.wantErr)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parseNitro(%v) = %v, want %v", tc.extra, got, tc.want)
+		}
+	}
+
+	b := New2022().(*builder)
+	if ms := b.manifestSpec(false); ms.SnapshotFile != "vm-state.bin" {
+		t.Errorf("manifestSpec(false).SnapshotFile = %q, want vm-state.bin", ms.SnapshotFile)
+	}
+	if ms := b.manifestSpec(true); ms.SnapshotFile != "" {
+		t.Errorf("manifestSpec(true).SnapshotFile = %q, want empty", ms.SnapshotFile)
 	}
 }

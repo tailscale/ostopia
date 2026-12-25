@@ -52,6 +52,8 @@ var pkgMap = map[string]struct {
 	"resize2fs": {dnf: "e2fsprogs", apt: "e2fsprogs"},
 	"unzip":     {dnf: "unzip", apt: "unzip"},
 	"xz":        {dnf: "xz", apt: "xz-utils"},
+	"gcc":       {dnf: "gcc", apt: "gcc"},
+	"patch":     {dnf: "patch", apt: "patch"},
 }
 
 // EnsureBins verifies that every binary in bins is available on PATH.

@@ -28,6 +28,17 @@ if (-not $virtioRoot) {
 }
 $serial.WriteLine("VirtIO ISO found at $virtioRoot")
 
+$isNitro = $false
+foreach ($d in (Get-PSDrive -PSProvider FileSystem).Root) {
+    if (Test-Path (Join-Path $d 'nitro.txt')) {
+        $isNitro = $true
+        break
+    }
+}
+if ($isNitro) {
+    $serial.WriteLine("Building image in Nitro Sandbox mode (GPT/UEFI)")
+}
+
 # MSYS2 provides the MinGW GCC toolchains that cgo uses. The installer and
 # packages match deploy/packer/buildkite-windows/scripts/build-init.ps1.
 $msysInstaller = 'https://github.com/msys2/msys2-installer/releases/download/2025-12-13/msys2-base-x86_64-20251213.sfx.exe'
@@ -197,6 +208,44 @@ $steps = @(
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, 'C:\actions-runner')
         Remove-Item $zip
+    }},
+    @{ Name = 'Configure Nitro Sandbox GPT/UEFI and S4 resume settings'; Action = {
+        if (-not $isNitro) {
+            return
+        }
+        $virtioOS = if ((Get-CimInstance Win32_OperatingSystem).Caption -like '*2025*') { '2k25' } else { '2k22' }
+        foreach ($drv in 'viogpudo','vioinput','viorng','vioscsi','viostor') {
+            $inf = Join-Path $virtioRoot "$drv\$virtioOS\amd64\$drv.inf"
+            if (Test-Path $inf) {
+                & pnputil.exe /add-driver $inf | Out-Null
+                if ($LASTEXITCODE -notin 0, 259, 3010) {
+                    throw "pnputil $drv exited with code $LASTEXITCODE"
+                }
+            }
+        }
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name 'InitialRetransmissionInterval' -Value 500 -Type DWord -Force
+        Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue | Set-NetIPInterface -DadTransmits 0 -ErrorAction SilentlyContinue
+        Set-NetFirewallProfile -All -Enabled False
+
+        & w32tm.exe /config /manualpeerlist:169.254.169.123,0x8 /syncfromflags:manual /update | Out-Null
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Config' -Name MaxAllowedPhaseOffset -Value 0 -Force
+        New-Item -ItemType Directory -Force -Path 'C:\tsci\nitro' | Out-Null
+        Set-Content -Encoding ascii -Path 'C:\tsci\nitro\resync.cmd' -Value "@echo off`r`nfor /l %%i in (1,1,30) do (`r`n  w32tm /resync /force >nul && exit /b 0`r`n  ping -n 2 127.0.0.1 >nul`r`n)`r`nexit /b 1`r`n"
+        & schtasks.exe /create /f /tn NitroResyncOnResume /ru SYSTEM /tr 'C:\tsci\nitro\resync.cmd' /sc onevent /ec System /mo "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=107]]" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "schtasks NitroResyncOnResume exited with code $LASTEXITCODE"
+        }
+
+        & mbr2gpt.exe /convert /disk:0 /allowFullOS | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "mbr2gpt exited with code $LASTEXITCODE"
+        }
+        & bcdedit.exe /ems '{default}' on | Out-Null
+        & bcdedit.exe /emssettings EMSPORT:1 EMSBAUDRATE:115200 | Out-Null
+        & bcdedit.exe /set '{bootmgr}' bootems yes | Out-Null
+        & bcdedit.exe /set '{default}' recoveryenabled no | Out-Null
+        & bcdedit.exe /set '{default}' bootstatuspolicy IgnoreAllFailures | Out-Null
+        & bcdedit.exe /timeout 0 | Out-Null
     }},
     @{ Name = 'Mark complete and shut down';  Action = {
         New-Item -Path C:\oobe-complete.txt -ItemType File -Value (Get-Date -Format o) -Force

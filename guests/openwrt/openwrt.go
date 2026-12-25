@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package openwrt builds an OpenWrt (x86_64) QCOW2 image for QEMU-based CI VMs
-// from OpenWrt's official ext4-combined image.
+// (and UEFI guests such as AWS Nitro Sandboxes) from OpenWrt's official
+// ext4-combined-efi image.
 //
 // It expands the root partition offline, boots the image in QEMU, drives the
 // serial console to configure OpenWrt's standard UCI/netifd networking for DHCP
@@ -20,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net"
 	"os"
@@ -40,9 +42,9 @@ import (
 
 const (
 	openwrtVersion = "25.12.6"
-	imageName      = "openwrt-" + openwrtVersion + "-x86-64-generic-ext4-combined.img.gz"
+	imageName      = "openwrt-" + openwrtVersion + "-x86-64-generic-ext4-combined-efi.img.gz"
 	imageURL       = "https://downloads.openwrt.org/releases/" + openwrtVersion + "/targets/x86/64/" + imageName
-	imageSHA256    = "f8538784d0288b4133a99ac2a68443e4922ffde6343e80df56a5882364b9d499"
+	imageSHA256    = "1ef06b324d04490a90de26d6f2a292111854f05e3c946648fad70c339b52f739"
 
 	// user and password are the CI guest's login credentials.
 	user     = "root"
@@ -109,7 +111,7 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 
 	rawPath := filepath.Join(tmpDir, "disk.raw")
 	tc.Logf("extracting and expanding disk image to %dG...", diskSizeGB)
-	if err := extractAndExpandMBR(ctx, tc, baseImage, rawPath, tmpDir, diskSizeGB<<30); err != nil {
+	if err := extractAndExpandGPT(ctx, tc, baseImage, rawPath, tmpDir, diskSizeGB<<30); err != nil {
 		return err
 	}
 
@@ -139,10 +141,12 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	return nil
 }
 
-// extractAndExpandMBR gunzips src to dst, extends MBR partition 2 (OpenWrt's
-// rootfs) to fill sizeBytes, and resizes its ext4 filesystem offline so no
-// online-resize GDT blocks are required.
-func extractAndExpandMBR(ctx context.Context, tc *buildy.TargetContext, src, dst, tmpDir string, sizeBytes int64) error {
+// extractAndExpandGPT gunzips OpenWrt's combined-efi image to dst, marks GPT
+// partition 1 as an EFI System Partition (keeping LegacyBIOSBootable set so
+// both SeaBIOS and UEFI boot the same disk), extends GPT partition 2
+// (OpenWrt's rootfs) to fill sizeBytes, writes valid primary and backup GPT
+// headers, and resizes the ext4 filesystem offline.
+func extractAndExpandGPT(ctx context.Context, tc *buildy.TargetContext, src, dst, tmpDir string, sizeBytes int64) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -172,23 +176,60 @@ func extractAndExpandMBR(ctx context.Context, tc *buildy.TargetContext, src, dst
 	if mbr[510] != 0x55 || mbr[511] != 0xAA {
 		return fmt.Errorf("unexpected MBR signature: %02x %02x", mbr[510], mbr[511])
 	}
-	// Partition 2 starts at offset 446 + 16 = 462.
-	p2 := mbr[462:478]
-	startLBA := binary.LittleEndian.Uint32(p2[8:12])
-	origSectors := binary.LittleEndian.Uint32(p2[12:16])
-	if startLBA == 0 || origSectors == 0 {
-		return errors.New("MBR partition 2 has zero start or size")
+
+	var hdr [512]byte
+	if _, err := out.ReadAt(hdr[:], 512); err != nil {
+		return err
 	}
-	totalSectors := uint32(sizeBytes / 512)
-	if totalSectors <= startLBA {
-		return fmt.Errorf("disk size too small for partition 2 starting at sector %d", startLBA)
+	if string(hdr[:8]) != "EFI PART" {
+		return fmt.Errorf("expected GPT header at LBA 1, got %q", hdr[:8])
 	}
+	hdrSize := binary.LittleEndian.Uint32(hdr[12:16])
+	if hdrSize < 92 || hdrSize > 512 {
+		return fmt.Errorf("unexpected GPT header size: %d", hdrSize)
+	}
+	entriesLBA := binary.LittleEndian.Uint64(hdr[72:80])
+	numEntries := binary.LittleEndian.Uint32(hdr[80:84])
+	entrySize := binary.LittleEndian.Uint32(hdr[84:88])
+	if entrySize < 128 || numEntries < 2 {
+		return fmt.Errorf("unexpected GPT entry layout: count=%d size=%d", numEntries, entrySize)
+	}
+	entriesBytes := int(numEntries * entrySize)
+	entriesSectors := uint64((entriesBytes + 511) / 512)
+	entries := make([]byte, entriesSectors*512)
+	if _, err := out.ReadAt(entries, int64(entriesLBA)*512); err != nil {
+		return err
+	}
+
+	// Mark partition 1 (OpenWrt's FAT boot partition with \EFI\BOOT\BOOTX64.EFI)
+	// with the standard EFI System Partition type GUID
+	// (C12A7328-F81F-11D2-BA4B-00A0C93EC93B).
+	espGUID := []byte{0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b}
+	copy(entries[0:16], espGUID)
+
+	p2 := entries[entrySize : 2*entrySize]
+	startLBA := binary.LittleEndian.Uint64(p2[32:40])
+	origEndLBA := binary.LittleEndian.Uint64(p2[40:48])
+	if startLBA == 0 || origEndLBA < startLBA {
+		return fmt.Errorf("invalid GPT partition 2 range: %d..%d", startLBA, origEndLBA)
+	}
+
+	totalSectors := uint64(sizeBytes / 512)
+	if totalSectors <= entriesSectors+2 {
+		return fmt.Errorf("disk size %d bytes too small for GPT layout", sizeBytes)
+	}
+	backupEntriesLBA := totalSectors - 1 - entriesSectors
+	lastUsableLBA := backupEntriesLBA - 1
+	if lastUsableLBA <= startLBA {
+		return fmt.Errorf("disk size too small for GPT partition 2 starting at sector %d", startLBA)
+	}
+
 	part2Offset := int64(startLBA) * 512
-	origPart2Bytes := int64(origSectors) * 512
+	origPart2Bytes := int64(origEndLBA-startLBA+1) * 512
 	if part2Offset+origPart2Bytes > origSize {
 		origPart2Bytes = origSize - part2Offset
 	}
-	newPart2Bytes := int64(totalSectors-startLBA) * 512
+	newPart2Bytes := int64(lastUsableLBA-startLBA+1) * 512
 
 	// Copy partition 2 to a standalone file, run e2fsck and resize2fs offline,
 	// then write it back at partition 2's offset.
@@ -225,15 +266,64 @@ func extractAndExpandMBR(ctx context.Context, tc *buildy.TargetContext, src, dst
 		return fmt.Errorf("resize2fs %s: %w", p2File, err)
 	}
 
-	// Update MBR partition 2 and write the resized ext4 back into the disk.
-	p2[5], p2[6], p2[7] = 0xFE, 0xFF, 0xFF
-	binary.LittleEndian.PutUint32(p2[12:16], totalSectors-startLBA)
 	if err := out.Truncate(sizeBytes); err != nil {
 		return err
+	}
+
+	// Update protective/hybrid MBR entries for the expanded disk size.
+	for i := range 4 {
+		pe := mbr[446+i*16 : 446+(i+1)*16]
+		pType := pe[4]
+		if pType == 0xEE {
+			pmbrSectors := min(totalSectors-1, 0xFFFF_FFFF)
+			binary.LittleEndian.PutUint32(pe[12:16], uint32(pmbrSectors))
+		} else if i == 1 && pType != 0 {
+			pe[5], pe[6], pe[7] = 0xFE, 0xFF, 0xFF
+			mbrStart := uint64(binary.LittleEndian.Uint32(pe[8:12]))
+			if lastUsableLBA >= mbrStart {
+				mbrSecs := min(lastUsableLBA-mbrStart+1, 0xFFFF_FFFF)
+				binary.LittleEndian.PutUint32(pe[12:16], uint32(mbrSecs))
+			}
+		}
 	}
 	if _, err := out.WriteAt(mbr[:], 0); err != nil {
 		return err
 	}
+
+	// Update GPT partition 2 ending LBA and rewrite primary and backup GPT tables.
+	binary.LittleEndian.PutUint64(p2[40:48], lastUsableLBA)
+	entriesCRC := crc32.ChecksumIEEE(entries[:entriesBytes])
+
+	binary.LittleEndian.PutUint64(hdr[24:32], 1)
+	binary.LittleEndian.PutUint64(hdr[32:40], totalSectors-1)
+	binary.LittleEndian.PutUint64(hdr[48:56], lastUsableLBA)
+	binary.LittleEndian.PutUint64(hdr[72:80], entriesLBA)
+	binary.LittleEndian.PutUint32(hdr[88:92], entriesCRC)
+	binary.LittleEndian.PutUint32(hdr[16:20], 0)
+	binary.LittleEndian.PutUint32(hdr[16:20], crc32.ChecksumIEEE(hdr[:hdrSize]))
+
+	if _, err := out.WriteAt(hdr[:], 512); err != nil {
+		return err
+	}
+	if _, err := out.WriteAt(entries, int64(entriesLBA)*512); err != nil {
+		return err
+	}
+
+	var backupHdr [512]byte
+	copy(backupHdr[:], hdr[:])
+	binary.LittleEndian.PutUint64(backupHdr[24:32], totalSectors-1)
+	binary.LittleEndian.PutUint64(backupHdr[32:40], 1)
+	binary.LittleEndian.PutUint64(backupHdr[72:80], backupEntriesLBA)
+	binary.LittleEndian.PutUint32(backupHdr[16:20], 0)
+	binary.LittleEndian.PutUint32(backupHdr[16:20], crc32.ChecksumIEEE(backupHdr[:hdrSize]))
+
+	if _, err := out.WriteAt(entries, int64(backupEntriesLBA)*512); err != nil {
+		return err
+	}
+	if _, err := out.WriteAt(backupHdr[:], int64(totalSectors-1)*512); err != nil {
+		return err
+	}
+
 	p2In, err := os.Open(p2File)
 	if err != nil {
 		return err
@@ -337,12 +427,14 @@ else
 	opkg install kmod-tun ca-bundle curl git
 fi
 
-# Zero GRUB's boot countdown so CI VMs boot right away.
+# Zero GRUB's boot countdown so CI VMs boot right away on both BIOS and UEFI.
 mkdir -p /mnt/boot
 mount /dev/vda1 /mnt/boot
-if [ -f /mnt/boot/boot/grub/grub.cfg ]; then
-	sed -i 's/set timeout=.*/set timeout="0"/' /mnt/boot/boot/grub/grub.cfg
-fi
+for cfg in /mnt/boot/boot/grub/grub.cfg /mnt/boot/efi/boot/grub.cfg /mnt/boot/EFI/BOOT/grub.cfg; do
+	if [ -f "$cfg" ]; then
+		sed -i 's/set timeout=.*/set timeout="0"/' "$cfg"
+	fi
+done
 umount /mnt/boot
 rmdir /mnt/boot
 sync

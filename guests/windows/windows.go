@@ -3,6 +3,10 @@
 
 // Package windows builds and snapshots Windows Server 2022 and 2025 QCOW2
 // images for QEMU-based CI VMs.
+//
+// Passing --extra=nitro=1 (or nitro=true) builds a GPT/UEFI image prepared for
+// AWS Nitro Sandboxes, which boot via UEFI and resume from ACPI S4 hibernation
+// rather than QEMU migration snapshots.
 package windows
 
 import (
@@ -76,6 +80,10 @@ func (w *builder) Desc() string {
 }
 
 func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {
+	nitro, err := parseNitro(cfg)
+	if err != nil {
+		return err
+	}
 	isoDir := filepath.Join(cfg.CacheRoot, "windows-iso")
 	winISO := cfg.ExtraOr("win-iso", filepath.Join(isoDir, "windows-server-"+w.winVersion+".iso"))
 	virtioISO := cfg.ExtraOr("virtio-iso", filepath.Join(isoDir, "virtio-win.iso"))
@@ -126,7 +134,7 @@ func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 				return err
 			}
 			minted = vd
-			return w.buildBaseImage(ctx, tc, cfg, winISO, virtioISO, filepath.Join(vd.Dir, "disk.qcow2"))
+			return w.buildBaseImage(ctx, tc, cfg, winISO, virtioISO, filepath.Join(vd.Dir, "disk.qcow2"), nitro)
 		},
 	})
 
@@ -138,10 +146,12 @@ func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 			if minted == nil {
 				return errors.New("no built Windows version dir available to snapshot")
 			}
-			if err := w.buildSnapshot(ctx, tc, cfg, filepath.Join(minted.Dir, "disk.qcow2"), filepath.Join(minted.Dir, "vm-state.bin")); err != nil {
-				return err
+			if !nitro {
+				if err := w.buildSnapshot(ctx, tc, cfg, filepath.Join(minted.Dir, "disk.qcow2"), filepath.Join(minted.Dir, "vm-state.bin")); err != nil {
+					return err
+				}
 			}
-			_, err := ostopia.WriteManifest(minted, w.manifestSpec())
+			_, err := ostopia.WriteManifest(minted, w.manifestSpec(nitro))
 			return err
 		},
 	})
@@ -154,22 +164,40 @@ func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 			if minted == nil {
 				return errors.New("no built Windows version dir available to push")
 			}
-			files := []string{"disk.qcow2", "vm-state.bin", "vm-state-overlay.qcow2"}
-			return ostopia.Publish(ctx, cfg, minted, w.manifestSpec(), files, tc.Logf)
+			files := []string{"disk.qcow2"}
+			if !nitro {
+				files = append(files, "vm-state.bin", "vm-state-overlay.qcow2")
+			}
+			return ostopia.Publish(ctx, cfg, minted, w.manifestSpec(nitro), files, tc.Logf)
 		},
 	})
 
 	return nil
 }
 
-func (w *builder) manifestSpec() ostopia.ManifestSpec {
-	return ostopia.ManifestSpec{
-		Spec:         w.spec,
-		Hypervisor:   image.HypervisorQEMU,
-		DiskFile:     "disk.qcow2",
-		SnapshotFile: "vm-state.bin",
-		USBTablet:    true,
+func parseNitro(cfg ostopia.Config) (bool, error) {
+	v := cfg.ExtraOr("nitro", "")
+	if v == "" {
+		return false, nil
 	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("invalid nitro extra value %q: %w", v, err)
+	}
+	return b, nil
+}
+
+func (w *builder) manifestSpec(nitro bool) ostopia.ManifestSpec {
+	ms := ostopia.ManifestSpec{
+		Spec:       w.spec,
+		Hypervisor: image.HypervisorQEMU,
+		DiskFile:   "disk.qcow2",
+		USBTablet:  true,
+	}
+	if !nitro {
+		ms.SnapshotFile = "vm-state.bin"
+	}
+	return ms
 }
 
 // RenderAutounattend substitutes virtioOS into the embedded autounattend.xml template.
@@ -180,7 +208,7 @@ func RenderAutounattend(virtioOS string) ([]byte, error) {
 	return bytes.ReplaceAll(autounattendTemplate, []byte(virtioOSPlaceholder), []byte(virtioOS)), nil
 }
 
-func (w *builder) buildBaseImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, winISO, virtioISO, outDisk string) error {
+func (w *builder) buildBaseImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, winISO, virtioISO, outDisk string, nitro bool) error {
 	virtioOS, ok := virtioOSDir[w.winVersion]
 	if !ok {
 		return fmt.Errorf("unsupported Windows version %q", w.winVersion)
@@ -204,6 +232,11 @@ func (w *builder) buildBaseImage(ctx context.Context, tc *buildy.TargetContext, 
 	}
 	if err := os.WriteFile(filepath.Join(answerDir, "setup.ps1"), setupPS1, 0644); err != nil {
 		return err
+	}
+	if nitro {
+		if err := os.WriteFile(filepath.Join(answerDir, "nitro.txt"), []byte("nitro\n"), 0644); err != nil {
+			return err
+		}
 	}
 
 	// Cross-compile cigocacher and gomodfs for windows/amd64 into answer ISO.
@@ -239,9 +272,22 @@ func (w *builder) buildBaseImage(ctx context.Context, tc *buildy.TargetContext, 
 		"-cpu", qemu.CPU,
 		"-smp", cpus,
 		"-m", ramMB,
-		"-device", "virtio-scsi-pci,id=scsi0",
-		"-device", "scsi-hd,drive=hd0,bus=scsi0.0",
-		"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=unsafe", outDisk),
+	}
+	if nitro {
+		// Install onto virtio-blk (viostor) so UEFI VirtioBlkDxe (such as
+		// NitroBoot.efi or OVMF) boots the GPT ESP disk directly.
+		args = append(args,
+			"-device", "virtio-blk-pci,drive=hd0",
+			"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=unsafe", outDisk),
+		)
+	} else {
+		args = append(args,
+			"-device", "virtio-scsi-pci,id=scsi0",
+			"-device", "scsi-hd,drive=hd0,bus=scsi0.0",
+			"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=unsafe", outDisk),
+		)
+	}
+	args = append(args,
 		"-device", "virtio-net-pci,netdev=net0",
 		"-netdev", "user,id=net0",
 		"-drive", fmt.Sprintf("file=%s,index=0,media=cdrom,readonly=on", winISO),
@@ -251,7 +297,7 @@ func (w *builder) buildBaseImage(ctx context.Context, tc *buildy.TargetContext, 
 		"-qmp", fmt.Sprintf("unix:%s,server,nowait", qmpSock),
 		"-display", "none",
 		"-boot", "d",
-	}
+	)
 
 	tc.Logf("starting Windows Server %s unattended install...", w.winVersion)
 	vm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, "", tc.Output(), tc.Logf)

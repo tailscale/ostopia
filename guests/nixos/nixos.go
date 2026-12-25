@@ -223,15 +223,23 @@ func install(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseISO, wor
 	installScript := `
 set -euo pipefail
 
-# Partition /dev/vda with a single BIOS-bootable ext4 root partition.
-parted -s /dev/vda mklabel msdos
-parted -s /dev/vda mkpart primary ext4 1MiB 100%
-parted -s /dev/vda set 1 boot on
+# Partition /dev/vda as GPT with a BIOS boot partition, a FAT32 EFI System
+# Partition at /boot, and an ext4 root partition so both SeaBIOS and UEFI boot
+# the same disk image.
+parted -s /dev/vda mklabel gpt
+parted -s /dev/vda mkpart bios 1MiB 2MiB
+parted -s /dev/vda set 1 bios_grub on
+parted -s /dev/vda mkpart ESP fat32 2MiB 258MiB
+parted -s /dev/vda set 2 esp on
+parted -s /dev/vda mkpart primary ext4 258MiB 100%
 udevadm settle
-mkfs.ext4 -F -L nixos /dev/vda1
+mkfs.fat -F 32 -n EFI /dev/vda2
+mkfs.ext4 -F -L nixos /dev/vda3
 udevadm settle
 
-mount -t ext4 /dev/vda1 /mnt
+mount -t ext4 /dev/vda3 /mnt
+mkdir -p /mnt/boot
+mount -t vfat -o umask=0077 /dev/vda2 /mnt/boot
 nixos-generate-config --root /mnt
 cat /mnt/etc/nixos/hardware-configuration.nix
 
@@ -305,6 +313,9 @@ const nixosConfig = `{ config, pkgs, lib, ... }:
 
   boot.loader.grub.enable = true;
   boot.loader.grub.device = "/dev/vda";
+  boot.loader.grub.efiSupport = true;
+  boot.loader.grub.efiInstallAsRemovable = true;
+  boot.loader.efi.efiSysMountPoint = "/boot";
   boot.loader.timeout = 0;
   boot.kernelParams = [ "console=ttyS0,115200n8" "console=tty0" ];
 
