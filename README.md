@@ -41,21 +41,55 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 
 ## Quick Examples
 
-```sh
-go run ./cmd/ostopia list
-go run ./cmd/ostopia list --os=linux --arch=arm64
-go run ./cmd/ostopia ubuntu --list-targets
-go run ./cmd/ostopia linux-ubuntu-24.04-amd64 --graph push
-go run ./cmd/ostopia alpine build
-go run ./cmd/ostopia ubuntu --use-cache --web=:8080 build
+```console
+$ go run ./cmd/ostopia list --os=linux --arch=arm64
+  linux-ubuntu-24.04-arm64       Ubuntu 24.04 (noble) arm64 Linux kernel + modular component rootfs [ubuntu-24.04-arm64, ubuntu-arm64]
+  linux-ubuntu-26.04-arm64       Ubuntu 26.04 (resolute) arm64 Linux kernel + modular component rootfs [ubuntu-26.04-arm64]
+
+$ go run ./cmd/ostopia ubuntu --list-targets
+Targets for linux-ubuntu-24.04-amd64:
+  kernel                       Build Linux guest kernel and EFI-stub kernel (amd64)
+  rootfs-docker-env            Build lightweight Docker environment for Ubuntu debootstrap
+  rootfs-base                  Build Ubuntu 24.04 (amd64) base rootfs Docker image
+  component-cigocacher         Build cigocacher binary (GOCACHEPROG client)
+  component-gomodfs            Build gomodfs FUSE/NFS Go module cache binary
+  component-gopickgo           Build gopickgo (go/gofmt toolchain wrapper)
+  component-gosdk              Download latest stable Go SDK into /home/ubuntu/sdk
+  component-ghrunner           Download GitHub Actions runner and optional action archive cache
+  ext4-img                     Assemble 80G sparse ext4 rootfs (+ 40G swap tail) from base and 5 components
+  ensure-qemu-img              Ensure qemu-img is installed on PATH
+  build                        Package kernel, kernel.efi, disk.qcow2, and manifest.json into a fresh version dir
+  push                         Package, record boot extents, and upload linux-ubuntu-24.04-amd64 image to S3
+
+$ go run ./cmd/ostopia linux-ubuntu-24.04-amd64 --graph push
+kernel
+rootfs-docker-env
+rootfs-base -> rootfs-docker-env
+component-cigocacher
+component-gomodfs
+component-gopickgo
+component-gosdk
+component-ghrunner
+ext4-img -> rootfs-base, component-cigocacher, component-gomodfs, component-gopickgo, component-gosdk, component-ghrunner
+ensure-qemu-img
+build -> kernel, ext4-img, ensure-qemu-img
+push -> build
+
+$ go run ./cmd/ostopia alpine build
+$ go run ./cmd/ostopia ubuntu --use-cache --web=:8080 build
+
+$ go run ./cmd/ostopia test --backends=qemu,thv-kvm alpine netbsd
+IMAGE                          BACKEND      STATUS SSH        DETAILS
+linux-alpine-3.25-amd64        qemu         PASS   17.5s      Linux alpine-ci 7.3.7-1-virt ... x86_64 Linux
+linux-alpine-3.25-amd64        thv-kvm      PASS   15.73s     Linux alpine-ci 7.3.7-1-virt ... x86_64 Linux
+netbsd-11.1-amd64              qemu         PASS   16.4s      NetBSD netbsd-ci 11.1 ... amd64
+netbsd-11.1-amd64              thv-kvm      PASS   15.13s     NetBSD netbsd-ci 11.1 ... amd64
 ```
 
-## Using OStopia as a Library (Modular Ubuntu Policy)
+## Using OStopia as a Library
 
-`guests/ubuntu` separates the base Ubuntu OS build from repository-specific
-cache policy. External wrappers (such as a private repo's CI image builder)
-start from `ubuntu.New` or pass `CustomizeUbuntu` to `all.NewRegistry` and
-dynamically attach their own components via `AddComponent`:
+OStopia lets callers (e.g. our `corp` private repo) customize the images (at
+least the Ubuntu one so far) by adding stuff to them. e.g.:
 
 ```go
 reg := all.NewRegistry(&all.Options{
@@ -85,21 +119,3 @@ reg := all.NewRegistry(&all.Options{
 
 Deployment settings (`S3Bucket`, `S3KMSKey`, `ECRRepo`, `LayoutFunc`, and
 `RecordBootExtents`) are injected via `ostopia.Config`.
-
-## Package Overview
-
-- `buildy`: Two-phase Go-native DAG build engine (`Run` + `HashFunc`, isolated
-  `DockerContext`, `embed.FS` hashing, `tb/sparse` output hashing, S3/ECR/buildx
-  caches with unstable-to-stable fallback reads, plain CI logs, and `--web`
-  HTTP status UI).
-- `image`: Structured `Spec` labels, `Manifest`, `ImageMetadata`, and local/S3
-  resolvers (`ResolveVersion`, `ResolveVersionS3`).
-- `ostopia` (root package): `Config`, `Builder`, alias-aware `Registry`,
-  `Download`, flock-serialized `EnsureBins`, `EnsureQEMU`, `EnsureFirecrackerInS3`,
-  `MintVersionDir`, `WriteManifest`, and `Publish`.
-- `vmm/qemu`, `vmm/firecracker`: Pinned VMM release constants and embedded
-  `Dockerfile.qemu`.
-- `qemubuild`: Arch-aware QEMU VM runner, dynamic free SSH ports, SSH helpers,
-  `CloudInitBuilder`, `SerialConsole`, and `QMPClient`.
-- `guests/*`: Individual OS builders and `guests/all` registry wiring.
-- `cmd/ostopia`: Standalone CLI.
