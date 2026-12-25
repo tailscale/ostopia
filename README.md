@@ -36,6 +36,7 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `plan9-9front-amd64` | `9front`, `plan9-9front` | Plan 9 (9front amd64) |
 | `android-blissos-20.2-amd64` | `android`, `blissos` | Android (BlissOS 20.2) |
 | `haiku-r1beta6-amd64` | `haiku` | Haiku r1beta6 |
+| `hurd-debian-2025-amd64` | `hurd`, `hurd-amd64`, `debian-hurd` | Debian GNU/Hurd 2025 |
 | `hostkernel-nitro-6.18-amd64` | `nitrohostkernel`, `nitro-host-kernel` | Nitro Sandbox host Linux kernel `.deb` |
 
 ## Quick Examples
