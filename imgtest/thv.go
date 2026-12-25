@@ -56,7 +56,12 @@ func runTHV(ctx context.Context, img *image.Image, prof Profile, opts Options, n
 	if err != nil {
 		return fmt.Errorf("opening guestnet TAPLink on %s: %w", tapName, err)
 	}
-	gn, err := guestnet.New(guestnet.Config{Link: tapLink})
+	gn, err := guestnet.New(guestnet.Config{
+		Link: tapLink,
+		Logf: func(format string, args ...any) {
+			logf("guestnet: "+format, args...)
+		},
+	})
 	if err != nil {
 		tapLink.Close()
 		return fmt.Errorf("starting guestnet: %w", err)
@@ -110,6 +115,17 @@ func runTHV(ctx context.Context, img *image.Image, prof Profile, opts Options, n
 	}, prof, res, logf)
 	if err != nil {
 		_ = cmd.Process.Kill()
+		if opts.Verbose {
+			for _, ev := range gn.Events.Recent() {
+				logf("guestnet event: %+v", ev)
+			}
+			for _, fl := range gn.Flows.Recent() {
+				logf("guestnet flow: %+v", fl)
+			}
+			if vmmTail := readSerialTail(vmmLogPath, 2000); vmmTail != "" {
+				logf("thv log:\n%s", vmmTail)
+			}
+		}
 		tail := readSerialTail(serialLog, 1500)
 		if tail == "" && vmmLog != nil {
 			tail = readSerialTail(vmmLogPath, 1500)
@@ -261,7 +277,7 @@ func createEphemeralTAP(ctx context.Context) (name string, cleanup func(), err e
 		}
 		return nil
 	}
-	if err := run("ip", "tuntap", "add", "dev", name, "mode", "tap", "user", uid); err != nil {
+	if err := run("ip", "tuntap", "add", "dev", name, "mode", "tap", "user", uid, "vnet_hdr"); err != nil {
 		return "", nil, err
 	}
 	if err := run("ip", "link", "set", name, "up"); err != nil {
