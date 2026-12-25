@@ -120,6 +120,21 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			DiskBus:     DiskVirtioBlk,
 			NICModel:    NICVirtioNet,
 		}, true
+	case "netbsd":
+		return Profile{
+			SSHUser:     "netbsd",
+			SSHPassword: "admin",
+			PoweroffCmd: "/usr/pkg/bin/sudo /sbin/shutdown -p now",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "df -h /", "/usr/pkg/bin/git --version", "/usr/pkg/bin/sudo true"},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootBIOS,
+			THVKVMBoot:  BootUEFI,
+			THVNitro:    BootUEFI,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICVirtioNet,
+		}, true
 	case "illumos":
 		return Profile{
 			SSHUser:     "illumos",
@@ -253,12 +268,8 @@ func linuxProfile(spec image.Spec) Profile {
 	case "openwrt":
 		user = "root"
 		poweroff = "poweroff"
-		thvKVM = BootBIOS
 	case "void":
 		poweroff = "sudo poweroff"
-		thvKVM = BootBIOS
-	case "nixos":
-		thvKVM = BootBIOS
 	case "rocky":
 		thvKVM = BootBIOS
 	}

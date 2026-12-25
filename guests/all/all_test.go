@@ -33,6 +33,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"linux-ubuntu-26.04-arm64",
 		"linux-ubuntu-26.04-s390x",
 		"linux-void-rolling-amd64",
+		"netbsd-11.1-amd64",
 		"openbsd-8.0-amd64",
 		"plan9-9front-amd64",
 		"plan9-9legacy-386",
@@ -56,6 +57,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"linux-s390x":  "linux-ubuntu-26.04-s390x",
 		"9front":       "plan9-9front-amd64",
 		"plan9":        "plan9-9legacy-386",
+		"netbsd":       "netbsd-11.1-amd64",
 		"hurd":         "hurd-debian-2025-amd64",
 	}
 	for alias, wantID := range aliasChecks {

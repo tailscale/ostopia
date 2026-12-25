@@ -30,6 +30,7 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `windows-server-2022-amd64` | `windows`, `windows-2022` | Windows Server 2022 + migration snapshot |
 | `windows-server-2025-amd64` | `windows-2025` | Windows Server 2025 + migration snapshot |
 | `freebsd-15.0-amd64` | `freebsd`, `freebsd-15.0` | FreeBSD 15.0-RELEASE |
+| `netbsd-11.1-amd64` | `netbsd`, `netbsd-11.1` | NetBSD 11.1 (hybrid BIOS+UEFI GPT) |
 | `openbsd-8.0-amd64` | `openbsd`, `openbsd-8.0` | OpenBSD 8.0 |
 | `illumos-omnios-r151060-amd64` | `illumos`, `omnios` | illumos (OmniOS r151060) |
 | `plan9-9legacy-386` | `plan9`, `9legacy` | Plan 9 (9legacy 386) |

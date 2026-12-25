@@ -15,6 +15,7 @@ import (
 	"github.com/tailscale/ostopia/guests/cloudinit"
 	"github.com/tailscale/ostopia/guests/haiku"
 	"github.com/tailscale/ostopia/guests/hurd"
+	"github.com/tailscale/ostopia/guests/netbsd"
 	"github.com/tailscale/ostopia/guests/ninefront"
 	"github.com/tailscale/ostopia/guests/nixos"
 	"github.com/tailscale/ostopia/guests/openbsd"
@@ -66,6 +67,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(windows.New2025())
 	cloudinit.RegisterAll(r)
 	r.Register(openbsd.New())
+	r.Register(netbsd.New())
 	r.Register(nixos.New())
 	r.Register(void.New())
 	r.Register(openwrt.New())
