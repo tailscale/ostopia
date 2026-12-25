@@ -211,7 +211,7 @@ func (w *builder) buildBaseImage(ctx context.Context, tc *buildy.TargetContext, 
 	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", filepath.Join(answerDir, "cigocacher.exe"), "windows", "amd64", ""); err != nil {
 		return err
 	}
-	gomodfsVer := cfg.ExtraOr("gomodfs-version", "v1.0.2")
+	gomodfsVer := cfg.ExtraOr("gomodfs-version", "v0.0.0-20261214230314-71d419dd0a52")
 	tc.Logf("cross-compiling gomodfs %s (windows/amd64)...", gomodfsVer)
 	if err := installWindowsGoBin(ctx, tc, cfg, "github.com/tailscale/gomodfs/cmd/gomodfs@"+gomodfsVer, filepath.Join(answerDir, "gomodfs.exe")); err != nil {
 		return err

@@ -90,6 +90,39 @@ func TestModularAddComponentPolicy(t *testing.T) {
 	}
 }
 
+func TestUbuntuMultiArchKernelConfigs(t *testing.T) {
+	for _, opts := range []Options{
+		Ubuntu2404AMD64(),
+		Ubuntu2404ARM64(),
+		Ubuntu2604AMD64(),
+		Ubuntu2604ARM64(),
+	} {
+		t.Run(opts.ImageSpec().ID(), func(t *testing.T) {
+			ub := NewDefault(opts)
+			cfg, err := (ostopia.Config{
+				OutputRoot: filepath.Join(t.TempDir(), "out"),
+				CacheRoot:  filepath.Join(t.TempDir(), "cache"),
+			}).Normalize()
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := buildy.New()
+			if err := ub.Register(b, cfg); err != nil {
+				t.Fatalf("Register(%s): %v", opts.ImageSpec().ID(), err)
+			}
+			kt := b.Lookup("kernel")
+			if kt == nil {
+				t.Fatal("missing kernel target")
+			}
+			for _, f := range []string{"Dockerfile", "kernel-config", "kernel-config-additions", "kernel-config-additions-arch"} {
+				if _, ok := kt.Inputs.DockerContext[f]; !ok {
+					t.Errorf("kernel DockerContext missing %q", f)
+				}
+			}
+		})
+	}
+}
+
 func TestLatestKernelInSums(t *testing.T) {
 	sums := []byte("aaa  linux-6.18.tar.xz\nbbb  linux-6.18.10.tar.xz\nccc  linux-6.18.9.tar.xz\n")
 	got, err := latestKernelInSums(sums, "6.18")

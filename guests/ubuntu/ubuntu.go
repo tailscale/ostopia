@@ -26,7 +26,7 @@ const (
 	DefaultGoPickGoVersion = "v0.0.0-20260317144658-83a61f1a87f7"
 
 	// DefaultGoModFSVersion is the pinned github.com/tailscale/gomodfs version.
-	DefaultGoModFSVersion = "v1.0.2"
+	DefaultGoModFSVersion = "v0.0.0-20261214230314-71d419dd0a52"
 
 	// DefaultNixVersion is the pinned Nix installer version for Nix components.
 	DefaultNixVersion = "2.34.6"

@@ -1,0 +1,7 @@
+# Architecture-specific guest kernel additions for arm64 (aarch64).
+# Appended after kernel-config-arm64 and kernel-config-additions.
+
+# Enable ARM PL011 UART (ttyAMA0) in addition to 8250 (ttyS0) so the same
+# kernel works across both 8250-based and PL011-based arm64 VMMs.
+CONFIG_SERIAL_AMBA_PL011=y
+CONFIG_SERIAL_AMBA_PL011_CONSOLE=y

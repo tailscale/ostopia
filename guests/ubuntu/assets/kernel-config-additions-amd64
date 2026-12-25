@@ -1,0 +1,5 @@
+# Architecture-specific guest kernel additions for amd64 (x86_64).
+# Appended after kernel-config-amd64 and kernel-config-additions.
+
+# When booting with "acpi=off", x86_64 discovers CPUs via the MP table.
+CONFIG_X86_MPPARSE=y

@@ -123,14 +123,24 @@ func (ub *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 			CacheTag:  "kernel-buildcache-" + ub.opts.Arch,
 		})
 	}
+	kernelConfigPath := "assets/kernel-config-" + ub.opts.Arch
+	if _, err := fs.Stat(assetsFS, kernelConfigPath); err != nil {
+		return fmt.Errorf("no embedded kernel config for arch %q (%s): %w", ub.opts.Arch, kernelConfigPath, err)
+	}
+	kernelAddArchPath := "assets/kernel-config-additions-" + ub.opts.Arch
+	if _, err := fs.Stat(assetsFS, kernelAddArchPath); err != nil {
+		return fmt.Errorf("no embedded kernel config additions for arch %q (%s): %w", ub.opts.Arch, kernelAddArchPath, err)
+	}
+
 	b.Target("kernel", &buildy.Target{
-		Desc: "Build Linux guest kernel (vmlinux) and EFI-stub kernel (kernel.efi)",
+		Desc: "Build Linux guest kernel and EFI-stub kernel (" + ub.opts.Arch + ")",
 		Inputs: buildy.Inputs{
 			DockerContext: map[string]buildy.ContextSource{
-				"Dockerfile":                buildy.EmbedFileSource(assetsFS, "assets/Dockerfile.kernel"),
-				"kernel-config":             buildy.EmbedFileSource(assetsFS, "assets/kernel-config"),
-				"kernel-config-additions":   buildy.EmbedFileSource(assetsFS, "assets/kernel-config-additions"),
-				"kernel.org-autosigner.asc": buildy.EmbedFileSource(assetsFS, "assets/kernel.org-autosigner.asc"),
+				"Dockerfile":                   buildy.EmbedFileSource(assetsFS, "assets/Dockerfile.kernel"),
+				"kernel-config":                buildy.EmbedFileSource(assetsFS, kernelConfigPath),
+				"kernel-config-additions":      buildy.EmbedFileSource(assetsFS, "assets/kernel-config-additions"),
+				"kernel-config-additions-arch": buildy.EmbedFileSource(assetsFS, kernelAddArchPath),
+				"kernel.org-autosigner.asc":    buildy.EmbedFileSource(assetsFS, "assets/kernel.org-autosigner.asc"),
 			},
 			HashFunc: func(ctx context.Context, w io.Writer) error {
 				ver, _, err := resolveKernel(ctx)
@@ -162,6 +172,7 @@ func (ub *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 				"--tag", kernelBuildImg,
 				"--load",
 				"--build-arg", "KERNEL_SOURCE_VERSION=" + ver,
+				"--build-arg", "KERNEL_ARCH=" + ub.opts.Arch,
 			}
 			args = append(args, buildy.CacheFromArgs(tc.CacheVars)...)
 			if ct := tc.CacheVars["CACHE_TO"]; ct != "" {
@@ -179,10 +190,10 @@ func (ub *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 				return err
 			}
 			defer func() { _ = exec.Command("docker", "rm", cid).Run() }()
-			if err := tc.Command(ctx, "docker", "cp", cid+":/root/vmlinux", kernelPath); err != nil {
+			if err := tc.Command(ctx, "docker", "cp", cid+":/root/kernel", kernelPath); err != nil {
 				return err
 			}
-			return tc.Command(ctx, "docker", "cp", cid+":/root/bzImage", kernelEFIPath)
+			return tc.Command(ctx, "docker", "cp", cid+":/root/kernel.efi", kernelEFIPath)
 		},
 	})
 

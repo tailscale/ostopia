@@ -11,8 +11,12 @@ set -euo pipefail
 # from debootstrap. Add the hostname so sudo doesn't warn about it.
 echo "127.0.0.1 $(hostname)" >> /etc/hosts
 
-echo "=== provision.sh: installing kernel .deb ==="
-eatmydata dpkg -i /mnt/root/linux-image-*.deb
+DPKG_ARCH="$(dpkg --print-architecture)"
+
+if compgen -G "/mnt/root/linux-image-*.deb" >/dev/null; then
+    echo "=== provision.sh: installing kernel .deb ==="
+    eatmydata dpkg -i /mnt/root/linux-image-*.deb
+fi
 
 # /sbin/init will be the guest VM's init system (this will be configured via
 # kernel boot args).
@@ -33,9 +37,9 @@ usermod -aG sudo ubuntu
 sed -i 's/#PermitEmptyPasswords no/PermitEmptyPasswords yes/' /etc/ssh/sshd_config
 echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config
 
-# This prevents systemd from waiting for ttyS0 device (we pass console via
-# kernel boot args).
-systemctl mask serial-getty@ttyS0.service
+# This prevents systemd from waiting for serial console devices (we pass
+# console via kernel boot args).
+systemctl mask serial-getty@ttyS0.service serial-getty@ttyAMA0.service
 
 # Ensure DNS works during provisoning by adding a fallback nameserver
 # (systemd-resolved may not be fully functional in chroot environment)
@@ -63,13 +67,21 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.
 
 curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /etc/apt/keyrings/postgresql.gpg
 chmod a+r /etc/apt/keyrings/postgresql.gpg
-echo "deb [signed-by=/etc/apt/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main" \
+echo "deb [arch=$DPKG_ARCH signed-by=/etc/apt/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main" \
   > /etc/apt/sources.list.d/pgdg.list
 
+if [ "$DPKG_ARCH" = "amd64" ] || [ "$DPKG_ARCH" = "i386" ]; then
+    UBUNTU_ARCHIVE="https://archive.ubuntu.com/ubuntu"
+    UBUNTU_SECURITY="https://security.ubuntu.com/ubuntu"
+else
+    UBUNTU_ARCHIVE="https://ports.ubuntu.com/ubuntu-ports"
+    UBUNTU_SECURITY="https://ports.ubuntu.com/ubuntu-ports"
+fi
+
 cat <<EOF >> /etc/apt/sources.list
-deb https://archive.ubuntu.com/ubuntu $VERSION_CODENAME universe
-deb https://archive.ubuntu.com/ubuntu $VERSION_CODENAME-updates main universe
-deb https://security.ubuntu.com/ubuntu $VERSION_CODENAME-security main universe
+deb $UBUNTU_ARCHIVE $VERSION_CODENAME universe
+deb $UBUNTU_ARCHIVE $VERSION_CODENAME-updates main universe
+deb $UBUNTU_SECURITY $VERSION_CODENAME-security main universe
 EOF
 
 # Download packages in parallel to reduce wall-clock time.
@@ -128,7 +140,12 @@ eatmydata apt-get install -y --no-install-recommends \
 # image-build time is fine; consumers (e.g. the k8s-operator-e2e workflow)
 # only need a recent-ish v2.
 echo "=== provision.sh: installing aws cli ==="
-curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscliv2.zip
+case "$DPKG_ARCH" in
+    amd64) AWS_ARCH="x86_64" ;;
+    arm64) AWS_ARCH="aarch64" ;;
+    *) echo "unsupported arch for awscli: $DPKG_ARCH" >&2; exit 1 ;;
+esac
+curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${AWS_ARCH}.zip" -o /tmp/awscliv2.zip
 unzip -q /tmp/awscliv2.zip -d /tmp
 /tmp/aws/install
 rm -rf /tmp/awscliv2.zip /tmp/aws
@@ -138,13 +155,22 @@ rm -rf /tmp/awscliv2.zip /tmp/aws
 # Keep kind at the sigs.k8s.io/kind version in tailscale.com's go.mod.
 echo "=== provision.sh: installing kind and kubectl ==="
 KIND_VERSION=v0.33.0
-KIND_SHA256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
 KUBECTL_VERSION=v1.37.4
-KUBECTL_SHA256=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
-curl -fsSL --retry 3 -o /tmp/kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+case "$DPKG_ARCH" in
+    amd64)
+        KIND_SHA256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+        KUBECTL_SHA256=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
+        ;;
+    arm64)
+        KIND_SHA256=20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+        KUBECTL_SHA256=266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871
+        ;;
+    *) echo "unsupported arch for kind/kubectl: $DPKG_ARCH" >&2; exit 1 ;;
+esac
+curl -fsSL --retry 3 -o /tmp/kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-${DPKG_ARCH}"
 echo "$KIND_SHA256  /tmp/kind" | sha256sum -c --quiet
 install -m 0755 /tmp/kind /usr/local/bin/kind
-curl -fsSL --retry 3 -o /tmp/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+curl -fsSL --retry 3 -o /tmp/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${DPKG_ARCH}/kubectl"
 echo "$KUBECTL_SHA256  /tmp/kubectl" | sha256sum -c --quiet
 install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
 rm -f /tmp/kind /tmp/kubectl
@@ -281,7 +307,7 @@ if [ "$server" != guest ]; then
 fi
 # So that ./tool/go finds the Tailscale Go toolchain via gomodfs.
 rm -rf /home/ubuntu/.cache/tsgo
-ln -s "$mnt/tsgo-linux-amd64" /home/ubuntu/.cache/tsgo
+ln -s "$mnt/tsgo-linux-$(dpkg --print-architecture)" /home/ubuntu/.cache/tsgo
 chown -h ubuntu:ubuntu /home/ubuntu/.cache/tsgo
 curl -fsS -m 2 --retry 3 --retry-delay 0 -X POST "http://169.254.169.254/ciguestlet/gomodfs-mounted?server=$server" >/dev/null
 EOF

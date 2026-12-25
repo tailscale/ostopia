@@ -1,6 +1,9 @@
-# Dockerfile.kernel builds the Firecracker guest Linux kernel (vmlinux for KVM
-# microVMs and bzImage with EFI stub for Nitro Sandboxes) from a verified
-# kernel.org release tarball.
+# Dockerfile.kernel builds the Ubuntu guest Linux kernel for amd64 or arm64
+# from a verified kernel.org release tarball.
+#
+# Output paths inside /root:
+#   /root/kernel     - direct-boot kernel (vmlinux on amd64, Image on arm64)
+#   /root/kernel.efi - EFI-stub kernel (bzImage on amd64, Image on arm64)
 FROM ubuntu:24.04 AS env
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -42,6 +45,7 @@ RUN test -n "$KERNEL_SOURCE_VERSION" \
 FROM env
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG KERNEL_SOURCE_VERSION
+ARG KERNEL_ARCH=amd64
 ENV KERNEL_SOURCE_VERSION=${KERNEL_SOURCE_VERSION}
 COPY --from=kernelsum /root/tarball.sha256 /root/
 RUN dir="https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_SOURCE_VERSION%%.*}.x" \
@@ -51,17 +55,23 @@ RUN dir="https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_SOURCE_VERSION%%.*}.x
     && tar xf "$tarball" \
     && rm "$tarball" tarball.sha256
 
-COPY kernel-config kernel-config-additions /root/
+COPY kernel-config kernel-config-additions kernel-config-additions-arch /root/
 WORKDIR "/root/linux-$KERNEL_SOURCE_VERSION"
 
-RUN cat /root/kernel-config /root/kernel-config-additions > .config \
+RUN cat /root/kernel-config /root/kernel-config-additions /root/kernel-config-additions-arch > .config \
     && make olddefconfig \
-    && missing=$(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' /root/kernel-config-additions | grep -vxFf .config || true) \
+    && missing=$(grep -hE '^(CONFIG_|# CONFIG_.* is not set$)' /root/kernel-config-additions /root/kernel-config-additions-arch | grep -vxFf .config || true) \
     && if [ -n "$missing" ]; then \
         printf 'kernel-config-additions: not in .config after olddefconfig:\n%s\n' "$missing" >&2; \
         exit 1; \
     fi \
-    && make -j "$(nproc)" vmlinux bzImage \
-    && cp /root/linux-$KERNEL_SOURCE_VERSION/vmlinux /root/vmlinux \
-    && cp /root/linux-$KERNEL_SOURCE_VERSION/arch/x86/boot/bzImage /root/bzImage \
+    && if [ "$KERNEL_ARCH" = "arm64" ]; then \
+        make -j "$(nproc)" Image \
+        && cp /root/linux-$KERNEL_SOURCE_VERSION/arch/arm64/boot/Image /root/kernel \
+        && cp /root/linux-$KERNEL_SOURCE_VERSION/arch/arm64/boot/Image /root/kernel.efi; \
+    else \
+        make -j "$(nproc)" vmlinux bzImage \
+        && cp /root/linux-$KERNEL_SOURCE_VERSION/vmlinux /root/kernel \
+        && cp /root/linux-$KERNEL_SOURCE_VERSION/arch/x86/boot/bzImage /root/kernel.efi; \
+    fi \
     && make clean

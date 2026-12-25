@@ -31,7 +31,7 @@ func assembleExt4(ctx context.Context, env *Env, tc *buildy.TargetContext, opts 
 
 	ext4Bytes := int64(opts.Ext4GiB) << 30
 	tc.Logf("assemble: mkfs.ext4 %dG -> %s", opts.Ext4GiB, rootfsPath)
-	if err := tc.Command(ctx, "mkfs.ext4", "-q", rootfsPath, fmt.Sprintf("%dG", opts.Ext4GiB)); err != nil {
+	if err := tc.Command(ctx, "sudo", "mkfs.ext4", "-q", rootfsPath, fmt.Sprintf("%dG", opts.Ext4GiB)); err != nil {
 		return err
 	}
 

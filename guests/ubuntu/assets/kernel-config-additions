@@ -96,11 +96,10 @@ CONFIG_PSI=y
 # parallel on all vCPUs. This makes boot of large VMs much faster:
 CONFIG_DEFERRED_STRUCT_PAGE_INIT=y
 
-# ciguestlet boots the guest with "acpi=off", so the kernel cannot use ACPI
-# to find the virtio devices and CPUs. Firecracker also gives these on the
-# kernel command line (virtio_mmio.device=...) and in an MP table:
+# ciguestlet boots the guest with "acpi=off" on x86_64, so the kernel cannot use
+# ACPI to find the virtio devices and CPUs. Firecracker also gives these on the
+# kernel command line (virtio_mmio.device=...):
 CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y
-CONFIG_X86_MPPARSE=y
 
 # Options that the 6.8 kernel had, which Firecracker's config does not set:
 #
