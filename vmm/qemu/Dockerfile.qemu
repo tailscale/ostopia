@@ -1,0 +1,133 @@
+# Builds a specific QEMU release from source, statically linked on Alpine /
+# musl, and installs it under ${QEMU_PREFIX}. The installdep tool uses this
+# image only as a staging area: it creates a container from this image and
+# docker-cp's ${QEMU_PREFIX} out to the host (and on to S3 for other CI
+# agents to pull).
+#
+# Static musl builds have no shared-library dependencies on the runtime
+# host, so the same binary runs on AL2023 (ci-image-build agents) and
+# Ubuntu (dev laptops, other CI nodes) alike. Dynamic glibc builds we
+# tried first exited 127 at load time on AL2023 when built on Ubuntu.
+
+FROM alpine:3.21
+
+ARG QEMU_VERSION
+ARG QEMU_PREFIX
+ARG QEMU_SHA256
+
+RUN test -n "${QEMU_VERSION}" -a -n "${QEMU_PREFIX}" -a -n "${QEMU_SHA256}"
+
+RUN apk add --no-cache \
+        build-base pkgconfig python3 linux-headers \
+        glib-dev glib-static \
+        pixman-dev pixman-static \
+        ninja meson flex bison \
+        libcap-ng-dev libcap-ng-static \
+        attr-dev attr-static \
+        zlib-dev zlib-static \
+        liburing-dev \
+        util-linux-dev util-linux-static \
+        bzip2-dev bzip2-static \
+        curl tar xz ca-certificates git bash \
+        py3-setuptools py3-wheel \
+        openssl-dev openssl-libs-static \
+        libjpeg-turbo-dev libjpeg-turbo-static \
+        lz4-dev lz4-static \
+        libpng-dev libpng-static
+# NB: dtc-dev is *not* installed — Alpine ships only libfdt.so, so we
+# build libfdt from source below to get a libfdt.a.
+# NB: libaio isn't apk-installed; we pass --disable-linux-aio (QEMU's default
+# thread-pool async I/O is fine for our guests; io_uring is still enabled).
+
+# Build libslirp as a static-only library. Alpine's libslirp-dev is
+# shared-only, and QEMU's meson-subproject fallback tries to build a .so
+# which conflicts with Alpine's default -static-pie cc spec.
+# Build libfdt (dtc) from source, static, since Alpine's dtc-dev is
+# shared-only. QEMU needs libfdt.a for --static.
+ARG LIBFDT_VERSION=1.7.2
+ARG LIBFDT_SHA256=8f1486962f093f28a2f79f01c1fd82f144ef640ceabe555536d43362212ceb7c
+RUN cd /tmp && \
+    curl -fSL -o dtc.tar.gz "https://github.com/dgibson/dtc/archive/refs/tags/v${LIBFDT_VERSION}.tar.gz" && \
+    echo "${LIBFDT_SHA256}  dtc.tar.gz" | sha256sum -c - && \
+    tar xzf dtc.tar.gz && \
+    cd dtc-${LIBFDT_VERSION} && \
+    make -j"$(nproc)" NO_PYTHON=1 NO_VALGRIND=1 libfdt && \
+    make install-lib install-includes PREFIX=/usr && \
+    mkdir -p /usr/lib/pkgconfig && \
+    printf 'prefix=/usr\nexec_prefix=$${prefix}\nlibdir=$${exec_prefix}/lib\nincludedir=$${prefix}/include\n\nName: libfdt\nDescription: flat device tree library\nVersion: %s\nLibs: -L$${libdir} -lfdt\nCflags: -I$${includedir}\n' "${LIBFDT_VERSION}" \
+        > /usr/lib/pkgconfig/libfdt.pc && \
+    cd /tmp && rm -rf dtc*
+
+ARG LIBSLIRP_VERSION=4.8.0
+ARG LIBSLIRP_SHA256=2a98852e65666db313481943e7a1997abff0183bd9bea80caec1b5da89fda28c
+RUN cd /tmp && \
+    curl -fSL -o libslirp.tar.gz "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v${LIBSLIRP_VERSION}/libslirp-v${LIBSLIRP_VERSION}.tar.gz" && \
+    echo "${LIBSLIRP_SHA256}  libslirp.tar.gz" | sha256sum -c - && \
+    tar xzf libslirp.tar.gz && \
+    cd libslirp-v${LIBSLIRP_VERSION} && \
+    meson setup build --prefix=/usr --default-library=static --buildtype=release && \
+    ninja -C build install && \
+    cd /tmp && rm -rf libslirp*
+
+# Build spice-protocol (headers only) from source, since spice-server needs
+# a newer version than Alpine 3.21 ships.
+ARG SPICE_PROTOCOL_VERSION=0.14.5
+ARG SPICE_PROTOCOL_SHA256=baf58449f6e89d19f475899ad5fb9196fdc46c03cc53233f4e39cf2978f9cff7
+RUN cd /tmp && \
+    curl -fSL -o spice-protocol.tar.xz "https://www.spice-space.org/download/releases/spice-protocol-${SPICE_PROTOCOL_VERSION}.tar.xz" && \
+    echo "${SPICE_PROTOCOL_SHA256}  spice-protocol.tar.xz" | sha256sum -c - && \
+    tar xJf spice-protocol.tar.xz && \
+    cd spice-protocol-${SPICE_PROTOCOL_VERSION} && \
+    meson setup build --prefix=/usr && \
+    ninja -C build install && \
+    cd /tmp && rm -rf spice-protocol*
+
+# Build spice-server as a static-only library, since Alpine's spice-dev is
+# shared-only. We only want SPICE for video, so audio (opus), gstreamer,
+# SASL, and smartcard support are all off. spice-server is C++ but its .pc
+# file doesn't say so, so we add -lstdc++ for QEMU's static (C) link.
+ARG SPICE_VERSION=0.16.0
+ARG SPICE_SHA256=0a6ec9528f05371261bbb2d46ff35e7b5c45ff89bb975a99af95a5f20ff4717d
+RUN cd /tmp && \
+    curl -fSL -o spice.tar.bz2 "https://www.spice-space.org/download/releases/spice-server/spice-${SPICE_VERSION}.tar.bz2" && \
+    echo "${SPICE_SHA256}  spice.tar.bz2" | sha256sum -c - && \
+    tar xjf spice.tar.bz2 && \
+    cd spice-${SPICE_VERSION} && \
+    meson setup build --prefix=/usr --default-library=static --buildtype=release \
+        -Dgstreamer=no -Dopus=disabled -Dsasl=false -Dsmartcard=disabled \
+        -Dlz4=true -Dmanual=false -Dtests=false && \
+    ninja -C build install && \
+    pc=/usr/lib/pkgconfig/spice-server.pc && \
+    if grep -q '^Libs.private:' $pc; then \
+        sed -i '/^Libs.private:/ s/$/ -lstdc++/' $pc; \
+    else \
+        echo 'Libs.private: -lstdc++' >> $pc; \
+    fi && \
+    cat $pc && \
+    cd /tmp && rm -rf spice*
+
+WORKDIR /build
+RUN curl -fSL -o qemu.tar.xz "https://download.qemu.org/qemu-${QEMU_VERSION}.tar.xz" && \
+    echo "${QEMU_SHA256}  qemu.tar.xz" | sha256sum -c - && \
+    tar xJf qemu.tar.xz && \
+    rm qemu.tar.xz
+
+WORKDIR /build/qemu-${QEMU_VERSION}
+RUN ./configure \
+        --static \
+        --target-list=x86_64-softmmu,s390x-softmmu \
+        --prefix="${QEMU_PREFIX}" \
+        --enable-kvm --enable-slirp --enable-png \
+        --disable-docs --disable-gtk --disable-sdl \
+        --disable-opengl --disable-virglrenderer --disable-xen \
+        --enable-spice --disable-vnc-jpeg --disable-vnc-sasl \
+        --disable-libusb --disable-smartcard --disable-brlapi \
+        --disable-curl --disable-gnutls --disable-nettle --disable-gcrypt \
+        --disable-vte --disable-dbus-display \
+        --disable-pa --disable-alsa --disable-jack --disable-oss \
+        --disable-linux-aio --disable-curses && \
+    make -j"$(nproc)" install
+# NB: going straight to `make install` (no separate `make` first) skips
+# building the test-suite binaries, which on Alpine drag in several
+# shared-only deps (e.g. libmount, libblkid, libbz2) that aren't
+# packaged as static.
