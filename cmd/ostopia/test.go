@@ -1,0 +1,138 @@
+// Copyright (c) Tailscale Inc & AUTHORS
+// SPDX-License-Identifier: BSD-3-Clause
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tailscale/ostopia"
+	"github.com/tailscale/ostopia/image"
+	"github.com/tailscale/ostopia/imgtest"
+)
+
+func runTest(reg *ostopia.Registry, args []string) error {
+	fs := flag.NewFlagSet("ostopia test", flag.ContinueOnError)
+	var (
+		outputRoot     = fs.String("output-root", "", "output root directory containing built images (default ./output)")
+		imageDir       = fs.String("image-dir", "", "test a specific image version directory directly (containing manifest.json)")
+		version        = fs.String("version", string(image.VersionStable), "image version to resolve: stable, unstable, or exact version dir")
+		backendsFlag   = fs.String("backends", "", "comma-separated backends to test (qemu,firecracker,thv-kvm,thv-nitro); empty auto-detects")
+		allBuilt       = fs.Bool("all", false, "test all built images found under --output-root")
+		timeout        = fs.Duration("timeout", 3*time.Minute, "per-backend boot and smoke test timeout")
+		qemuBin        = fs.String("qemu-bin", "", "override qemu-system-* binary path")
+		firecrackerBin = fs.String("firecracker-bin", "", "override firecracker binary path")
+		thvBin         = fs.String("thv-bin", "", "override thv binary path")
+		firmwareDir    = fs.String("firmware-dir", "", "directory containing VMM firmware blobs (CLOUDHV.fd, bios-256k.bin, NitroBoot.efi)")
+		jsonOut        = fs.Bool("json", false, "emit JSON results to stdout")
+		verbose        = fs.Bool("verbose", false, "stream detailed VMM and SSH check output")
+	)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	var backends []imgtest.Backend
+	if *backendsFlag != "" {
+		for s := range strings.SplitSeq(*backendsFlag, ",") {
+			if strings.TrimSpace(s) == "" {
+				continue
+			}
+			b, err := imgtest.ParseBackend(s)
+			if err != nil {
+				return err
+			}
+			backends = append(backends, b)
+		}
+	}
+
+	opts := imgtest.Options{
+		Backends:       backends,
+		Timeout:        *timeout,
+		QEMUBin:        *qemuBin,
+		FirecrackerBin: *firecrackerBin,
+		THVBin:         *thvBin,
+		FirmwareDir:    *firmwareDir,
+		Verbose:        *verbose,
+		LogWriter:      os.Stderr,
+	}
+
+	outRoot := *outputRoot
+	if outRoot == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		outRoot = filepath.Join(wd, "output")
+	}
+
+	var imgDirs []string
+	switch {
+	case *imageDir != "":
+		abs, err := filepath.Abs(*imageDir)
+		if err != nil {
+			return err
+		}
+		imgDirs = append(imgDirs, abs)
+	case *allBuilt:
+		for _, id := range reg.IDs() {
+			b := reg.Lookup(id)
+			img, err := image.ResolveVersion(outRoot, b.Spec(), image.Version(*version))
+			if err == nil {
+				imgDirs = append(imgDirs, filepath.Dir(img.Disk))
+			}
+		}
+		if len(imgDirs) == 0 {
+			return fmt.Errorf("no built images found under %s for version %q", outRoot, *version)
+		}
+	default:
+		if fs.NArg() == 0 {
+			return errors.New("usage: ostopia test [--all | --image-dir=DIR | <image-id-or-alias>...]")
+		}
+		for _, name := range fs.Args() {
+			b := reg.Lookup(name)
+			if b == nil {
+				return fmt.Errorf("unknown image %q", name)
+			}
+			img, err := image.ResolveVersion(outRoot, b.Spec(), image.Version(*version))
+			if err != nil {
+				return fmt.Errorf("%s: %w", b.Spec().ID(), err)
+			}
+			imgDirs = append(imgDirs, filepath.Dir(img.Disk))
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var allResults []imgtest.Result
+	for _, dir := range imgDirs {
+		res, err := imgtest.RunImage(ctx, dir, opts)
+		if err != nil {
+			return err
+		}
+		allResults = append(allResults, res...)
+	}
+
+	if *jsonOut {
+		if err := imgtest.WriteJSON(os.Stdout, allResults); err != nil {
+			return err
+		}
+	} else {
+		fmt.Println()
+		imgtest.FormatTable(os.Stdout, allResults)
+	}
+
+	if imgtest.HasFailure(allResults) {
+		return errors.New("one or more image backend tests failed")
+	}
+	return nil
+}

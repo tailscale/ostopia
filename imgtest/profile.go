@@ -1,0 +1,279 @@
+// Copyright (c) Tailscale Inc & AUTHORS
+// SPDX-License-Identifier: BSD-3-Clause
+
+package imgtest
+
+import (
+	"slices"
+
+	"github.com/tailscale/ostopia/image"
+)
+
+// BootMode describes how a VMM boots a guest OS image.
+type BootMode string
+
+const (
+	BootDirectKernel BootMode = "direct-kernel"
+	BootPVH          BootMode = "pvh"
+	BootMultiboot1   BootMode = "multiboot1"
+	BootBIOS         BootMode = "bios"
+	BootUEFI         BootMode = "uefi"
+)
+
+// DiskBus identifies the guest storage controller expected by an OS image.
+type DiskBus string
+
+const (
+	DiskVirtioBlk  DiskBus = "virtio-blk"
+	DiskVirtioSCSI DiskBus = "virtio-scsi"
+	DiskIDE        DiskBus = "ide"
+	DiskVirtioCCW  DiskBus = "virtio-ccw"
+)
+
+// NICModel identifies the guest NIC model expected by an OS image.
+type NICModel string
+
+const (
+	NICVirtioNet NICModel = "virtio-net"
+	NICE1000     NICModel = "e1000"
+	NICVirtioCCW NICModel = "virtio-ccw"
+)
+
+// Profile describes how to boot and smoke-test a specific guest OS image across
+// QEMU, Firecracker, thv KVM, and thv Nitro Sandbox.
+type Profile struct {
+	SSHUser     string
+	SSHPassword string
+	PoweroffCmd string
+	RAMMB       int
+	CPUs        int
+	SmokeCmds   []string
+
+	// Backends lists all backends expected to work for this image.
+	Backends []Backend
+
+	// Per-backend boot settings.
+	QEMUBoot    BootMode
+	THVKVMBoot  BootMode
+	THVNitro    BootMode
+	DiskBus     DiskBus
+	NICModel    NICModel
+	KernelArgs  string
+	THVPlatform string // e.g. "pci=off" for fast Linux microVMs on KVM
+	THVHyperV   bool   // enable kvm_hyperv=on for Windows
+	NitroGPU    bool   // enable headless_gpu=on for Android under Nitro
+}
+
+// SupportsBackend reports whether p includes be.
+func (p Profile) SupportsBackend(be Backend) bool {
+	return slices.Contains(p.Backends, be)
+}
+
+// ProfileFor returns the boot and smoke-test profile for spec.
+func ProfileFor(spec image.Spec) (Profile, bool) {
+	switch spec.OS {
+	case "linux":
+		return linuxProfile(spec), true
+	case "windows":
+		return Profile{
+			SSHUser:     "Administrator",
+			SSHPassword: "admin",
+			PoweroffCmd: "Stop-Computer -Force",
+			RAMMB:       4096,
+			CPUs:        4,
+			SmokeCmds:   []string{`cmd /c ver`, `git --version`},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootBIOS,
+			THVKVMBoot:  BootBIOS,
+			THVNitro:    BootUEFI,
+			DiskBus:     DiskVirtioSCSI,
+			NICModel:    NICVirtioNet,
+			THVHyperV:   true,
+		}, true
+	case "freebsd":
+		return Profile{
+			SSHUser:     "freebsd",
+			SSHPassword: "admin",
+			PoweroffCmd: "sudo shutdown -p now",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "df -h /", "sudo true"},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootDirectKernel,
+			THVKVMBoot:  BootPVH,
+			THVNitro:    BootUEFI,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICVirtioNet,
+		}, true
+	case "openbsd":
+		return Profile{
+			SSHUser:     "openbsd",
+			SSHPassword: "admin",
+			PoweroffCmd: "doas halt -p",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "df -h /"},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootBIOS,
+			THVKVMBoot:  BootBIOS,
+			THVNitro:    BootUEFI,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICVirtioNet,
+		}, true
+	case "illumos":
+		return Profile{
+			SSHUser:     "illumos",
+			SSHPassword: "admin",
+			PoweroffCmd: "sudo poweroff",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "df -h /", "sudo true"},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootBIOS,
+			THVKVMBoot:  BootUEFI,
+			THVNitro:    BootUEFI,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICVirtioNet,
+		}, true
+	case "plan9":
+		bus := DiskVirtioSCSI
+		smoke := []string{"uname", "/386/bin/cicheck"}
+		if spec.Distro == "9front" {
+			bus = DiskVirtioBlk
+			smoke = []string{"uname", "/amd64/bin/cicheck"}
+		}
+		return Profile{
+			SSHUser:     "glenda",
+			SSHPassword: "glenda123",
+			PoweroffCmd: "fshalt",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   smoke,
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootMultiboot1,
+			THVKVMBoot:  BootMultiboot1,
+			THVNitro:    BootMultiboot1,
+			DiskBus:     bus,
+			NICModel:    NICVirtioNet,
+		}, true
+	case "android":
+		return Profile{
+			SSHUser:     "android",
+			SSHPassword: "admin",
+			PoweroffCmd: "reboot -p",
+			RAMMB:       4096,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "getprop ro.build.version.release"},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootDirectKernel,
+			THVKVMBoot:  BootDirectKernel,
+			THVNitro:    BootDirectKernel,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICVirtioNet,
+			NitroGPU:    true,
+		}, true
+	case "haiku":
+		return Profile{
+			SSHUser:     "user",
+			SSHPassword: "admin",
+			PoweroffCmd: "shutdown",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "df -h /boot"},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootBIOS,
+			THVKVMBoot:  BootUEFI,
+			THVNitro:    BootUEFI,
+			DiskBus:     DiskVirtioSCSI,
+			NICModel:    NICVirtioNet,
+		}, true
+	case "hurd":
+		return Profile{
+			SSHUser:     "hurd",
+			SSHPassword: "admin",
+			PoweroffCmd: "sudo poweroff",
+			RAMMB:       2048,
+			CPUs:        1,
+			SmokeCmds:   []string{"uname -a", "df -h /", "git --version", "sudo true"},
+			Backends:    []Backend{BackendQEMU},
+			QEMUBoot:    BootBIOS,
+			DiskBus:     DiskIDE,
+			NICModel:    NICE1000,
+		}, true
+	default:
+		return Profile{}, false
+	}
+}
+
+func linuxProfile(spec image.Spec) Profile {
+	if spec.Arch == "s390x" {
+		return Profile{
+			SSHUser:     "ubuntu",
+			SSHPassword: "admin",
+			PoweroffCmd: "sudo systemctl poweroff",
+			RAMMB:       4096,
+			CPUs:        4,
+			SmokeCmds:   []string{"uname -a", "uname -m | grep -x s390x"},
+			Backends:    []Backend{BackendQEMU},
+			QEMUBoot:    BootDirectKernel,
+			DiskBus:     DiskVirtioCCW,
+			NICModel:    NICVirtioCCW,
+			KernelArgs:  "root=/dev/vda1 rw rootwait console=ttysclp0",
+		}
+	}
+	if spec.Distro == "ubuntu" {
+		console := "ttyS0"
+		if spec.Arch == "arm64" {
+			console = "ttyAMA0"
+		}
+		return Profile{
+			SSHUser:     "ubuntu",
+			SSHPassword: "",
+			PoweroffCmd: "sudo poweroff -f",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "cat /etc/os-release | head -n 2", "df -h /", "sudo true"},
+			Backends:    []Backend{BackendQEMU, BackendFirecracker, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:    BootDirectKernel,
+			THVKVMBoot:  BootDirectKernel,
+			THVNitro:    BootDirectKernel,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICVirtioNet,
+			KernelArgs:  "console=" + console + " root=/dev/vda rw quiet ip=dhcp",
+			THVPlatform: "pci=off",
+		}
+	}
+
+	user := spec.Distro
+	poweroff := "sudo systemctl poweroff"
+	thvKVM := BootUEFI
+	switch spec.Distro {
+	case "alpine":
+		poweroff = "sudo poweroff"
+	case "openwrt":
+		user = "root"
+		poweroff = "poweroff"
+		thvKVM = BootBIOS
+	case "void":
+		poweroff = "sudo poweroff"
+		thvKVM = BootBIOS
+	case "nixos":
+		thvKVM = BootBIOS
+	case "rocky":
+		thvKVM = BootBIOS
+	}
+	return Profile{
+		SSHUser:     user,
+		SSHPassword: "admin",
+		PoweroffCmd: poweroff,
+		RAMMB:       2048,
+		CPUs:        2,
+		SmokeCmds:   []string{"uname -a", "df -h /"},
+		Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+		QEMUBoot:    BootBIOS,
+		THVKVMBoot:  thvKVM,
+		THVNitro:    BootUEFI,
+		DiskBus:     DiskVirtioBlk,
+		NICModel:    NICVirtioNet,
+	}
+}

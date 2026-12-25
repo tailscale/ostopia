@@ -1,0 +1,275 @@
+// Copyright (c) Tailscale Inc & AUTHORS
+// SPDX-License-Identifier: BSD-3-Clause
+
+package imgtest
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tailscale/ostopia/image"
+	"github.com/tailscale/tb/guestbd"
+	"github.com/tailscale/tb/guestnet"
+)
+
+func runTHV(ctx context.Context, img *image.Image, prof Profile, opts Options, nitro bool, res *Result, logf func(string, ...any)) error {
+	tmpDir, err := os.MkdirTemp("", "ostopia-test-thv-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	// Start in-process guestbd NBD server backed by read-only disk.qcow2.
+	nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
+	ln, err := net.Listen("unix", nbdSock)
+	if err != nil {
+		return fmt.Errorf("listening NBD unix socket: %w", err)
+	}
+	defer ln.Close()
+
+	bdSrv := guestbd.NewServer(guestbd.FileSource(img.Disk))
+	defer bdSrv.Close()
+	go func() { _ = bdSrv.Serve(ln) }()
+
+	// Create an ephemeral TAP device for guestnet.
+	tapName, cleanupTAP, err := createEphemeralTAP(ctx)
+	if err != nil {
+		return fmt.Errorf("creating TAP for guestnet: %w", err)
+	}
+	defer cleanupTAP()
+
+	// Allow best-effort isolation in dev/test environments whose kernel lacks
+	// clsact/matchall tc filters.
+	if os.Getenv(guestnet.BestEffortIsolationEnv) == "" {
+		_ = os.Setenv(guestnet.BestEffortIsolationEnv, "true")
+	}
+	tapLink, err := guestnet.NewTAPLink(tapName)
+	if err != nil {
+		return fmt.Errorf("opening guestnet TAPLink on %s: %w", tapName, err)
+	}
+	gn, err := guestnet.New(guestnet.Config{Link: tapLink})
+	if err != nil {
+		tapLink.Close()
+		return fmt.Errorf("starting guestnet: %w", err)
+	}
+	defer gn.Close()
+
+	serialLog := filepath.Join(tmpDir, "serial.log")
+	bootMode := prof.THVKVMBoot
+	if nitro {
+		bootMode = prof.THVNitro
+	}
+
+	args := buildTHVArgs(res.Spec, img, prof, opts, nitro, bootMode, nbdSock, tapName, serialLog)
+	if args == nil {
+		return fmt.Errorf("missing required firmware or kernel for %s (%s)", res.ImageID, bootMode)
+	}
+	logf("running: %s %s", opts.THVBin, strings.Join(args, " "))
+
+	cmd := exec.CommandContext(ctx, opts.THVBin, args...)
+	var vmmLog *os.File
+	vmmLogPath := filepath.Join(tmpDir, "thv.log")
+	if f, err := os.Create(vmmLogPath); err == nil {
+		vmmLog = f
+		cmd.Stdout = f
+		cmd.Stderr = f
+		defer f.Close()
+	}
+
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("starting thv: %w", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	defer func() {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	}()
+
+	err = dialAndRunChecks(ctx, start, func(dctx context.Context) (net.Conn, error) {
+		select {
+		case werr := <-done:
+			return nil, fmt.Errorf("thv exited early: %v", werr)
+		default:
+		}
+		return gn.DialGuest(dctx, 22)
+	}, prof, res, logf)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		tail := readSerialTail(serialLog, 1500)
+		if tail == "" && vmmLog != nil {
+			tail = readSerialTail(vmmLogPath, 1500)
+		}
+		res.SerialTail = tail
+		return err
+	}
+	return nil
+}
+
+func buildTHVArgs(
+	spec image.Spec,
+	img *image.Image,
+	prof Profile,
+	opts Options,
+	nitro bool,
+	bootMode BootMode,
+	nbdSock, tapName, serialLog string,
+) []string {
+	var args []string
+	if nitro {
+		nitroOpt := ""
+		if prof.NitroGPU {
+			nitroOpt = "headless_gpu=on"
+		}
+		if nitroOpt != "" {
+			args = append(args, "--nitro-sandbox="+nitroOpt)
+		} else {
+			args = append(args, "--nitro-sandbox")
+		}
+	}
+
+	cpus := prof.CPUs
+	if nitro && cpus%2 != 0 {
+		cpus++
+	}
+	if nitro && cpus < 2 {
+		cpus = 2
+	}
+	cpuArg := fmt.Sprintf("boot=%d", cpus)
+	if !nitro && prof.THVHyperV {
+		cpuArg += ",kvm_hyperv=on"
+	}
+	args = append(args,
+		"--cpus", cpuArg,
+		"--memory", fmt.Sprintf("size=%dM", prof.RAMMB),
+	)
+	if !nitro {
+		args = append(args, "--guest-reset-action=exit-vmm")
+		if prof.THVPlatform != "" && spec.Arch == "amd64" {
+			args = append(args, "--platform", prof.THVPlatform)
+		}
+	}
+
+	diskArg := "path=nbd+unix://" + nbdSock
+	if prof.DiskBus == DiskVirtioSCSI {
+		diskArg += ",scsi=on"
+	}
+	args = append(args,
+		"--disk", diskArg,
+		"--net", fmt.Sprintf("tap=%s,mac=%s", tapName, guestnet.DefaultGuestMAC.String()),
+		"--console", "off",
+		"--serial", "file="+serialLog,
+	)
+
+	switch bootMode {
+	case BootDirectKernel, BootPVH, BootMultiboot1:
+		k := img.Kernel
+		if nitro && spec.Arch == "arm64" && img.EFIKernel != "" {
+			k = img.EFIKernel
+		}
+		if k == "" {
+			return nil
+		}
+		args = append(args, "--kernel", k)
+		if img.Initrd != "" {
+			args = append(args, "--initramfs", img.Initrd)
+		}
+		cmdline := prof.KernelArgs
+		if nitro && spec.Arch == "arm64" {
+			// ARM64 Nitro Sandboxes expose ttyS0 UART.
+			cmdline = strings.ReplaceAll(cmdline, "console=ttyAMA0", "console=ttyS0")
+		}
+		if cmdline != "" {
+			args = append(args, "--cmdline", cmdline)
+		}
+	case BootBIOS:
+		fw := findFirmware(opts.FirmwareDir, "bios-256k.bin")
+		if fw == "" {
+			return nil
+		}
+		args = append(args, "--firmware", fw)
+	case BootUEFI:
+		if nitro {
+			// On Nitro Sandbox, omit --kernel and let thv use --firmware if found
+			// (or auto-discover NitroBoot.efi in its default search paths).
+			if fw := findFirmware(opts.FirmwareDir, "NitroBoot.efi"); fw != "" {
+				args = append(args, "--firmware", fw)
+			}
+		} else {
+			fwName := "CLOUDHV.fd"
+			if spec.Arch == "arm64" {
+				fwName = "CLOUDHV_EFI.fd"
+			}
+			fw := findFirmware(opts.FirmwareDir, fwName)
+			if fw == "" {
+				return nil
+			}
+			args = append(args, "--firmware", fw)
+		}
+	}
+	return args
+}
+
+func findFirmware(dir, name string) string {
+	candidates := []string{}
+	if dir != "" {
+		candidates = append(candidates, filepath.Join(dir, name))
+	}
+	home := userHome()
+	candidates = append(candidates,
+		filepath.Join(home, ".cache", "thv", name),
+		filepath.Join(home, "src", "nitrosand", "efi", name),
+		filepath.Join("/usr/share/seabios", name),
+		filepath.Join("/usr/share/thv", name),
+		filepath.Join("/usr/share/cloud-hypervisor", name),
+		filepath.Join("/usr/local/share/thv", name),
+		filepath.Join(home, "src", "thv", name),
+		filepath.Join(home, "src", "thv", "firmware", name),
+		filepath.Join("/opt/nitro-sandbox", name),
+	)
+	for _, p := range candidates {
+		if fileExists(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func createEphemeralTAP(ctx context.Context) (name string, cleanup func(), err error) {
+	var rb [4]byte
+	_, _ = rand.Read(rb[:])
+	name = "ost" + hex.EncodeToString(rb[:])[:8]
+
+	uid := strconv.Itoa(os.Getuid())
+	run := func(args ...string) error {
+		if out, err := exec.CommandContext(ctx, "sudo", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("sudo %v: %w (%s)", args, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if err := run("ip", "tuntap", "add", "dev", name, "mode", "tap", "user", uid); err != nil {
+		return "", nil, err
+	}
+	if err := run("ip", "link", "set", name, "up"); err != nil {
+		_ = exec.Command("sudo", "ip", "link", "del", name).Run()
+		return "", nil, err
+	}
+	cleanup = func() {
+		_ = exec.Command("sudo", "ip", "link", "del", name).Run()
+	}
+	return name, cleanup, nil
+}
