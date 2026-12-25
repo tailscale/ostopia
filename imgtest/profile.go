@@ -18,6 +18,7 @@ const (
 	BootMultiboot1   BootMode = "multiboot1"
 	BootBIOS         BootMode = "bios"
 	BootUEFI         BootMode = "uefi"
+	BootSLOF         BootMode = "slof"
 )
 
 // DiskBus identifies the guest storage controller expected by an OS image.
@@ -28,6 +29,7 @@ const (
 	DiskVirtioSCSI DiskBus = "virtio-scsi"
 	DiskIDE        DiskBus = "ide"
 	DiskVirtioCCW  DiskBus = "virtio-ccw"
+	DiskSpaprVSCSI DiskBus = "spapr-vscsi"
 )
 
 // NICModel identifies the guest NIC model expected by an OS image.
@@ -37,6 +39,7 @@ const (
 	NICVirtioNet NICModel = "virtio-net"
 	NICE1000     NICModel = "e1000"
 	NICVirtioCCW NICModel = "virtio-ccw"
+	NICSpaprVLAN NICModel = "spapr-vlan"
 )
 
 // Profile describes how to boot and smoke-test a specific guest OS image across
@@ -214,6 +217,19 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			QEMUBoot:    BootBIOS,
 			DiskBus:     DiskIDE,
 			NICModel:    NICE1000,
+		}, true
+	case "aix":
+		return Profile{
+			SSHUser:     "root",
+			SSHPassword: "admin",
+			PoweroffCmd: "shutdown -F",
+			RAMMB:       4096,
+			CPUs:        4,
+			SmokeCmds:   []string{"uname -a", "oslevel -s", "df -g /"},
+			Backends:    []Backend{BackendQEMU},
+			QEMUBoot:    BootSLOF,
+			DiskBus:     DiskSpaprVSCSI,
+			NICModel:    NICSpaprVLAN,
 		}, true
 	default:
 		return Profile{}, false

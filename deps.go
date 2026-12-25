@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	qemuCacheFormatVersion = "4"
+	qemuCacheFormatVersion = "5"
 	qemuCacheMarker        = ".installdep-cache-version"
 	maxFirecrackerBinSize  = 64 << 20
 )
@@ -143,14 +143,33 @@ func hasBin(name string) bool {
 // EnsureQEMU ensures that the pinned QEMU release in vmm/qemu is installed at
 // qemu.InstallDir (or a newer system QEMU is on PATH during local dev).
 func EnsureQEMU(ctx context.Context, cfg Config, logf func(string, ...any)) error {
+	return ensureQEMU(ctx, cfg, false, logf)
+}
+
+// EnsureQEMUAIX ensures that a patched qemu-system-ppc64 supporting the
+// aix-compat pseries machine property is installed at qemu.InstallDir (or on
+// PATH during local dev).
+func EnsureQEMUAIX(ctx context.Context, cfg Config, logf func(string, ...any)) error {
+	return ensureQEMU(ctx, cfg, true, logf)
+}
+
+func ensureQEMU(ctx context.Context, cfg Config, needAIXPPC64 bool, logf func(string, ...any)) error {
 	inBuildkite := os.Getenv("BUILDKITE") == "true"
 
 	localOK, err := hasLocalQEMUInstall(qemu.InstallDir, qemu.Version)
 	if err != nil {
 		return err
 	}
+	if localOK && needAIXPPC64 && !hasAIXPatchedPPC64(filepath.Join(qemu.InstallDir, "bin", qemu.PPC64Binary)) {
+		localOK = false
+	}
 	if !localOK && !inBuildkite {
-		if ver, err := qemuBinVersion("qemu-system-x86_64"); err == nil && compareDottedVersion(ver, qemu.Version) >= 0 {
+		if needAIXPPC64 {
+			if p, err := exec.LookPath(qemu.PPC64Binary); err == nil && hasAIXPatchedPPC64(p) {
+				logf("qemu: found system AIX-patched %s; skipping pinned install", p)
+				return nil
+			}
+		} else if ver, err := qemuBinVersion("qemu-system-x86_64"); err == nil && compareDottedVersion(ver, qemu.Version) >= 0 {
 			logf("qemu: found system qemu %s >= %s; skipping pinned install", ver, qemu.Version)
 			return nil
 		}
@@ -199,6 +218,9 @@ func EnsureQEMU(ctx context.Context, cfg Config, logf func(string, ...any)) erro
 		}
 		if !ok {
 			return fmt.Errorf("%s/bin/qemu-system-x86_64 does not report version %s", qemu.InstallDir, qemu.Version)
+		}
+		if needAIXPPC64 && !hasAIXPatchedPPC64(filepath.Join(qemu.InstallDir, "bin", qemu.PPC64Binary)) {
+			return fmt.Errorf("%s/bin/%s does not support aix-compat pseries machine property", qemu.InstallDir, qemu.PPC64Binary)
 		}
 		if err := os.WriteFile(filepath.Join(qemu.InstallDir, qemuCacheMarker), []byte(qemuCacheFormatVersion+"\n"), 0644); err != nil {
 			return err
@@ -365,6 +387,14 @@ func hasQEMUVersion(prefix, want string) (bool, error) {
 	return ver == want, nil
 }
 
+func hasAIXPatchedPPC64(bin string) bool {
+	out, err := exec.Command(bin, "-device", "scsi-hd,help").CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "x-aix-vscsi-id")
+}
+
 func qemuBinVersion(bin string) (string, error) {
 	out, err := exec.Command(bin, "--version").Output()
 	if err != nil {
@@ -448,6 +478,9 @@ func buildQEMUInDocker(ctx context.Context, version, prefix string) error {
 	}
 	defer os.RemoveAll(ctxDir)
 	if err := os.WriteFile(filepath.Join(ctxDir, "Dockerfile"), qemu.Dockerfile, 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(ctxDir, "aix73-pseries.patch"), qemu.AIX73Patch, 0644); err != nil {
 		return err
 	}
 

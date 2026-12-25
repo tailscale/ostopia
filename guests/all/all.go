@@ -11,6 +11,7 @@ package all
 
 import (
 	"github.com/tailscale/ostopia"
+	"github.com/tailscale/ostopia/guests/aix"
 	"github.com/tailscale/ostopia/guests/android"
 	"github.com/tailscale/ostopia/guests/cloudinit"
 	"github.com/tailscale/ostopia/guests/haiku"
@@ -37,6 +38,10 @@ type Options struct {
 	// (no default components) instead of [ubuntu.NewDefault], giving
 	// CustomizeUbuntu full control over every component.
 	BareUbuntu bool
+
+	// AIX configures the caller-supplied base image source for the AIX 7.3
+	// (ppc64) builder.
+	AIX aix.Options
 }
 
 // RegisterAll registers all built-in OStopia builders into r.
@@ -75,6 +80,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(ninefront.New())
 	r.Register(haiku.New())
 	r.Register(hurd.New())
+	r.Register(aix.NewWithOptions(o.AIX))
 	r.Register(android.New())
 }
 

@@ -4,6 +4,7 @@
 package imgtest
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -11,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/tailscale/ostopia/guests/aix"
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/qemubuild"
 	"github.com/tailscale/ostopia/vmm/qemu"
@@ -43,96 +46,131 @@ func runQEMU(ctx context.Context, img *image.Image, prof Profile, opts Options, 
 		bin = opts.QEMUBin
 	}
 
-	args := []string{
-		"-name", "ostopia-test-" + res.ImageID,
-		"-machine", machine,
-		"-cpu", cpu,
-		"-smp", strconv.Itoa(prof.CPUs),
-		"-m", strconv.Itoa(prof.RAMMB),
-		"-nodefaults",
-	}
-
-	// Disk attachment.
-	switch prof.DiskBus {
-	case DiskIDE:
-		args = append(args, "-drive", fmt.Sprintf("file=%s,format=qcow2,if=ide,cache=writeback", overlay))
-	case DiskVirtioSCSI:
-		args = append(args,
-			"-device", "virtio-scsi-pci,id=scsi0",
-			"-device", "scsi-hd,drive=hd0,bus=scsi0.0",
-			"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=writeback", overlay),
-		)
-	case DiskVirtioCCW:
-		args = append(args,
-			"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", overlay),
-			"-device", "virtio-blk-ccw,drive=hd0",
-		)
-	default:
-		args = append(args,
-			"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", overlay),
-			"-device", "virtio-blk-pci,drive=hd0",
-		)
-	}
-
-	// NIC attachment with SLIRP SSH forwarding.
-	switch prof.NICModel {
-	case NICE1000:
-		args = append(args,
-			"-device", "e1000,netdev=net0",
-			"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
-		)
-	case NICVirtioCCW:
-		args = append(args,
-			"-device", "virtio-net-ccw,netdev=net0",
-			"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
-		)
-	default:
-		args = append(args,
-			"-device", "virtio-net-pci,netdev=net0",
-			"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
-		)
-	}
-
-	// Direct kernel / initrd / cmdline when configured.
-	if (prof.QEMUBoot == BootDirectKernel || prof.QEMUBoot == BootMultiboot1) && img.Kernel != "" {
-		args = append(args, "-kernel", img.Kernel)
-		if img.Initrd != "" {
-			args = append(args, "-initrd", img.Initrd)
-		}
-		if prof.KernelArgs != "" {
-			args = append(args, "-append", prof.KernelArgs)
-		}
-	}
-
-	// Serial console.
-	if res.Spec.Arch == "s390x" {
-		args = append(args,
-			"-device", "sclpconsole,chardev=con0",
-			"-chardev", "file,id=con0,path="+serialLog,
-		)
+	var args []string
+	if res.Spec.OS == "aix" && res.Spec.Arch == "ppc64" {
+		args = aix.QEMUArgs("ostopia-test-"+res.ImageID, overlay, qemu.AIX73VSCSIID, prof.RAMMB, prof.CPUs, sshPort, "file:"+serialLog)
 	} else {
-		args = append(args, "-serial", "file:"+serialLog)
+		args = []string{
+			"-name", "ostopia-test-" + res.ImageID,
+			"-machine", machine,
+			"-cpu", cpu,
+			"-smp", strconv.Itoa(prof.CPUs),
+			"-m", strconv.Itoa(prof.RAMMB),
+			"-nodefaults",
+		}
+
+		// Disk attachment.
+		switch prof.DiskBus {
+		case DiskIDE:
+			args = append(args, "-drive", fmt.Sprintf("file=%s,format=qcow2,if=ide,cache=writeback", overlay))
+		case DiskVirtioSCSI:
+			args = append(args,
+				"-device", "virtio-scsi-pci,id=scsi0",
+				"-device", "scsi-hd,drive=hd0,bus=scsi0.0",
+				"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=writeback", overlay),
+			)
+		case DiskVirtioCCW:
+			args = append(args,
+				"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", overlay),
+				"-device", "virtio-blk-ccw,drive=hd0",
+			)
+		default:
+			args = append(args,
+				"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", overlay),
+				"-device", "virtio-blk-pci,drive=hd0",
+			)
+		}
+
+		// NIC attachment with SLIRP SSH forwarding.
+		switch prof.NICModel {
+		case NICE1000:
+			args = append(args,
+				"-device", "e1000,netdev=net0",
+				"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
+			)
+		case NICVirtioCCW:
+			args = append(args,
+				"-device", "virtio-net-ccw,netdev=net0",
+				"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
+			)
+		default:
+			args = append(args,
+				"-device", "virtio-net-pci,netdev=net0",
+				"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
+			)
+		}
+
+		// Direct kernel / initrd / cmdline when configured.
+		if (prof.QEMUBoot == BootDirectKernel || prof.QEMUBoot == BootMultiboot1) && img.Kernel != "" {
+			args = append(args, "-kernel", img.Kernel)
+			if img.Initrd != "" {
+				args = append(args, "-initrd", img.Initrd)
+			}
+			if prof.KernelArgs != "" {
+				args = append(args, "-append", prof.KernelArgs)
+			}
+		}
+
+		// Serial console.
+		if res.Spec.Arch == "s390x" {
+			args = append(args,
+				"-device", "sclpconsole,chardev=con0",
+				"-chardev", "file,id=con0,path="+serialLog,
+			)
+		} else {
+			args = append(args, "-serial", "file:"+serialLog)
+		}
+		args = append(args, "-display", "none")
 	}
-	args = append(args, "-display", "none")
 
 	start := time.Now()
-	vm, err := qemubuild.StartRawVM(ctx, bin, args, serialLog, nil, logf)
+	var qemuOut bytes.Buffer
+	vm, err := qemubuild.StartRawVM(ctx, bin, args, serialLog, &qemuOut, logf)
 	if err != nil {
 		return err
 	}
+
+	// Fail fast if QEMU exits unexpectedly before SSH checks finish.
+	checkCtx, cancelCheck := context.WithCancel(ctx)
+	defer cancelCheck()
+	exited := make(chan error, 1)
+	go func() {
+		exited <- <-vm.Done
+		cancelCheck()
+	}()
 	defer func() {
-		_ = vm.Wait(5 * time.Second)
+		select {
+		case <-exited:
+		default:
+			vm.Kill()
+			<-exited
+		}
 	}()
 
 	addr := fmt.Sprintf("127.0.0.1:%d", sshPort)
-	err = dialAndRunChecks(ctx, start, func(dctx context.Context) (net.Conn, error) {
+	err = dialAndRunChecks(checkCtx, start, func(dctx context.Context) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(dctx, "tcp", addr)
 	}, prof, res, logf)
 	if err != nil {
-		vm.Kill()
+		select {
+		case qerr := <-exited:
+			exited <- qerr
+			msg := strings.TrimSpace(qemuOut.String())
+			if msg != "" {
+				err = fmt.Errorf("QEMU exited early (%v): %s", qerr, msg)
+			} else {
+				err = fmt.Errorf("QEMU exited early: %v", qerr)
+			}
+		default:
+		}
 		res.SerialTail = readSerialTail(serialLog, 2048)
 		return err
+	}
+	select {
+	case qerr := <-exited:
+		exited <- qerr
+	case <-time.After(15 * time.Second):
 	}
 	return nil
 }

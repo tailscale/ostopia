@@ -1,8 +1,9 @@
-# Builds a specific QEMU release from source, statically linked on Alpine /
-# musl, and installs it under ${QEMU_PREFIX}. The installdep tool uses this
-# image only as a staging area: it creates a container from this image and
-# docker-cp's ${QEMU_PREFIX} out to the host (and on to S3 for other CI
-# agents to pull).
+# Builds a specific QEMU release (GPL-2.0-or-later) from source, statically
+# linked on Alpine / musl, and installs it under ${QEMU_PREFIX}. Applies
+# aix73-pseries.patch (GPL-2.0-or-later) for opt-in AIX 7.3 pseries support.
+# The installdep tool uses this image only as a staging area: it creates a
+# container from this image and docker-cp's ${QEMU_PREFIX} out to the host
+# (and on to S3 for other CI agents to pull).
 #
 # Static musl builds have no shared-library dependencies on the runtime
 # host, so the same binary runs on AL2023 (ci-image-build agents) and
@@ -28,7 +29,7 @@ RUN apk add --no-cache \
         liburing-dev \
         util-linux-dev util-linux-static \
         bzip2-dev bzip2-static \
-        curl tar xz ca-certificates git bash \
+        curl tar xz patch ca-certificates git bash \
         py3-setuptools py3-wheel \
         openssl-dev openssl-libs-static \
         libjpeg-turbo-dev libjpeg-turbo-static \
@@ -107,15 +108,17 @@ RUN cd /tmp && \
     cd /tmp && rm -rf spice*
 
 WORKDIR /build
+COPY aix73-pseries.patch /build/aix73-pseries.patch
 RUN curl -fSL -o qemu.tar.xz "https://download.qemu.org/qemu-${QEMU_VERSION}.tar.xz" && \
     echo "${QEMU_SHA256}  qemu.tar.xz" | sha256sum -c - && \
     tar xJf qemu.tar.xz && \
     rm qemu.tar.xz
 
 WORKDIR /build/qemu-${QEMU_VERSION}
-RUN ./configure \
+RUN patch -p1 < /build/aix73-pseries.patch && \
+    ./configure \
         --static \
-        --target-list=x86_64-softmmu,s390x-softmmu \
+        --target-list=x86_64-softmmu,s390x-softmmu,ppc64-softmmu \
         --prefix="${QEMU_PREFIX}" \
         --enable-kvm --enable-slirp --enable-png \
         --disable-docs --disable-gtk --disable-sdl \

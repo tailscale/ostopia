@@ -81,7 +81,7 @@ func (s Spec) Valid() bool {
 // ValidArch reports whether arch is a known GOARCH-style architecture label.
 func ValidArch(arch string) bool {
 	switch arch {
-	case "amd64", "arm64", "s390x", "386", "riscv64":
+	case "amd64", "arm64", "s390x", "ppc64", "386", "riscv64":
 		return true
 	}
 	return false

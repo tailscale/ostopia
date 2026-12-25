@@ -18,6 +18,12 @@ import (
 //go:embed Dockerfile.qemu
 var Dockerfile []byte
 
+// AIX73Patch is the embedded GPL-2.0-or-later QEMU patch adding opt-in sPAPR
+// and vSCSI compatibility for IBM AIX 7.3 on qemu-system-ppc64.
+//
+//go:embed aix73-pseries.patch
+var AIX73Patch []byte
+
 const (
 	// Version is the pinned QEMU release built and used by CI guests.
 	Version = "11.1.4"
@@ -47,6 +53,13 @@ const (
 	S390xMachine = "type=s390-ccw-virtio-10.2,accel=tcg"
 	S390xCPU     = "max"
 
+	// PPC64Binary, PPC64Machine, PPC64CPU, and AIX73VSCSIID are the defaults for
+	// emulated big-endian ppc64 AIX 7.3 guests using the patched pseries machine.
+	PPC64Binary  = "qemu-system-ppc64"
+	PPC64Machine = "pseries,aix-compat=on,aix-papr=on,ic-mode=xics,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off"
+	PPC64CPU     = "POWER9"
+	AIX73VSCSIID = "qemu-aix73-rootvg"
+
 	// InstallDir is where build machines install the pinned QEMU build.
 	InstallDir = "/opt/qemu-" + Version
 )
@@ -72,6 +85,8 @@ func DefaultsForArch(arch string) (binary, machine, cpu string) {
 		return ARM64Binary, ARM64MachineTCG, ARM64CPU
 	case "s390x":
 		return S390xBinary, S390xMachine, S390xCPU
+	case "ppc64":
+		return PPC64Binary, PPC64Machine, PPC64CPU
 	default:
 		return "qemu-system-x86_64", Machine, CPU
 	}

@@ -24,6 +24,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/go-compressions/lzip"
 )
 
 // Compression identifies a decompression step applied after downloading and
@@ -35,6 +36,7 @@ const (
 	CompressGzip  Compression = "gzip"
 	CompressBzip2 Compression = "bzip2"
 	CompressXZ    Compression = "xz"
+	CompressLzip  Compression = "lzip"
 )
 
 // DownloadSpec describes a cached upstream base image or ISO.
@@ -238,6 +240,17 @@ func decompressFile(ctx context.Context, src, dst string, mode Compression) erro
 			return fmt.Errorf("xz -dc %s: %w (%s)", src, err, strings.TrimSpace(stderr.String()))
 		}
 		return closeErr
+	case CompressLzip:
+		in, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		lr, err := lzip.NewReader(in)
+		if err != nil {
+			return err
+		}
+		return writeStreamToFile(dst, lr)
 	default:
 		return errors.New("unsupported compression: " + string(mode))
 	}

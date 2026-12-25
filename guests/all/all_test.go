@@ -16,6 +16,7 @@ import (
 func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 	r := NewRegistry(nil)
 	wantIDs := []string{
+		"aix-7.3-ppc64",
 		"android-blissos-20.2-amd64",
 		"freebsd-15.0-amd64",
 		"haiku-r1beta6-amd64",
@@ -59,6 +60,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"plan9":        "plan9-9legacy-386",
 		"netbsd":       "netbsd-11.1-amd64",
 		"hurd":         "hurd-debian-2025-amd64",
+		"aix":          "aix-7.3-ppc64",
 	}
 	for alias, wantID := range aliasChecks {
 		b := r.Lookup(alias)

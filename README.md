@@ -38,6 +38,7 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `android-blissos-20.2-amd64` | `android`, `blissos` | Android (BlissOS 20.2) |
 | `haiku-r1beta6-amd64` | `haiku` | Haiku r1beta6 |
 | `hurd-debian-2025-amd64` | `hurd`, `hurd-amd64`, `debian-hurd` | Debian GNU/Hurd 2025 |
+| `aix-7.3-ppc64` | `aix`, `aix-7.3` | IBM AIX 7.3 (caller-supplied base image, patched QEMU pseries) |
 
 ## Quick Examples
 
