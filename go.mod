@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.112.0
 	github.com/aws/smithy-go v1.28.5
 	github.com/go4org/plan9netshell v0.0.0-20261205194618-add582c9ae20
+	github.com/klauspost/compress v1.20.5
 	github.com/tailscale/tb v0.0.0-20261218174625-9ee9b01ef4ad
 	github.com/ulikunitz/xz v0.5.18
 	golang.org/x/crypto v0.61.0
@@ -37,7 +38,6 @@ require (
 	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/insomniacslk/dhcp v0.0.0-20260901064844-234b97448fae // indirect
-	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.26 // indirect
 	github.com/pkg/sftp v1.13.13 // indirect

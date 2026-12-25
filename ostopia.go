@@ -24,6 +24,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/tailscale/ostopia/bootextents"
 	"github.com/tailscale/ostopia/buildy"
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/vmm/qemu"
@@ -420,11 +421,11 @@ func Publish(ctx context.Context, cfg Config, vd *VersionDir, spec ManifestSpec,
 		if err := cfg.RecordBootExtents(ctx, spec.Spec, vd.Dir); err != nil {
 			return fmt.Errorf("recording boot extents: %w", err)
 		}
-		spec.BootExtentsFile = "boot-extents.tar.zst"
+		spec.BootExtentsFile = bootextents.FileName
 		if _, err := WriteManifest(vd, spec); err != nil {
 			return err
 		}
-		uploadFiles = append(uploadFiles, "boot-extents.tar.zst")
+		uploadFiles = append(uploadFiles, bootextents.FileName)
 	}
 	uploadFiles = append(uploadFiles, "manifest.json")
 
