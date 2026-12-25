@@ -220,6 +220,31 @@ systemctl enable docker.socket
 systemctl disable nfs-client.target rpcbind.service rpcbind.socket
 systemctl mask run-rpc_pipefs.mount
 
+# Move binfmt_misc mounting and registration off the critical path to ssh.socket.
+# By default, sysinit.target pulls in proc-sys-fs-binfmt_misc.automount and
+# systemd-binfmt.service with Before=sysinit.target. Registering python3's
+# binfmt.d entry trips the autofs mount during early boot, pushing PID 1 over
+# its hardcoded 5/1s /proc/self/mountinfo ratelimit and stalling ssh.socket by
+# ~930ms on multi-vCPU VMs. Mask the automount (saving one mountinfo event) and
+# defer both the direct mount and systemd-binfmt until after ssh.socket,
+# user-runtime-dir@1234.service, and multi-user.target are active so binfmt_misc
+# still works without delaying SSH or first login.
+systemctl mask proc-sys-fs-binfmt_misc.automount
+mkdir -p /etc/systemd/system/proc-sys-fs-binfmt_misc.mount.d
+cat > /etc/systemd/system/proc-sys-fs-binfmt_misc.mount.d/after-boot.conf <<'EOF'
+[Unit]
+After=sockets.target ssh.socket user-runtime-dir@1234.service multi-user.target
+EOF
+sed -e 's/^Before=sysinit\.target shutdown\.target$/Before=shutdown.target/' \
+    -e 's/^After=proc-sys-fs-binfmt_misc\.automount$/Requires=proc-sys-fs-binfmt_misc.mount/' \
+    -e 's/^After=local-fs\.target$/After=local-fs.target sockets.target ssh.socket user-runtime-dir@1234.service multi-user.target/' \
+    /usr/lib/systemd/system/systemd-binfmt.service \
+    > /etc/systemd/system/systemd-binfmt.service
+if grep -q '^Before=.*sysinit\.target' /etc/systemd/system/systemd-binfmt.service; then
+    echo "ERROR: failed to remove Before=sysinit.target from systemd-binfmt.service" >&2
+    exit 1
+fi
+
 # Start ubuntu's systemd user manager at boot rather than on ciguestlet's
 # first SSH login, where pam_systemd waits on it.
 mkdir -p /var/lib/systemd/linger

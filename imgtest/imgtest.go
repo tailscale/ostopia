@@ -73,6 +73,10 @@ type Options struct {
 	// common locations when empty.
 	FirmwareDir string
 
+	// ExtraCmds are additional shell commands run over SSH after the OS
+	// profile's default SmokeCmds (useful for ad-hoc manual checks).
+	ExtraCmds []string
+
 	// Verbose streams detailed VMM and SSH check output to LogWriter.
 	Verbose bool
 
@@ -215,6 +219,10 @@ func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDi
 		}
 	}
 	fmt.Fprintf(opts.LogWriter, "==> Testing %s on %s...\n", spec.ID(), be)
+
+	if len(opts.ExtraCmds) > 0 {
+		prof.SmokeCmds = append(append([]string(nil), prof.SmokeCmds...), opts.ExtraCmds...)
+	}
 
 	runCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()

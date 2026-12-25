@@ -36,6 +36,8 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		jsonOut        = fs.Bool("json", false, "emit JSON results to stdout")
 		verbose        = fs.Bool("verbose", false, "stream detailed VMM and SSH check output")
 	)
+	var extraCmds multiString
+	fs.Var(&extraCmds, "cmd", "additional SSH command to run after default smoke checks (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -61,6 +63,7 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		FirecrackerBin: *firecrackerBin,
 		THVBin:         *thvBin,
 		FirmwareDir:    *firmwareDir,
+		ExtraCmds:      extraCmds,
 		Verbose:        *verbose,
 		LogWriter:      os.Stderr,
 	}
