@@ -16,7 +16,6 @@ import (
 	"github.com/tailscale/ostopia/guests/haiku"
 	"github.com/tailscale/ostopia/guests/hurd"
 	"github.com/tailscale/ostopia/guests/ninefront"
-	"github.com/tailscale/ostopia/guests/nitrohostkernel"
 	"github.com/tailscale/ostopia/guests/nixos"
 	"github.com/tailscale/ostopia/guests/openbsd"
 	"github.com/tailscale/ostopia/guests/openwrt"
@@ -75,7 +74,6 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(haiku.New())
 	r.Register(hurd.New())
 	r.Register(android.New())
-	r.Register(nitrohostkernel.New())
 }
 
 // NewRegistry returns a new [*ostopia.Registry] populated with all built-in

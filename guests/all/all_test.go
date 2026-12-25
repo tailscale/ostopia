@@ -19,7 +19,6 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"android-blissos-20.2-amd64",
 		"freebsd-15.0-amd64",
 		"haiku-r1beta6-amd64",
-		"hostkernel-nitro-6.18-amd64",
 		"hurd-debian-2025-amd64",
 		"illumos-omnios-r151060-amd64",
 		"linux-alpine-3.25-amd64",
@@ -58,7 +57,6 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"9front":          "plan9-9front-amd64",
 		"plan9":           "plan9-9legacy-386",
 		"hurd":            "hurd-debian-2025-amd64",
-		"nitrohostkernel": "hostkernel-nitro-6.18-amd64",
 	}
 	for alias, wantID := range aliasChecks {
 		b := r.Lookup(alias)

@@ -17,7 +17,7 @@ const (
 	HypervisorTart        Hypervisor = "tart"
 )
 
-// Spec is the structured identity of a guest OS image (or host kernel artifact).
+// Spec is the structured identity of a guest OS image.
 // Its canonical hyphenated label has the form:
 //
 //	<os>[-<distro>][-<version>]-<arch>
@@ -32,12 +32,12 @@ const (
 //   - plan9-9front-amd64
 type Spec struct {
 	// OS is the operating system family (e.g. "linux", "windows", "freebsd",
-	// "openbsd", "illumos", "plan9", "android", "haiku", "hostkernel").
+	// "openbsd", "illumos", "plan9", "android", "haiku", "hurd").
 	OS string `json:"os"`
 
 	// Distro is the distribution or variant within OS, if applicable (e.g.
 	// "ubuntu", "alpine", "fedora", "rocky", "nixos", "void", "openwrt",
-	// "server", "omnios", "9legacy", "9front", "blissos", "nitro").
+	// "server", "omnios", "9legacy", "9front", "blissos", "debian").
 	Distro string `json:"distro,omitzero"`
 
 	// Version is the OS or distro release version (e.g. "24.04", "26.04",
