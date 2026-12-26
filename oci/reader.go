@@ -23,6 +23,20 @@ import (
 	"github.com/tailscale/ostopia/image"
 )
 
+// LazyDiskStats is a point-in-time snapshot of a [LazyDisk]'s OCI download,
+// prefetch, and local cache activity.
+type LazyDiskStats struct {
+	BlockSize             int64
+	RangeFetches          int64
+	PendingFetches        int64
+	CacheHits             int64
+	BytesFetched          int64
+	BootExtentsBytesRead  int64
+	BootExtentsTotalBytes int64
+	BootExtentsFromCache  bool
+	BootExtentsDone       bool
+}
+
 // LazyDisk provides a verified, lazily-faulted logical disk view over an OCI
 // VM image.
 //
@@ -40,6 +54,11 @@ type LazyDisk struct {
 	prefetch       *bootextents.Prefetch
 	prefetchCancel context.CancelFunc
 	logical        bootextents.SizeReaderAt
+
+	beTotal     int64
+	beRead      atomic.Int64
+	beFromCache atomic.Bool
+	beDone      atomic.Bool
 }
 
 // OpenLazyDisk opens img for immediate lazy booting, using cacheDir to persist
@@ -60,28 +79,40 @@ func (img *Image) OpenLazyDisk(ctx context.Context, cacheDir string) (*LazyDisk,
 		return nil, fmt.Errorf("oci: opening qcow2 over verified range reader: %w", err)
 	}
 
-	var logical bootextents.SizeReaderAt = q
-	var pf *bootextents.Prefetch
-	var pfCancel context.CancelFunc
+	ld := &LazyDisk{
+		img:     img,
+		phys:    phys,
+		qcow:    q,
+		logical: q,
+	}
 	if img.BootExtents != nil {
 		beDesc := *img.BootExtents
+		ld.beTotal = beDesc.Size
 		beCachePath := filepath.Join(img.imageCacheDir(cacheDir), filepath.Base(bootextents.FileName))
 		pfCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		pfCancel = cancel
-		pf = bootextents.StartPrefetch(func() (io.ReadCloser, error) {
-			return openCachedVerifiedBlobStream(pfCtx, img.rc, beDesc.Digest, beDesc.Size, beCachePath)
+		ld.prefetchCancel = cancel
+		ld.prefetch = bootextents.StartPrefetch(func() (io.ReadCloser, error) {
+			return openCachedVerifiedBlobStream(pfCtx, img.rc, beDesc.Digest, beDesc.Size, beCachePath, &ld.beRead, &ld.beFromCache, &ld.beDone)
 		}, bootextents.PrefetchOptions{})
-		logical = pf.Layer(img.DiskFile, q)
+		ld.logical = ld.prefetch.Layer(img.DiskFile, q)
 	}
+	return ld, nil
+}
 
-	return &LazyDisk{
-		img:            img,
-		phys:           phys,
-		qcow:           q,
-		prefetch:       pf,
-		prefetchCancel: pfCancel,
-		logical:        logical,
-	}, nil
+// Stats returns a snapshot of d's live block-fetch, cache, and boot-extents
+// progress counters.
+func (d *LazyDisk) Stats() LazyDiskStats {
+	return LazyDiskStats{
+		BlockSize:             d.phys.blockSize,
+		RangeFetches:          d.phys.RangeFetches.Load(),
+		PendingFetches:        d.phys.PendingFetches.Load(),
+		CacheHits:             d.phys.CacheHits.Load(),
+		BytesFetched:          d.phys.BytesFetched.Load(),
+		BootExtentsBytesRead:  d.beRead.Load(),
+		BootExtentsTotalBytes: d.beTotal,
+		BootExtentsFromCache:  d.beFromCache.Load(),
+		BootExtentsDone:       d.beDone.Load(),
+	}
 }
 
 // Size returns the logical virtual disk size in bytes.
@@ -123,8 +154,10 @@ type VerifiedRangeReader struct {
 	dirtyCount int
 	inflight   map[int64]*blockFetch
 
-	RangeFetches atomic.Int64
-	CacheHits    atomic.Int64
+	RangeFetches   atomic.Int64
+	PendingFetches atomic.Int64
+	CacheHits      atomic.Int64
+	BytesFetched   atomic.Int64
 }
 
 type blockFetch struct {
@@ -145,6 +178,12 @@ func (img *Image) imageCacheDir(cacheDir string) string {
 // files (kernel, kernel.efi, initrd) into cacheDir, reusing already-verified
 // cached copies. It does not download any disk chunks.
 func (img *Image) FetchBootFiles(ctx context.Context, cacheDir string) (*image.Image, error) {
+	return img.FetchBootFilesProgress(ctx, cacheDir, nil)
+}
+
+// FetchBootFilesProgress behaves like [Image.FetchBootFiles] and invokes
+// onProgress (if non-nil) as each uncached boot file streams from the registry.
+func (img *Image) FetchBootFilesProgress(ctx context.Context, cacheDir string, onProgress func(name string, done, total int64)) (*image.Image, error) {
 	dir := img.imageCacheDir(cacheDir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
@@ -167,7 +206,11 @@ func (img *Image) FetchBootFiles(ctx context.Context, cacheDir string) (*image.I
 		if _, err := loadVerifiedFile(dst, desc.Digest, desc.Size); err == nil {
 			return dst, nil
 		}
-		if err := fetchVerifiedBlobToFile(ctx, img.rc, desc.Digest, desc.Size, dst); err != nil {
+		if err := fetchVerifiedBlobToFileProgress(ctx, img.rc, desc.Digest, desc.Size, dst, func(done int64) {
+			if onProgress != nil {
+				onProgress(name, done, desc.Size)
+			}
+		}); err != nil {
 			return "", fmt.Errorf("oci: fetching %s: %w", name, err)
 		}
 		return dst, nil
@@ -335,11 +378,14 @@ func (r *VerifiedRangeReader) fetchAndVerifyBlock(ctx context.Context, blk int64
 		return fmt.Errorf("oci: block %d crosses chunk %d boundary", blk, ch.Index)
 	}
 
+	r.PendingFetches.Add(1)
 	buf, err := r.img.rc.getBlobRange(ctx, ch.Digest, inChunkOff, blkLen)
+	r.PendingFetches.Add(-1)
 	if err != nil {
 		return fmt.Errorf("oci: fetching block %d (chunk %d offset %d): %w", blk, ch.Index, inChunkOff, err)
 	}
 	r.RangeFetches.Add(1)
+	r.BytesFetched.Add(int64(len(buf)))
 
 	got := sha256.Sum256(buf)
 	want := r.hashes[blk*sha256.Size : (blk+1)*sha256.Size]
@@ -425,15 +471,29 @@ func loadVerifiedFile(p, wantDigest string, wantSize int64) ([]byte, error) {
 // (verifying its SHA-256 and size as it streams), or otherwise streams digest
 // from rc while tee-writing to a temp file and atomically renaming it into
 // cachePath once the SHA-256 and size verify on EOF.
-func openCachedVerifiedBlobStream(ctx context.Context, rc *repoClient, digest string, wantSize int64, cachePath string) (io.ReadCloser, error) {
+func openCachedVerifiedBlobStream(
+	ctx context.Context,
+	rc *repoClient,
+	digest string,
+	wantSize int64,
+	cachePath string,
+	readCounter *atomic.Int64,
+	fromCache *atomic.Bool,
+	doneFlag *atomic.Bool,
+) (io.ReadCloser, error) {
 	if st, err := os.Stat(cachePath); err == nil && st.Size() == wantSize {
 		if f, err := os.Open(cachePath); err == nil {
+			if fromCache != nil {
+				fromCache.Store(true)
+			}
 			return &verifyingReadCloser{
-				rc:        f,
-				h:         sha256.New(),
-				wantDig:   digest,
-				wantSize:  wantSize,
-				cachePath: cachePath,
+				rc:          f,
+				h:           sha256.New(),
+				wantDig:     digest,
+				wantSize:    wantSize,
+				cachePath:   cachePath,
+				readCounter: readCounter,
+				doneFlag:    doneFlag,
 			}, nil
 		}
 	}
@@ -451,27 +511,31 @@ func openCachedVerifiedBlobStream(ctx context.Context, rc *repoClient, digest st
 		}
 	}
 	return &verifyingReadCloser{
-		rc:        body,
-		h:         sha256.New(),
-		wantDig:   digest,
-		wantSize:  wantSize,
-		cacheFile: tmpFile,
-		tmpPath:   tmpPath,
-		cachePath: cachePath,
+		rc:          body,
+		h:           sha256.New(),
+		wantDig:     digest,
+		wantSize:    wantSize,
+		cacheFile:   tmpFile,
+		tmpPath:     tmpPath,
+		cachePath:   cachePath,
+		readCounter: readCounter,
+		doneFlag:    doneFlag,
 	}, nil
 }
 
 type verifyingReadCloser struct {
-	rc        io.ReadCloser
-	h         hash.Hash
-	wantDig   string
-	wantSize  int64
-	readN     int64
-	done      bool
-	err       error
-	cacheFile *os.File
-	tmpPath   string
-	cachePath string
+	rc          io.ReadCloser
+	h           hash.Hash
+	wantDig     string
+	wantSize    int64
+	readN       int64
+	done        bool
+	err         error
+	cacheFile   *os.File
+	tmpPath     string
+	cachePath   string
+	readCounter *atomic.Int64
+	doneFlag    *atomic.Bool
 }
 
 func (v *verifyingReadCloser) Read(p []byte) (int, error) {
@@ -481,6 +545,9 @@ func (v *verifyingReadCloser) Read(p []byte) (int, error) {
 	n, err := v.rc.Read(p)
 	if n > 0 {
 		v.readN += int64(n)
+		if v.readCounter != nil {
+			v.readCounter.Store(v.readN)
+		}
 		_, _ = v.h.Write(p[:n])
 		if v.cacheFile != nil {
 			if _, werr := v.cacheFile.Write(p[:n]); werr != nil {
@@ -501,6 +568,9 @@ func (v *verifyingReadCloser) Read(p []byte) (int, error) {
 			return n, v.err
 		}
 		v.commitCache()
+		if v.doneFlag != nil {
+			v.doneFlag.Store(true)
+		}
 		v.err = io.EOF
 	} else if err != nil {
 		v.discardCache()
@@ -546,9 +616,12 @@ func (v *verifyingReadCloser) Close() error {
 	// If the caller stopped reading at exact EOF of the compressed stream
 	// (e.g. zstd frame end) without issuing one extra Read for io.EOF, verify
 	// and commit the cached file if we received every expected byte.
-	if !v.done && v.cacheFile != nil && v.readN == v.wantSize {
+	if !v.done && v.readN == v.wantSize {
 		if got := "sha256:" + hex.EncodeToString(v.h.Sum(nil)); got == v.wantDig {
 			v.commitCache()
+			if v.doneFlag != nil {
+				v.doneFlag.Store(true)
+			}
 		}
 	}
 	v.discardCache()

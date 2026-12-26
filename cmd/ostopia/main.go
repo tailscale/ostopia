@@ -32,6 +32,7 @@ import (
 	"github.com/tailscale/ostopia/buildy"
 	"github.com/tailscale/ostopia/guests/all"
 	"github.com/tailscale/ostopia/image"
+	"github.com/tailscale/ostopia/oci"
 	"tailscale.com/util/set"
 )
 
@@ -181,6 +182,8 @@ func runList(reg *ostopia.Registry, args []string) error {
 		distroFilter  = fs.String("distro", "", "filter by distro or variant (e.g. ubuntu, alpine, server)")
 		versionFilter = fs.String("version", "", "filter by OS version (e.g. 24.04, 26.04, 2025)")
 		archFilter    = fs.String("arch", "", "filter by CPU architecture (e.g. amd64, arm64, s390x)")
+		showOCI       = fs.Bool("oci", false, "show ghcr.io OCI references for each image")
+		channel       = fs.String("channel", string(image.ChannelStable), "with --oci, channel tag to display: stable or unstable")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -191,7 +194,20 @@ func runList(reg *ostopia.Registry, args []string) error {
 		Version: *versionFilter,
 		Arch:    *archFilter,
 	}
-	reg.List(os.Stdout, f)
+	if !*showOCI {
+		reg.List(os.Stdout, f)
+		return nil
+	}
+	for _, b := range reg.Matching(f) {
+		spec := b.Spec()
+		refStr := "(local only)"
+		if isPublicGHCRImage(spec) {
+			if refs, err := oci.RefsForSpec(oci.DefaultRepoPrefix, spec, "", image.Channel(*channel)); err == nil {
+				refStr = refs.Arch.String()
+			}
+		}
+		fmt.Printf("  %-30s %s\n", spec.ID(), refStr)
+	}
 	return nil
 }
 

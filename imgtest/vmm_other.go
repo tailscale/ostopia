@@ -21,6 +21,6 @@ func runTHV(context.Context, *image.Image, string, guestbd.BaseImageSource, Prof
 	return errors.New("thv backend is only supported on Linux")
 }
 
-func bootTHV(context.Context, image.Spec, *image.Image, guestbd.BaseImageSource, int, Profile, Options, bool, func(string, ...any)) (*RunningVM, error) {
+func bootTHV(context.Context, image.Spec, *image.Image, guestbd.BaseImageSource, int, *BootHooks, Profile, Options, bool, func(string, ...any)) (*RunningVM, error) {
 	return nil, errors.New("thv backend is only supported on Linux")
 }

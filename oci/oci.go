@@ -1090,6 +1090,10 @@ func fetchVerifiedBlob(ctx context.Context, rc *repoClient, digest string, wantS
 }
 
 func fetchVerifiedBlobToFile(ctx context.Context, rc *repoClient, digest string, wantSize int64, dst string) error {
+	return fetchVerifiedBlobToFileProgress(ctx, rc, digest, wantSize, dst, nil)
+}
+
+func fetchVerifiedBlobToFileProgress(ctx context.Context, rc *repoClient, digest string, wantSize int64, dst string, onBytes func(done int64)) error {
 	body, err := rc.getBlob(ctx, digest)
 	if err != nil {
 		return err
@@ -1101,7 +1105,11 @@ func fetchVerifiedBlobToFile(ctx context.Context, rc *repoClient, digest string,
 		return err
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, wantSize+1))
+	var w io.Writer = io.MultiWriter(f, h)
+	if onBytes != nil {
+		w = &progressWriter{w: w, onBytes: onBytes}
+	}
+	n, err := io.Copy(w, io.LimitReader(body, wantSize+1))
 	closeErr := f.Close()
 	if err != nil {
 		os.Remove(tmp)
@@ -1120,6 +1128,21 @@ func fetchVerifiedBlobToFile(ctx context.Context, rc *repoClient, digest string,
 		return fmt.Errorf("oci: blob digest mismatch: got %s, want %s", got, digest)
 	}
 	return os.Rename(tmp, dst)
+}
+
+type progressWriter struct {
+	w       io.Writer
+	n       int64
+	onBytes func(done int64)
+}
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if n > 0 {
+		p.n += int64(n)
+		p.onBytes(p.n)
+	}
+	return n, err
 }
 
 func fetchVerifiedChunkAt(ctx context.Context, rc *repoClient, ch Chunk, dst *os.File) error {

@@ -31,7 +31,7 @@ import (
 // opts.Backends (or auto-detected backends) via in-process guestbd NBD.
 func RunOCI(ctx context.Context, refStr string, opts Options) ([]Result, error) {
 	opts = opts.normalized()
-	spec, img, lazy, oimg, err := openOCIImage(ctx, refStr, opts)
+	spec, img, lazy, oimg, err := openOCIImage(ctx, refStr, opts, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -69,12 +69,16 @@ func RunOCI(ctx context.Context, refStr string, opts Options) ([]Result, error) 
 	return results, nil
 }
 
-func openOCIImage(ctx context.Context, refStr string, opts Options) (image.Spec, *image.Image, *oci.LazyDisk, *oci.Image, error) {
+func openOCIImage(ctx context.Context, refStr string, opts Options, hooks *BootHooks) (image.Spec, *image.Image, *oci.LazyDisk, *oci.Image, error) {
 	cli := opts.OCIClient
 	if cli == nil {
 		cli = &oci.Client{}
 	}
-	fmt.Fprintf(opts.LogWriter, "==> Opening OCI image %s...\n", refStr)
+	if hooks != nil && hooks.OnPhase != nil {
+		hooks.OnPhase("opening OCI manifest " + refStr + "...")
+	} else {
+		fmt.Fprintf(opts.LogWriter, "==> Opening OCI image %s...\n", refStr)
+	}
 	oimg, err := cli.Open(ctx, refStr, oci.OpenOptions{Arch: opts.OCIArch})
 	if err != nil {
 		return image.Spec{}, nil, nil, nil, fmt.Errorf("opening OCI ref %q: %w", refStr, err)
@@ -85,14 +89,29 @@ func openOCIImage(ctx context.Context, refStr string, opts Options) (image.Spec,
 			spec = parsed
 		}
 	}
+	if hooks != nil && hooks.OnSpec != nil {
+		hooks.OnSpec(spec)
+	}
 
-	bootImg, err := oimg.FetchBootFiles(ctx, opts.OCICacheDir)
+	var onBootFileProgress func(name string, done, total int64)
+	if hooks != nil && hooks.OnPhase != nil {
+		onBootFileProgress = func(name string, done, total int64) {
+			hooks.OnPhase(fmt.Sprintf("fetching %s (%.1f/%.1f MiB)...", name, float64(done)/(1<<20), float64(total)/(1<<20)))
+		}
+	}
+	bootImg, err := oimg.FetchBootFilesProgress(ctx, opts.OCICacheDir, onBootFileProgress)
 	if err != nil {
 		return image.Spec{}, nil, nil, nil, fmt.Errorf("fetching OCI boot files for %s: %w", refStr, err)
+	}
+	if hooks != nil && hooks.OnPhase != nil {
+		hooks.OnPhase("loading verified blockhashes and starting boot-extents prefetch...")
 	}
 	lazy, err := oimg.OpenLazyDisk(ctx, opts.OCICacheDir)
 	if err != nil {
 		return image.Spec{}, nil, nil, nil, fmt.Errorf("opening lazy OCI disk for %s: %w", refStr, err)
+	}
+	if hooks != nil && hooks.OnLazyDisk != nil {
+		hooks.OnLazyDisk(lazy)
 	}
 	return spec, bootImg, lazy, oimg, nil
 }
@@ -141,12 +160,24 @@ func (vm *RunningVM) Close() error {
 	return nil
 }
 
+// BootHooks receives live progress callbacks during [Boot] so callers (such as
+// an inline terminal progress UI) can display download progress, live OCI block
+// stats, and guest serial output without coupling imgtest to terminal control.
+type BootHooks struct {
+	OnSpec      func(spec image.Spec)
+	OnBackend   func(be Backend)
+	OnPhase     func(status string)
+	OnLazyDisk  func(d *oci.LazyDisk)
+	OnSerialLog func(path string)
+}
+
 // BootTarget identifies either a local image directory or an OCI image ref to
 // boot via [Boot].
 type BootTarget struct {
-	ImageDir string // local version directory containing manifest.json
-	OCIRef   string // OCI image reference, e.g. "ghcr.io/tailscale/ostopia/freebsd:15.2-unstable"
-	SSHPort  int    // optional fixed localhost port to forward to guest :22 (0 = auto)
+	ImageDir string     // local version directory containing manifest.json
+	OCIRef   string     // OCI image reference, e.g. "ghcr.io/tailscale/ostopia/freebsd:15.2-unstable"
+	SSHPort  int        // optional fixed localhost port to forward to guest :22 (0 = auto)
+	Hooks    *BootHooks // optional live progress hooks
 }
 
 // Boot launches a single VM from target on the selected backend (first entry in
@@ -164,7 +195,7 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 		err     error
 	)
 	if target.OCIRef != "" {
-		spec, img, lazy, oimg, err = openOCIImage(ctx, target.OCIRef, opts)
+		spec, img, lazy, oimg, err = openOCIImage(ctx, target.OCIRef, opts, target.Hooks)
 		if err != nil {
 			return nil, err
 		}
@@ -179,6 +210,9 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 			if parsed, err := image.ParseSpec(img.Manifest.ID); err == nil {
 				spec = parsed
 			}
+		}
+		if target.Hooks != nil && target.Hooks.OnSpec != nil {
+			target.Hooks.OnSpec(spec)
 		}
 	}
 
@@ -199,13 +233,20 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 		cleanupLazy()
 		return nil, err
 	}
+	if target.Hooks != nil && target.Hooks.OnBackend != nil {
+		target.Hooks.OnBackend(be)
+	}
 
 	logf := func(format string, args ...any) {
 		if opts.Verbose {
 			fmt.Fprintf(opts.LogWriter, "[%s/%s] %s\n", spec.ID(), be, fmt.Sprintf(format, args...))
 		}
 	}
-	fmt.Fprintf(opts.LogWriter, "==> Booting %s on %s...\n", spec.ID(), be)
+	if target.Hooks != nil && target.Hooks.OnPhase != nil {
+		target.Hooks.OnPhase("waiting for SSH...")
+	} else {
+		fmt.Fprintf(opts.LogWriter, "==> Booting %s on %s...\n", spec.ID(), be)
+	}
 
 	bootCtx, cancelBoot := context.WithTimeout(ctx, opts.Timeout)
 	defer cancelBoot()
@@ -213,11 +254,11 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 	var rvm *RunningVM
 	switch be {
 	case BackendQEMU:
-		rvm, err = bootQEMU(bootCtx, spec, img, diskSrc, target.SSHPort, prof, opts, logf)
+		rvm, err = bootQEMU(bootCtx, spec, img, diskSrc, target.SSHPort, target.Hooks, prof, opts, logf)
 	case BackendTHVKVM:
-		rvm, err = bootTHV(bootCtx, spec, img, diskSrc, target.SSHPort, prof, opts, false, logf)
+		rvm, err = bootTHV(bootCtx, spec, img, diskSrc, target.SSHPort, target.Hooks, prof, opts, false, logf)
 	case BackendTHVNitro:
-		rvm, err = bootTHV(bootCtx, spec, img, diskSrc, target.SSHPort, prof, opts, true, logf)
+		rvm, err = bootTHV(bootCtx, spec, img, diskSrc, target.SSHPort, target.Hooks, prof, opts, true, logf)
 	default:
 		err = fmt.Errorf("boot does not support backend %q", be)
 	}
@@ -272,6 +313,7 @@ func bootQEMU(
 	img *image.Image,
 	diskSrc guestbd.BaseImageSource,
 	wantSSHPort int,
+	hooks *BootHooks,
 	prof Profile,
 	opts Options,
 	logf func(string, ...any),
@@ -339,6 +381,9 @@ func bootQEMU(
 	if err != nil {
 		runCleanups()
 		return nil, err
+	}
+	if hooks != nil && hooks.OnSerialLog != nil {
+		hooks.OnSerialLog(serialLog)
 	}
 
 	exited := make(chan error, 1)

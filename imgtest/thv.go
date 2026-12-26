@@ -312,6 +312,7 @@ func bootTHV(
 	img *image.Image,
 	diskSrc guestbd.BaseImageSource,
 	wantSSHPort int,
+	hooks *BootHooks,
 	prof Profile,
 	opts Options,
 	nitro bool,
@@ -393,6 +394,9 @@ func bootTHV(
 	if err := cmd.Start(); err != nil {
 		runCleanups()
 		return nil, fmt.Errorf("starting thv: %w", err)
+	}
+	if hooks != nil && hooks.OnSerialLog != nil {
+		hooks.OnSerialLog(serialLog)
 	}
 	exited := make(chan error, 1)
 	dialCtx, cancelDial := context.WithCancel(bootCtx)
