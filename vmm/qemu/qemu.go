@@ -47,11 +47,12 @@ const (
 	WindowsNICMAC = "52:54:00:12:34:56"
 
 	// ARM64Binary, ARM64MachineKVM, ARM64MachineTCG, and ARM64CPU are the
-	// defaults for arm64 (aarch64) QEMU builds.
+	// defaults for arm64 (aarch64) QEMU builds. pauth-impdef=on uses QEMU's
+	// fast pointer-authentication algorithm under TCG instead of slow QARMA5.
 	ARM64Binary     = "qemu-system-aarch64"
 	ARM64MachineKVM = "type=virt,accel=kvm,gic-version=max"
 	ARM64MachineTCG = "type=virt,accel=tcg"
-	ARM64CPU        = "max"
+	ARM64CPU        = "max,pauth-impdef=on"
 
 	// S390xBinary, S390xMachine, and S390xCPU are the defaults for emulated
 	// s390x guests.
@@ -86,7 +87,9 @@ func DefaultsForArch(arch string) (binary, machine, cpu string) {
 	switch arch {
 	case "arm64":
 		if runtime.GOARCH == "arm64" {
-			return ARM64Binary, ARM64MachineKVM, "host"
+			if _, err := os.Stat("/dev/kvm"); err == nil {
+				return ARM64Binary, ARM64MachineKVM, "host"
+			}
 		}
 		return ARM64Binary, ARM64MachineTCG, ARM64CPU
 	case "s390x":
