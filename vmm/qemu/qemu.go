@@ -87,7 +87,8 @@ func DefaultsForArch(arch string) (binary, machine, cpu string) {
 	switch arch {
 	case "arm64":
 		if runtime.GOARCH == "arm64" {
-			if _, err := os.Stat("/dev/kvm"); err == nil {
+			if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err == nil {
+				f.Close()
 				return ARM64Binary, ARM64MachineKVM, "host"
 			}
 		}
