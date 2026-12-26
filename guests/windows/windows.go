@@ -98,7 +98,7 @@ func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 			if err := ostopia.EnsureBins(ctx, []string{"xorriso"}, tc.Logf); err != nil {
 				return err
 			}
-			return ostopia.EnsureQEMU(ctx, cfg, tc.Logf)
+			return ostopia.EnsureQEMUPinned(ctx, cfg, tc.Logf)
 		},
 	})
 

@@ -140,20 +140,31 @@ func hasBin(name string) bool {
 	return err == nil
 }
 
-// EnsureQEMU ensures that the pinned QEMU release in vmm/qemu is installed at
-// qemu.InstallDir (or a newer system QEMU is on PATH during local dev).
+// EnsureQEMU ensures that a usable QEMU is installed.
+// On Buildkite hosts (BUILDKITE=true), it installs the pinned release in
+// vmm/qemu at qemu.InstallDir. Elsewhere (local dev and GitHub Actions), any
+// system qemu-system-x86_64 >= qemu.MinSystemVersion (10.2) is accepted
+// without building QEMU from source.
 func EnsureQEMU(ctx context.Context, cfg Config, logf func(string, ...any)) error {
-	return ensureQEMU(ctx, cfg, false, logf)
+	return ensureQEMU(ctx, cfg, qemu.MinSystemVersion, false, logf)
+}
+
+// EnsureQEMUPinned ensures that at least the pinned qemu.Version (11.1.4) is
+// installed at qemu.InstallDir (or on PATH outside Buildkite). Use this for
+// guests whose artifacts depend on exact QEMU version compatibility, such as
+// Windows migration snapshots.
+func EnsureQEMUPinned(ctx context.Context, cfg Config, logf func(string, ...any)) error {
+	return ensureQEMU(ctx, cfg, qemu.Version, false, logf)
 }
 
 // EnsureQEMUAIX ensures that a patched qemu-system-ppc64 supporting the
-// aix-compat pseries machine property is installed at qemu.InstallDir (or on
-// PATH during local dev).
+// x-aix-vscsi-id property is installed at qemu.InstallDir (or on PATH during
+// local dev).
 func EnsureQEMUAIX(ctx context.Context, cfg Config, logf func(string, ...any)) error {
-	return ensureQEMU(ctx, cfg, true, logf)
+	return ensureQEMU(ctx, cfg, qemu.Version, true, logf)
 }
 
-func ensureQEMU(ctx context.Context, cfg Config, needAIXPPC64 bool, logf func(string, ...any)) error {
+func ensureQEMU(ctx context.Context, cfg Config, minSystemVersion string, needAIXPPC64 bool, logf func(string, ...any)) error {
 	inBuildkite := os.Getenv("BUILDKITE") == "true"
 
 	localOK, err := hasLocalQEMUInstall(qemu.InstallDir, qemu.Version)
@@ -169,8 +180,8 @@ func ensureQEMU(ctx context.Context, cfg Config, needAIXPPC64 bool, logf func(st
 				logf("qemu: found system AIX-patched %s; skipping pinned install", p)
 				return nil
 			}
-		} else if ver, err := qemuBinVersion("qemu-system-x86_64"); err == nil && compareDottedVersion(ver, qemu.Version) >= 0 {
-			logf("qemu: found system qemu %s >= %s; skipping pinned install", ver, qemu.Version)
+		} else if ver, err := qemuBinVersion("qemu-system-x86_64"); err == nil && compareDottedVersion(ver, minSystemVersion) >= 0 {
+			logf("qemu: found system qemu %s >= %s; skipping source build", ver, minSystemVersion)
 			return nil
 		}
 	}

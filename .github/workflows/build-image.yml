@@ -92,6 +92,12 @@ jobs:
             qemu-utils qemu-system-x86 qemu-system-arm qemu-system-s390x \
             xorriso e2fsprogs mtools dosfstools parted socat unzip xz-utils zstd
 
+      - name: Cache pinned QEMU build if needed
+        uses: actions/cache@v4
+        with:
+          path: /opt/qemu-*
+          key: ostopia-qemu-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vmm/qemu/**') }}
+
       - name: Build OStopia CLI
         run: go build -o ./ostopia-cli ./cmd/ostopia
 

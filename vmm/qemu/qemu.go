@@ -25,8 +25,14 @@ var Dockerfile []byte
 var AIX73Patch []byte
 
 const (
-	// Version is the pinned QEMU release built and used by CI guests.
+	// Version is the pinned QEMU release built for Buildkite CI, Windows
+	// migration snapshots, and patched AIX pseries guests.
 	Version = "11.1.4"
+
+	// MinSystemVersion is the minimum system QEMU version accepted by
+	// [ostopia.EnsureQEMU] outside Buildkite for non-snapshot guests (matching
+	// the pc-i440fx-10.2 and s390-ccw-virtio-10.2 machine types).
+	MinSystemVersion = "10.2"
 
 	// TarballSHA256 is the SHA-256 of the upstream qemu-<Version>.tar.xz tarball.
 	TarballSHA256 = "2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458"
