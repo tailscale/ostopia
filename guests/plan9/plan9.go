@@ -39,11 +39,12 @@ import (
 var multibootPatch []byte
 
 const (
-	// isoURL and isoSHA1 pin the same 9legacy ISO used by the Go project's
-	// Plan 9 builders.
-	isoName = "plan9-gce.iso"
-	isoURL  = "http://9legacy.org/download/go/2018-11-30/plan9-gce.iso.bz2"
-	isoSHA1 = "b6f362a7483806036cdea26400b64519a6e8f60a"
+	// isoName and isoSHA256 pin the 2018-11-30 Plan 9 GCE ISO used by the Go
+	// project's Plan 9 builders (decompressed SHA-1
+	// b6f362a7483806036cdea26400b64519a6e8f60a), mirrored in S3 and GHCR.
+	isoName   = "plan9-gce.iso"
+	isoSHA256 = "92f66743b4aa32269b7ee556b0a1cfe7413db51d8d4d460d5e3f2641487bfa12"
+	isoOCIRef = "ghcr.io/tailscale/ostopia/upstream-mirrors:plan9-gce-2018-11-30"
 
 	// rscPlan9Repo and rscPlan9Rev pin github.com/rsc/plan9, which carries the
 	// 2025 fixes Go needs (floating point in note handlers and monotonic time).
@@ -101,12 +102,10 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		AlwaysRun: true,
 		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
 			if err := ostopia.Download(ctx, cfg, ostopia.DownloadSpec{
-				Dest:                  isoPath,
-				URL:                   isoURL,
-				S3MirrorName:          isoName,
-				S3AlreadyDecompressed: true,
-				Decompress:            ostopia.CompressBzip2,
-				SHA1:                  isoSHA1,
+				Dest:         isoPath,
+				OCIRef:       isoOCIRef,
+				S3MirrorName: isoName,
+				SHA256:       isoSHA256,
 			}, tc.Logf); err != nil {
 				return err
 			}
