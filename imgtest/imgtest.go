@@ -371,11 +371,18 @@ func dialAndRunChecks(
 	res *Result,
 	logf func(string, ...any),
 ) error {
+	handshakeTimeout := 15 * time.Second
+	retryDelay := 300 * time.Millisecond
+	if res.Spec.Arch == "s390x" || res.Spec.Arch == "ppc64" {
+		handshakeTimeout = 45 * time.Second
+		retryDelay = time.Second
+	}
+
 	sshCfg := &ssh.ClientConfig{
 		User:            prof.SSHUser,
 		Auth:            []ssh.AuthMethod{ssh.Password(prof.SSHPassword)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         4 * time.Second,
+		Timeout:         handshakeTimeout,
 	}
 
 	var sc *ssh.Client
@@ -386,7 +393,7 @@ func dialAndRunChecks(
 		}
 		nc, err := dialFn(ctx)
 		if err == nil {
-			_ = nc.SetDeadline(time.Now().Add(5 * time.Second))
+			_ = nc.SetDeadline(time.Now().Add(handshakeTimeout))
 			c, chans, reqs, serr := ssh.NewClientConn(nc, "guest:22", sshCfg)
 			if serr == nil {
 				_ = nc.SetDeadline(time.Time{})
@@ -401,7 +408,7 @@ func dialAndRunChecks(
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("SSH not ready before timeout (last error: %v)", lastErr)
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(retryDelay):
 		}
 	}
 	defer sc.Close()

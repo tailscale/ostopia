@@ -104,18 +104,23 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guest
 		return d.DialContext(dctx, "tcp", addr)
 	}, prof, res, logf)
 	if err != nil {
-		select {
-		case qerr := <-exited:
-			exited <- qerr
-			msg := strings.TrimSpace(qemuOut.String())
-			if msg != "" {
-				err = fmt.Errorf("QEMU exited early (%v): %s", qerr, msg)
-			} else {
-				err = fmt.Errorf("QEMU exited early: %v", qerr)
+		if ctx.Err() == nil {
+			select {
+			case qerr := <-exited:
+				exited <- qerr
+				msg := strings.TrimSpace(qemuOut.String())
+				if msg != "" {
+					err = fmt.Errorf("QEMU exited early (%v): %s", qerr, msg)
+				} else {
+					err = fmt.Errorf("QEMU exited early: %v", qerr)
+				}
+			default:
 			}
-		default:
 		}
 		res.SerialTail = readSerialTail(serialLog, 2048)
+		if res.SerialTail != "" {
+			logf("serial tail:\n%s", res.SerialTail)
+		}
 		return err
 	}
 	select {

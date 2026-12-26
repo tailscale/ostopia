@@ -99,7 +99,8 @@ jobs:
         run: |
           TEST_TIMEOUT="5m"
           case "${{ inputs.image }}" in
-            *-arm64|*-s390x) TEST_TIMEOUT="10m" ;;
+            *-arm64) TEST_TIMEOUT="10m" ;;
+            *-s390x) TEST_TIMEOUT="15m" ;;
           esac
           ./ostopia-cli test \
             --version="${{ inputs.channel }}" \

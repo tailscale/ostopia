@@ -513,7 +513,7 @@ func dialSSHReady(
 		User:            prof.SSHUser,
 		Auth:            []ssh.AuthMethod{ssh.Password(prof.SSHPassword)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         4 * time.Second,
+		Timeout:         30 * time.Second,
 	}
 	var lastErr error
 	for {
@@ -522,7 +522,7 @@ func dialSSHReady(
 		}
 		nc, err := dialFn(ctx)
 		if err == nil {
-			_ = nc.SetDeadline(time.Now().Add(5 * time.Second))
+			_ = nc.SetDeadline(time.Now().Add(30 * time.Second))
 			c, chans, reqs, serr := ssh.NewClientConn(nc, "guest:22", sshCfg)
 			if serr == nil {
 				_ = nc.SetDeadline(time.Time{})
@@ -539,7 +539,7 @@ func dialSSHReady(
 		select {
 		case <-ctx.Done():
 			return nil, 0, fmt.Errorf("SSH not ready before timeout (last error: %v)", lastErr)
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
 }
