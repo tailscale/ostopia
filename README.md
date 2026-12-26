@@ -29,7 +29,7 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `linux-openwrt-25.12-amd64` | `openwrt`, `openwrt-25.12` | OpenWrt 25.12 |
 | `windows-server-2022-amd64` | `windows`, `windows-2022` | Windows Server 2022 + migration snapshot |
 | `windows-server-2025-amd64` | `windows-2025` | Windows Server 2025 + migration snapshot |
-| `freebsd-15.0-amd64` | `freebsd`, `freebsd-15.0` | FreeBSD 15.0-RELEASE |
+| `freebsd-15.2-amd64` | `freebsd`, `freebsd-15.2` | FreeBSD 15.2-RELEASE |
 | `netbsd-11.1-amd64` | `netbsd`, `netbsd-11.1` | NetBSD 11.1 (hybrid BIOS+UEFI GPT) |
 | `openbsd-8.0-amd64` | `openbsd`, `openbsd-8.0` | OpenBSD 8.0 |
 | `illumos-omnios-r151060-amd64` | `illumos`, `omnios` | illumos (OmniOS r151060) |
@@ -157,12 +157,12 @@ with `ostopia oci push`:
 
 ```console
 $ go run ./cmd/ostopia oci push --repo-prefix=ghcr.io/tailscale/ostopia freebsd
-$ go run ./cmd/ostopia oci inspect ghcr.io/tailscale/ostopia/freebsd:15.0
-$ go run ./cmd/ostopia oci pull ghcr.io/tailscale/ostopia/freebsd:15.0
+$ go run ./cmd/ostopia oci inspect ghcr.io/tailscale/ostopia/freebsd:15.2
+$ go run ./cmd/ostopia oci pull ghcr.io/tailscale/ostopia/freebsd:15.2
 ```
 
 Each image is published to `ghcr.io/tailscale/ostopia/<name>` (dropping the
-`linux-` prefix for Linux distros, e.g. `ubuntu:24.04`, `freebsd:15.0`,
+`linux-` prefix for Linux distros, e.g. `ubuntu:24.04`, `freebsd:15.2`,
 `plan9-9front:latest`) with three tags:
 
 * Multi-arch OCI Image Index: `<version>` (or `<version>-unstable`)

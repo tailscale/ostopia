@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	freebsdVersion = "15.0-RELEASE"
+	freebsdVersion = "15.2-RELEASE"
 	freebsdImage   = "FreeBSD-" + freebsdVersion + "-amd64-BASIC-CLOUDINIT-ufs.qcow2"
 	freebsdURL     = "https://download.freebsd.org/releases/VM-IMAGES/" + freebsdVersion + "/amd64/Latest/" + freebsdImage + ".xz"
+	freebsdSHA256  = "e07479cac65f61f44623b3251aeae53223887e0fc2347d84ed190f01e9d1425b"
 )
 
 const freebsdUserData = `#cloud-config
@@ -46,13 +47,14 @@ fi
 func FreeBSD() ostopia.Builder {
 	return &qemubuild.CloudInitBuilder{
 		Cfg: qemubuild.CloudInitSpec{
-			Spec:    image.Spec{OS: "freebsd", Version: "15.0", Arch: "amd64"},
-			Aliases: []string{"freebsd", "freebsd-15.0"},
+			Spec:    image.Spec{OS: "freebsd", Version: "15.2", Arch: "amd64"},
+			Aliases: []string{"freebsd", "freebsd-15.2"},
 			Desc:    "FreeBSD " + freebsdVersion + " QEMU guest image",
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
 					Dest:         filepath.Join(cfg.CacheRoot, "freebsd-iso", freebsdImage),
 					URL:          freebsdURL,
+					SHA256:       freebsdSHA256,
 					S3MirrorName: freebsdImage + ".xz",
 					Decompress:   ostopia.CompressXZ,
 				}

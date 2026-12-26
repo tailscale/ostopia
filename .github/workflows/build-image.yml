@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       image:
-        description: Image ID to build (e.g. freebsd-15.0-amd64, linux-ubuntu-24.04-amd64)
+        description: Image ID to build (e.g. freebsd-15.2-amd64, linux-ubuntu-24.04-amd64)
         required: true
         type: choice
         options:
@@ -20,7 +20,7 @@ on:
           - linux-ubuntu-26.04-amd64
           - linux-ubuntu-26.04-arm64
           - linux-ubuntu-26.04-s390x
-          - freebsd-15.0-amd64
+          - freebsd-15.2-amd64
           - netbsd-11.1-amd64
           - openbsd-8.0-amd64
           - illumos-omnios-r151060-amd64

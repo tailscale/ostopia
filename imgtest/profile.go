@@ -102,11 +102,12 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			CPUs:        2,
 			SmokeCmds:   []string{"uname -a", "df -h /", "sudo true"},
 			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:    BootDirectKernel,
+			QEMUBoot:    BootBIOS,
 			THVKVMBoot:  BootPVH,
 			THVNitro:    BootUEFI,
 			DiskBus:     DiskVirtioBlk,
 			NICModel:    NICVirtioNet,
+			KernelArgs:  "vfs.root.mountfrom=ufs:/dev/gpt/rootfs hint.atkbdc.0.disabled=1 hint.atkbd.0.disabled=1 hint.psm.0.disabled=1 hint.fdc.0.disabled=1",
 		}, true
 	case "openbsd":
 		return Profile{
