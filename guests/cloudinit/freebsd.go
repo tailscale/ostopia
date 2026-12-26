@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	freebsdVersion = "15.2-RELEASE"
-	freebsdImage   = "FreeBSD-" + freebsdVersion + "-amd64-BASIC-CLOUDINIT-ufs.qcow2"
-	freebsdURL     = "https://download.freebsd.org/releases/VM-IMAGES/" + freebsdVersion + "/amd64/Latest/" + freebsdImage + ".xz"
-	freebsdSHA256  = "e07479cac65f61f44623b3251aeae53223887e0fc2347d84ed190f01e9d1425b"
+	freebsdVersion     = "15.2-RELEASE"
+	freebsdImageAMD64  = "FreeBSD-" + freebsdVersion + "-amd64-BASIC-CLOUDINIT-ufs.qcow2"
+	freebsdSHA256AMD64 = "e07479cac65f61f44623b3251aeae53223887e0fc2347d84ed190f01e9d1425b"
+	freebsdImageARM64  = "FreeBSD-" + freebsdVersion + "-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2"
+	freebsdSHA256ARM64 = "470fc3ed26c85566a47c64b7a8828811b39ddc4980dc331b9d7aee4972a137c6"
 )
 
 const freebsdUserData = `#cloud-config
@@ -43,19 +44,37 @@ if [ -n "$_ci_ip" ]; then
 fi
 `
 
-// FreeBSD returns the builder for the FreeBSD QEMU CI guest image.
-func FreeBSD() ostopia.Builder {
+// FreeBSD returns the builder for the FreeBSD amd64 QEMU CI guest image.
+func FreeBSD() ostopia.Builder { return freebsdForArch("amd64") }
+
+// FreeBSDARM64 returns the builder for the FreeBSD arm64 QEMU CI guest image.
+func FreeBSDARM64() ostopia.Builder { return freebsdForArch("arm64") }
+
+func freebsdForArch(arch string) ostopia.Builder {
+	imgName := freebsdImageAMD64
+	urlArch := "amd64"
+	sha := freebsdSHA256AMD64
+	aliases := []string{"freebsd", "freebsd-15.2"}
+	extractKernel := "/boot/kernel/kernel"
+	if arch == "arm64" {
+		imgName = freebsdImageARM64
+		urlArch = "aarch64"
+		sha = freebsdSHA256ARM64
+		aliases = []string{"freebsd-arm64", "freebsd-15.2-arm64"}
+		extractKernel = "" // arm64 boots via UEFI
+	}
+	dlURL := "https://download.freebsd.org/releases/VM-IMAGES/" + freebsdVersion + "/" + urlArch + "/Latest/" + imgName + ".xz"
 	return &qemubuild.CloudInitBuilder{
 		Cfg: qemubuild.CloudInitSpec{
-			Spec:    image.Spec{OS: "freebsd", Version: "15.2", Arch: "amd64"},
-			Aliases: []string{"freebsd", "freebsd-15.2"},
-			Desc:    "FreeBSD " + freebsdVersion + " QEMU guest image",
+			Spec:    image.Spec{OS: "freebsd", Version: "15.2", Arch: arch},
+			Aliases: aliases,
+			Desc:    "FreeBSD " + freebsdVersion + " (" + arch + ") QEMU guest image",
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
-					Dest:         filepath.Join(cfg.CacheRoot, "freebsd-iso", freebsdImage),
-					URL:          freebsdURL,
-					SHA256:       freebsdSHA256,
-					S3MirrorName: freebsdImage + ".xz",
+					Dest:         filepath.Join(cfg.CacheRoot, "freebsd-iso", imgName),
+					URL:          dlURL,
+					SHA256:       sha,
+					S3MirrorName: imgName + ".xz",
 					Decompress:   ostopia.CompressXZ,
 				}
 			},
@@ -72,7 +91,7 @@ func FreeBSD() ostopia.Builder {
 			ExtraGuestFiles: map[string][]byte{
 				"/home/freebsd/rc.conf.ci": []byte(freebsdRCConfAdditions),
 			},
-			ExtractKernelFrom: "/boot/kernel/kernel",
+			ExtractKernelFrom: extractKernel,
 			PoweroffCmd:       "su -l root -c 'shutdown -p now'",
 			SetupCmds: []string{
 				"su -l root -c 'pkg install -y sudo bash git-lite'",

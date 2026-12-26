@@ -12,25 +12,42 @@ import (
 )
 
 const (
-	fedoraVersion = "45"
-	fedoraBuild   = "1.4"
-	fedoraImage   = "Fedora-Cloud-Base-Generic-" + fedoraVersion + "-" + fedoraBuild + ".x86_64.qcow2"
-	fedoraURL     = "https://dl.fedoraproject.org/pub/fedora/linux/releases/" + fedoraVersion + "/Cloud/x86_64/images/" + fedoraImage
-	fedoraSHA256  = "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0"
+	fedoraVersion     = "45"
+	fedoraBuild       = "1.4"
+	fedoraImageAMD64  = "Fedora-Cloud-Base-Generic-" + fedoraVersion + "-" + fedoraBuild + ".x86_64.qcow2"
+	fedoraSHA256AMD64 = "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0"
+	fedoraImageARM64  = "Fedora-Cloud-Base-Generic-" + fedoraVersion + "-" + fedoraBuild + ".aarch64.qcow2"
+	fedoraSHA256ARM64 = "1632acc8bc14d45b6c9596a0acc71b070d3748d1abdcf1a519be5c983bb0286c"
 )
 
-// Fedora returns the builder for the Fedora QEMU CI guest image.
-func Fedora() ostopia.Builder {
+// Fedora returns the builder for the Fedora amd64 QEMU CI guest image.
+func Fedora() ostopia.Builder { return fedoraForArch("amd64") }
+
+// FedoraARM64 returns the builder for the Fedora arm64 QEMU CI guest image.
+func FedoraARM64() ostopia.Builder { return fedoraForArch("arm64") }
+
+func fedoraForArch(arch string) ostopia.Builder {
+	imgName := fedoraImageAMD64
+	urlArch := "x86_64"
+	sha := fedoraSHA256AMD64
+	aliases := []string{"fedora", "fedora-45"}
+	if arch == "arm64" {
+		imgName = fedoraImageARM64
+		urlArch = "aarch64"
+		sha = fedoraSHA256ARM64
+		aliases = []string{"fedora-arm64", "fedora-45-arm64"}
+	}
+	dlURL := "https://dl.fedoraproject.org/pub/fedora/linux/releases/" + fedoraVersion + "/Cloud/" + urlArch + "/images/" + imgName
 	return &qemubuild.CloudInitBuilder{
 		Cfg: qemubuild.CloudInitSpec{
-			Spec:    image.Spec{OS: "linux", Distro: "fedora", Version: "45", Arch: "amd64"},
-			Aliases: []string{"fedora", "fedora-45"},
-			Desc:    "Fedora " + fedoraVersion + " QEMU guest image",
+			Spec:    image.Spec{OS: "linux", Distro: "fedora", Version: "45", Arch: arch},
+			Aliases: aliases,
+			Desc:    "Fedora " + fedoraVersion + " (" + arch + ") QEMU guest image",
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
-					Dest:   filepath.Join(cfg.CacheRoot, "fedora-image", fedoraVersion, fedoraImage),
-					URL:    fedoraURL,
-					SHA256: fedoraSHA256,
+					Dest:   filepath.Join(cfg.CacheRoot, "fedora-image", fedoraVersion, imgName),
+					URL:    dlURL,
+					SHA256: sha,
 				}
 			},
 			DefaultDisk: "20G",

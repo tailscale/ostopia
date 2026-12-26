@@ -94,6 +94,14 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVHyperV:   true,
 		}, true
 	case "freebsd":
+		qemuBoot := BootBIOS
+		thvKVM := BootPVH
+		kargs := "vfs.root.mountfrom=ufs:/dev/gpt/rootfs hint.atkbdc.0.disabled=1 hint.atkbd.0.disabled=1 hint.psm.0.disabled=1 hint.fdc.0.disabled=1"
+		if spec.Arch == "arm64" {
+			qemuBoot = BootUEFI
+			thvKVM = BootUEFI
+			kargs = ""
+		}
 		return Profile{
 			SSHUser:     "freebsd",
 			SSHPassword: "admin",
@@ -102,12 +110,12 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			CPUs:        2,
 			SmokeCmds:   []string{"uname -a", "df -h /", "sudo true"},
 			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:    BootBIOS,
-			THVKVMBoot:  BootPVH,
+			QEMUBoot:    qemuBoot,
+			THVKVMBoot:  thvKVM,
 			THVNitro:    BootUEFI,
 			DiskBus:     DiskVirtioBlk,
 			NICModel:    NICVirtioNet,
-			KernelArgs:  "vfs.root.mountfrom=ufs:/dev/gpt/rootfs hint.atkbdc.0.disabled=1 hint.atkbd.0.disabled=1 hint.psm.0.disabled=1 hint.fdc.0.disabled=1",
+			KernelArgs:  kargs,
 		}, true
 	case "openbsd":
 		return Profile{

@@ -13,32 +13,41 @@ builders (`guests/*`).
 Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 `Arch`) with a canonical hyphenated label `<os>[-<distro>][-<version>]-<arch>`:
 
-| Canonical ID | Short Aliases | Description |
-|---|---|---|
-| `linux-ubuntu-24.04-amd64` | `ubuntu-24.04` | Ubuntu 24.04 (noble) kernel + modular component rootfs |
-| `linux-ubuntu-24.04-arm64` | `ubuntu-24.04-arm64` | Ubuntu 24.04 (noble) arm64 kernel + modular component rootfs |
-| `linux-ubuntu-26.04-amd64` | `ubuntu`, `ubuntu-26.04`, `linux` | Ubuntu 26.04 (resolute) amd64 kernel + modular component rootfs |
-| `linux-ubuntu-26.04-arm64` | `ubuntu-26.04-arm64`, `ubuntu-arm64` | Ubuntu 26.04 (resolute) arm64 kernel + modular component rootfs |
-| `linux-ubuntu-26.04-s390x` | `linux-s390x`, `ubuntu-s390x` | Ubuntu 26.04 big-endian s390x QEMU TCG image |
-| `linux-alpine-3.25-amd64` | `alpine`, `alpine-3.25` | Alpine Linux 3.25 |
-| `linux-arch-rolling-amd64` | `arch` | Arch Linux |
-| `linux-fedora-45-amd64` | `fedora`, `fedora-45` | Fedora 45 |
-| `linux-rocky-8-amd64` | `rocky-8`, `rocky` | Rocky Linux 8.10 |
-| `linux-nixos-26.11-amd64` | `nixos`, `nixos-26.11` | NixOS 26.11 |
-| `linux-void-rolling-amd64` | `void` | Void Linux (glibc) |
-| `linux-openwrt-25.12-amd64` | `openwrt`, `openwrt-25.12` | OpenWrt 25.12 |
-| `windows-server-2022-amd64` | `windows`, `windows-2022` | Windows Server 2022 + migration snapshot |
-| `windows-server-2025-amd64` | `windows-2025` | Windows Server 2025 + migration snapshot |
-| `freebsd-15.2-amd64` | `freebsd`, `freebsd-15.2` | FreeBSD 15.2-RELEASE |
-| `netbsd-11.1-amd64` | `netbsd`, `netbsd-11.1` | NetBSD 11.1 |
-| `openbsd-8.0-amd64` | `openbsd`, `openbsd-8.0` | OpenBSD 8.0 |
-| `illumos-omnios-r151060-amd64` | `illumos`, `omnios` | illumos (OmniOS r151060) |
-| `plan9-9legacy-386` | `plan9`, `9legacy` | Plan 9 (9legacy 386) |
-| `plan9-9front-amd64` | `9front`, `plan9-9front` | Plan 9 (9front amd64) |
-| `android-blissos-20.2-amd64` | `android`, `blissos` | Android (BlissOS 20.2) |
-| `haiku-r1beta6-amd64` | `haiku` | Haiku r1beta6 |
-| `hurd-debian-2025-amd64` | `hurd`, `hurd-amd64`, `debian-hurd` | Debian GNU/Hurd 2025 |
-| `aix-7.3-ppc64` | `aix`, `aix-7.3` | IBM AIX 7.3 (caller-supplied base image, patched QEMU pseries) |
+| Canonical ID | Arch | Short Aliases | Description |
+|---|---|---|---|
+| `linux-ubuntu-24.04-amd64` | `amd64` | `ubuntu-24.04` | Ubuntu 24.04 (noble) kernel + modular component rootfs |
+| `linux-ubuntu-24.04-arm64` | `arm64` | `ubuntu-24.04-arm64` | Ubuntu 24.04 (noble) kernel + modular component rootfs |
+| `linux-ubuntu-26.04-amd64` | `amd64` | `ubuntu`, `ubuntu-26.04`, `linux` | Ubuntu 26.04 (resolute) kernel + modular component rootfs |
+| `linux-ubuntu-26.04-arm64` | `arm64` | `ubuntu-26.04-arm64`, `ubuntu-arm64` | Ubuntu 26.04 (resolute) kernel + modular component rootfs |
+| `linux-ubuntu-26.04-s390x` | `s390x` | `linux-s390x`, `ubuntu-s390x` | Ubuntu 26.04 big-endian QEMU TCG image |
+| `linux-alpine-3.25-amd64` | `amd64` | `alpine`, `alpine-3.25` | Alpine Linux 3.25 |
+| `linux-alpine-3.25-arm64` | `arm64` | `alpine-arm64`, `alpine-3.25-arm64` | Alpine Linux 3.25 |
+| `linux-arch-rolling-amd64` | `amd64` | `arch` | Arch Linux |
+| `linux-fedora-45-amd64` | `amd64` | `fedora`, `fedora-45` | Fedora 45 |
+| `linux-fedora-45-arm64` | `arm64` | `fedora-arm64`, `fedora-45-arm64` | Fedora 45 |
+| `linux-rocky-8-amd64` | `amd64` | `rocky-8`, `rocky` | Rocky Linux 8.10 |
+| `linux-rocky-8-arm64` | `arm64` | `rocky-8-arm64`, `rocky-arm64` | Rocky Linux 8.10 |
+| `linux-nixos-26.11-amd64` | `amd64` | `nixos`, `nixos-26.11` | NixOS 26.11 |
+| `linux-nixos-26.11-arm64` | `arm64` | `nixos-arm64`, `nixos-26.11-arm64` | NixOS 26.11 |
+| `linux-void-rolling-amd64` | `amd64` | `void` | Void Linux (glibc) |
+| `linux-void-rolling-arm64` | `arm64` | `void-arm64` | Void Linux (glibc) |
+| `linux-openwrt-25.12-amd64` | `amd64` | `openwrt`, `openwrt-25.12` | OpenWrt 25.12 |
+| `linux-openwrt-25.12-arm64` | `arm64` | `openwrt-arm64`, `openwrt-25.12-arm64` | OpenWrt 25.12 |
+| `windows-server-2022-amd64` | `amd64` | `windows`, `windows-2022` | Windows Server 2022 + migration snapshot |
+| `windows-server-2025-amd64` | `amd64` | `windows-2025` | Windows Server 2025 + migration snapshot |
+| `freebsd-15.2-amd64` | `amd64` | `freebsd`, `freebsd-15.2` | FreeBSD 15.2-RELEASE |
+| `freebsd-15.2-arm64` | `arm64` | `freebsd-arm64`, `freebsd-15.2-arm64` | FreeBSD 15.2-RELEASE |
+| `netbsd-11.1-amd64` | `amd64` | `netbsd`, `netbsd-11.1` | NetBSD 11.1 |
+| `netbsd-11.1-arm64` | `arm64` | `netbsd-arm64`, `netbsd-11.1-arm64` | NetBSD 11.1 |
+| `openbsd-8.0-amd64` | `amd64` | `openbsd`, `openbsd-8.0` | OpenBSD 8.0 |
+| `openbsd-8.0-arm64` | `arm64` | `openbsd-arm64`, `openbsd-8.0-arm64` | OpenBSD 8.0 |
+| `illumos-omnios-r151060-amd64` | `amd64` | `illumos`, `omnios` | illumos (OmniOS r151060) |
+| `plan9-9legacy-386` | `386` | `plan9`, `9legacy` | Plan 9 (9legacy) |
+| `plan9-9front-amd64` | `amd64` | `9front`, `plan9-9front` | Plan 9 (9front) |
+| `android-blissos-20.2-amd64` | `amd64` | `android`, `blissos` | Android (BlissOS 20.2) |
+| `haiku-r1beta6-amd64` | `amd64` | `haiku` | Haiku r1beta6 |
+| `hurd-debian-2025-amd64` | `amd64` | `hurd`, `hurd-amd64`, `debian-hurd` | Debian GNU/Hurd 2025 |
+| `aix-7.3-ppc64` | `ppc64` | `aix`, `aix-7.3` | IBM AIX 7.3 (caller-supplied base image, patched QEMU pseries) |
 
 ## Quick Examples
 

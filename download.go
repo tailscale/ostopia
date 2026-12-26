@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -49,6 +50,7 @@ type DownloadSpec struct {
 	S3Only                bool
 	ManualInstructions    string
 	SHA256                string
+	SHA512                string
 	SHA1                  string
 	Decompress            Compression
 	S3AlreadyDecompressed bool
@@ -114,6 +116,11 @@ func Download(ctx context.Context, cfg Config, spec DownloadSpec, logf func(stri
 	if verifyHash {
 		if spec.SHA256 != "" {
 			if err := verifyFileHash(tmpRaw, sha256.New(), spec.SHA256, "sha256"); err != nil {
+				return err
+			}
+		}
+		if spec.SHA512 != "" {
+			if err := verifyFileHash(tmpRaw, sha512.New(), spec.SHA512, "sha512"); err != nil {
 				return err
 			}
 		}

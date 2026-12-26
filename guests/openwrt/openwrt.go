@@ -41,52 +41,72 @@ import (
 )
 
 const (
-	openwrtVersion = "25.12.6"
-	imageName      = "openwrt-" + openwrtVersion + "-x86-64-generic-ext4-combined-efi.img.gz"
-	imageURL       = "https://downloads.openwrt.org/releases/" + openwrtVersion + "/targets/x86/64/" + imageName
-	imageSHA256    = "1ef06b324d04490a90de26d6f2a292111854f05e3c946648fad70c339b52f739"
+	openwrtVersion   = "25.12.6"
+	imageNameAMD64   = "openwrt-" + openwrtVersion + "-x86-64-generic-ext4-combined-efi.img.gz"
+	imageURLAMD64    = "https://downloads.openwrt.org/releases/" + openwrtVersion + "/targets/x86/64/" + imageNameAMD64
+	imageSHA256AMD64 = "1ef06b324d04490a90de26d6f2a292111854f05e3c946648fad70c339b52f739"
+
+	imageNameARM64   = "openwrt-" + openwrtVersion + "-armsr-armv8-generic-ext4-combined-efi.img.gz"
+	imageURLARM64    = "https://downloads.openwrt.org/releases/" + openwrtVersion + "/targets/armsr/armv8/" + imageNameARM64
+	imageSHA256ARM64 = "77a3802b583a6964ccb868c80f83a6ea0eb5847d3835350b5f0bcbf6f141d1d3"
 
 	// user and password are the CI guest's login credentials.
 	user     = "root"
 	password = "admin"
 )
 
-var openwrtSpec = image.Spec{OS: "linux", Distro: "openwrt", Version: "25.12", Arch: "amd64"}
-
-type builder struct{}
-
-// New returns the builder for the OpenWrt QEMU CI guest image.
-func New() ostopia.Builder { return builder{} }
-
-func (builder) Spec() image.Spec  { return openwrtSpec }
-func (builder) Aliases() []string { return []string{"openwrt", "openwrt-25.12"} }
-
-func (builder) Desc() string {
-	return "OpenWrt " + openwrtVersion + " (x86_64) QEMU guest image"
+type builder struct {
+	arch string
 }
 
-func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
-	baseImage := filepath.Join(cfg.CacheRoot, "openwrt-image", openwrtVersion, imageName)
+// New returns the builder for the OpenWrt amd64 QEMU CI guest image.
+func New() ostopia.Builder { return builder{arch: "amd64"} }
 
-	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
-		Spec:         openwrtSpec,
+// NewARM64 returns the builder for the OpenWrt arm64 QEMU CI guest image.
+func NewARM64() ostopia.Builder { return builder{arch: "arm64"} }
+
+func (b builder) Spec() image.Spec {
+	return image.Spec{OS: "linux", Distro: "openwrt", Version: "25.12", Arch: b.arch}
+}
+
+func (b builder) Aliases() []string {
+	if b.arch == "arm64" {
+		return []string{"openwrt-arm64", "openwrt-25.12-arm64"}
+	}
+	return []string{"openwrt", "openwrt-25.12"}
+}
+
+func (b builder) Desc() string {
+	return "OpenWrt " + openwrtVersion + " (" + b.arch + ") QEMU guest image"
+}
+
+func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
+	spec := b.Spec()
+	imgName, imgURL, imgSHA := imageNameAMD64, imageURLAMD64, imageSHA256AMD64
+	if b.arch == "arm64" {
+		imgName, imgURL, imgSHA = imageNameARM64, imageURLARM64, imageSHA256ARM64
+	}
+	baseImage := filepath.Join(cfg.CacheRoot, "openwrt-image", openwrtVersion, imgName)
+
+	qemubuild.RegisterLifecycle(bd, cfg, qemubuild.LifecycleSpec{
+		Spec:         spec,
 		RequiredBins: []string{"e2fsck", "resize2fs"},
 		Downloads: []ostopia.DownloadSpec{
-			{Dest: baseImage, URL: imageURL, SHA256: imageSHA256},
+			{Dest: baseImage, URL: imgURL, SHA256: imgSHA},
 		},
 		Manifest: ostopia.ManifestSpec{
-			Spec:       openwrtSpec,
+			Spec:       spec,
 			Hypervisor: image.HypervisorQEMU,
 			DiskFile:   "disk.qcow2",
 		},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildImage(ctx, tc, cfg, baseImage, vd)
+			return buildImage(ctx, tc, cfg, b.arch, baseImage, vd)
 		},
 	})
 	return nil
 }
 
-func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseImage string, vd *ostopia.VersionDir) error {
+func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, arch, baseImage string, vd *ostopia.VersionDir) error {
 	diskSizeGBStr := cfg.ExtraOr("disk-size-gb", "4")
 	diskSizeGB, err := strconv.ParseInt(diskSizeGBStr, 10, 64)
 	if err != nil || diskSizeGB < 1 {
@@ -104,8 +124,8 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	// Cross-compile cigocacher (the GOCACHEPROG client) for the guest before
 	// touching QEMU so any compile error fails fast.
 	cacherOut := filepath.Join(tmpDir, "cigocacher")
-	tc.Logf("cross-compiling cigocacher (linux/amd64)")
-	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "linux", "amd64", ""); err != nil {
+	tc.Logf("cross-compiling cigocacher (linux/%s)", arch)
+	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "linux", arch, ""); err != nil {
 		return fmt.Errorf("cross-compiling cigocacher: %w", err)
 	}
 
@@ -121,10 +141,10 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	}
 	_ = os.Remove(rawPath)
 
-	if err := configure(ctx, tc, tmpDir, work, cacherOut, ramMB, cpus); err != nil {
+	if err := configure(ctx, tc, arch, tmpDir, work, cacherOut, ramMB, cpus); err != nil {
 		return err
 	}
-	if err := verify(ctx, tc, tmpDir, work, ramMB, cpus); err != nil {
+	if err := verify(ctx, tc, arch, tmpDir, work, ramMB, cpus); err != nil {
 		return err
 	}
 
@@ -355,8 +375,8 @@ func sbinTool(name string) string {
 
 // configure boots the OpenWrt image, sets up UCI/netifd DHCP and Dropbear SSH
 // over the serial console, then finishes package installation over SSH.
-func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, cacherOut, ramMB, cpus string) error {
-	vm, port, err := startVM(ctx, tc, tmpDir, "openwrt-build", work, ramMB, cpus)
+func configure(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, work, cacherOut, ramMB, cpus string) error {
+	vm, port, err := startVM(ctx, tc, arch, tmpDir, "openwrt-build", work, ramMB, cpus)
 	if err != nil {
 		return err
 	}
@@ -364,7 +384,7 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, cach
 	con := vm.con
 
 	// Wait for OpenWrt to finish booting and activate the serial console.
-	if _, err := con.waitFor(ctx, "Please press Enter to activate this console.", 3*time.Minute); err != nil {
+	if _, err := con.waitFor(ctx, "Please press Enter to activate this console.", 8*time.Minute); err != nil {
 		return err
 	}
 	// Give init a moment to settle before interacting.
@@ -452,16 +472,16 @@ sync
 
 // verify boots the configured image again and checks SSH, networking, and
 // installed packages.
-func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, cpus string) error {
+func verify(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, work, ramMB, cpus string) error {
 	tc.Logf("booting the result to verify...")
 	start := time.Now()
-	vm, port, err := startVM(ctx, tc, tmpDir, "openwrt-verify", work, ramMB, cpus)
+	vm, port, err := startVM(ctx, tc, arch, tmpDir, "openwrt-verify", work, ramMB, cpus)
 	if err != nil {
 		return err
 	}
 	defer vm.kill()
 
-	sc, err := qemubuild.WaitForSSH(ctx, port, user, []ssh.AuthMethod{ssh.Password(password)}, 3*time.Minute, tc.Logf)
+	sc, err := qemubuild.WaitForSSH(ctx, port, user, []ssh.AuthMethod{ssh.Password(password)}, 8*time.Minute, tc.Logf)
 	if err != nil {
 		return fmt.Errorf("SSH not available after setup: %w", err)
 	}
@@ -495,17 +515,18 @@ type buildVM struct {
 
 // startVM boots work in QEMU with a dynamically allocated SSH port and connects
 // to its serial console.
-func startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, work, ramMB, cpus string) (*buildVM, int, error) {
+func startVM(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, name, work, ramMB, cpus string) (*buildVM, int, error) {
 	port, err := qemubuild.FreeTCPPort()
 	if err != nil {
 		return nil, 0, err
 	}
 	sock := filepath.Join(tmpDir, name+".sock")
-	tc.Logf("booting %s...", name)
+	tc.Logf("booting %s (%s)...", name, arch)
+	bin, machine, cpu := qemu.BootDefaultsForArch(arch)
 	args := []string{
 		"-name", name,
-		"-machine", qemu.Machine,
-		"-cpu", qemu.CPU,
+		"-machine", machine,
+		"-cpu", cpu,
 		"-smp", cpus,
 		"-m", ramMB,
 		"-nodefaults",
@@ -517,7 +538,14 @@ func startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, work, 
 		"-serial", "chardev:ser0",
 		"-display", "none",
 	}
-	vm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, "", tc.Output(), tc.Logf)
+	if arch == "arm64" {
+		fw := qemu.FindARM64Firmware()
+		if fw == "" {
+			return nil, 0, errors.New("arm64 UEFI firmware not found (install qemu-efi-aarch64)")
+		}
+		args = append(args, "-bios", fw)
+	}
+	vm, err := qemubuild.StartRawVM(ctx, bin, args, "", tc.Output(), tc.Logf)
 	if err != nil {
 		return nil, 0, err
 	}

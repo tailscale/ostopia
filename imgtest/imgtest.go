@@ -169,19 +169,19 @@ const (
 
 // Result holds the outcome and timing of testing one image on one backend.
 type Result struct {
-	ImageID    string        `json:"image_id"`
-	Spec       image.Spec    `json:"spec"`
-	ImageDir   string        `json:"image_dir"`
-	Backend    Backend       `json:"backend"`
-	Status     Status        `json:"status"`
-	BootToSSH  time.Duration `json:"boot_to_ssh_ns,omitzero"`
-	BootSec    float64       `json:"boot_to_ssh_sec,omitzero"`
-	Total      time.Duration `json:"total_ns,omitzero"`
+	ImageID         string        `json:"image_id"`
+	Spec            image.Spec    `json:"spec"`
+	ImageDir        string        `json:"image_dir"`
+	Backend         Backend       `json:"backend"`
+	Status          Status        `json:"status"`
+	BootToSSH       time.Duration `json:"boot_to_ssh_ns,omitzero"`
+	BootSec         float64       `json:"boot_to_ssh_sec,omitzero"`
+	Total           time.Duration `json:"total_ns,omitzero"`
 	Uname           string        `json:"uname,omitzero"`
 	BootExtentsPath string        `json:"boot_extents_path,omitzero"`
 	Note            string        `json:"note,omitzero"`
-	Error      string        `json:"error,omitzero"`
-	SerialTail string        `json:"serial_tail,omitzero"`
+	Error           string        `json:"error,omitzero"`
+	SerialTail      string        `json:"serial_tail,omitzero"`
 }
 
 // RunImage tests the built image in imgDir across every backend in opts.Backends
@@ -379,7 +379,7 @@ func dialAndRunChecks(
 ) error {
 	handshakeTimeout := 15 * time.Second
 	retryDelay := 300 * time.Millisecond
-	if res.Spec.Arch == "s390x" || res.Spec.Arch == "ppc64" {
+	if res.Spec.Arch == "s390x" || res.Spec.Arch == "ppc64" || (res.Spec.Arch == "arm64" && runtime.GOARCH != "arm64") {
 		handshakeTimeout = 45 * time.Second
 		retryDelay = time.Second
 	}

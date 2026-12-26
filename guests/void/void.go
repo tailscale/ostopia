@@ -32,55 +32,74 @@ import (
 )
 
 const (
-	voidBuild = "20250202"
-	isoName   = "void-live-x86_64-" + voidBuild + "-base.iso"
-	isoURL    = "https://repo-default.voidlinux.org/live/" + voidBuild + "/" + isoName
-	isoSHA256 = "0f7439f500740f62dd18972cae448cec7d8a85032c7eb8f1bf946100d9a92161"
+	voidBuild      = "20250202"
+	isoNameAMD64   = "void-live-x86_64-" + voidBuild + "-base.iso"
+	isoSHA256AMD64 = "0f7439f500740f62dd18972cae448cec7d8a85032c7eb8f1bf946100d9a92161"
+	isoNameARM64   = "void-live-aarch64-" + voidBuild + "-base.iso"
+	isoSHA256ARM64 = "29516e4c7085a49c2e288aafe143d402a6bcda7271f711f1559ad0c1b9cc1a79"
+	isoURLBase     = "https://repo-default.voidlinux.org/live/" + voidBuild + "/"
 
 	// user and password are the CI guest's login credentials.
 	user     = "void"
 	password = "admin"
 
-	// voidRepo is Void Linux's default x86_64 glibc repository.
-	voidRepo = "https://repo-default.voidlinux.org/current"
+	// voidRepo* are Void Linux's default glibc repositories per arch.
+	voidRepoAMD64 = "https://repo-default.voidlinux.org/current"
+	voidRepoARM64 = "https://repo-default.voidlinux.org/current/aarch64"
 )
 
-var voidSpec = image.Spec{OS: "linux", Distro: "void", Version: "rolling", Arch: "amd64"}
-
-type builder struct{}
-
-// New returns the builder for the Void Linux QEMU CI guest image.
-func New() ostopia.Builder { return builder{} }
-
-func (builder) Spec() image.Spec  { return voidSpec }
-func (builder) Aliases() []string { return []string{"void"} }
-
-func (builder) Desc() string {
-	return "Void Linux (x86_64 glibc, " + voidBuild + ") QEMU guest image"
+type builder struct {
+	arch string
 }
 
-func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
+// New returns the builder for the Void Linux amd64 QEMU CI guest image.
+func New() ostopia.Builder { return builder{arch: "amd64"} }
+
+// NewARM64 returns the builder for the Void Linux arm64 QEMU CI guest image.
+func NewARM64() ostopia.Builder { return builder{arch: "arm64"} }
+
+func (b builder) Spec() image.Spec {
+	return image.Spec{OS: "linux", Distro: "void", Version: "rolling", Arch: b.arch}
+}
+
+func (b builder) Aliases() []string {
+	if b.arch == "arm64" {
+		return []string{"void-arm64"}
+	}
+	return []string{"void"}
+}
+
+func (b builder) Desc() string {
+	return "Void Linux (glibc, " + voidBuild + ") QEMU guest image"
+}
+
+func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
+	spec := b.Spec()
+	isoName, isoSHA := isoNameAMD64, isoSHA256AMD64
+	if b.arch == "arm64" {
+		isoName, isoSHA = isoNameARM64, isoSHA256ARM64
+	}
 	baseISO := filepath.Join(cfg.CacheRoot, "void-iso", voidBuild, isoName)
 
-	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
-		Spec:         voidSpec,
+	qemubuild.RegisterLifecycle(bd, cfg, qemubuild.LifecycleSpec{
+		Spec:         spec,
 		RequiredBins: []string{"xorriso"},
 		Downloads: []ostopia.DownloadSpec{
-			{Dest: baseISO, URL: isoURL, SHA256: isoSHA256},
+			{Dest: baseISO, URL: isoURLBase + isoName, SHA256: isoSHA},
 		},
 		Manifest: ostopia.ManifestSpec{
-			Spec:       voidSpec,
+			Spec:       spec,
 			Hypervisor: image.HypervisorQEMU,
 			DiskFile:   "disk.qcow2",
 		},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildImage(ctx, tc, cfg, baseISO, vd)
+			return buildImage(ctx, tc, cfg, b.arch, baseISO, vd)
 		},
 	})
 	return nil
 }
 
-func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseISO string, vd *ostopia.VersionDir) error {
+func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, arch, baseISO string, vd *ostopia.VersionDir) error {
 	tmpDir, err := os.MkdirTemp("", "void-build-*")
 	if err != nil {
 		return err
@@ -94,12 +113,12 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	// Cross-compile cigocacher (the GOCACHEPROG client) for the guest before
 	// touching QEMU so any compile error fails fast.
 	cacherOut := filepath.Join(tmpDir, "cigocacher")
-	tc.Logf("cross-compiling cigocacher (linux/amd64)")
-	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "linux", "amd64", ""); err != nil {
+	tc.Logf("cross-compiling cigocacher (linux/%s)", arch)
+	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "linux", arch, ""); err != nil {
 		return fmt.Errorf("cross-compiling cigocacher: %w", err)
 	}
 
-	kernelPath, initrdPath, cmdline, err := extractISOBoot(ctx, tc, baseISO, tmpDir)
+	kernelPath, initrdPath, cmdline, err := extractISOBoot(ctx, tc, arch, baseISO, tmpDir)
 	if err != nil {
 		return err
 	}
@@ -110,10 +129,10 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 		return fmt.Errorf("creating disk image: %w", err)
 	}
 
-	if err := install(ctx, tc, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus); err != nil {
+	if err := install(ctx, tc, arch, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus); err != nil {
 		return err
 	}
-	if err := verify(ctx, tc, tmpDir, work, ramMB, cpus); err != nil {
+	if err := verify(ctx, tc, arch, tmpDir, work, ramMB, cpus); err != nil {
 		return err
 	}
 
@@ -130,10 +149,61 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	return nil
 }
 
-// extractISOBoot reads /boot/isolinux/isolinux.cfg from iso, extracts
-// /boot/vmlinuz and /boot/initrd into tmpDir, and returns their paths along
-// with a serial-console kernel command line.
-func extractISOBoot(ctx context.Context, tc *buildy.TargetContext, iso, tmpDir string) (kernelPath, initrdPath, cmdline string, err error) {
+// extractISOBoot reads isolinux.cfg (amd64) or /boot/grub/grub_void.cfg (arm64)
+// from iso, extracts the live kernel and initrd into tmpDir, and returns their
+// paths along with a serial-console kernel command line.
+func extractISOBoot(ctx context.Context, tc *buildy.TargetContext, arch, iso, tmpDir string) (kernelPath, initrdPath, cmdline string, err error) {
+	if arch == "arm64" {
+		cfgPath := filepath.Join(tmpDir, "grub_void.cfg")
+		if err := tc.Command(ctx, "xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/boot/grub/grub_void.cfg", cfgPath); err != nil {
+			return "", "", "", fmt.Errorf("extracting /boot/grub/grub_void.cfg: %w", err)
+		}
+		b, err := os.ReadFile(cfgPath)
+		if err != nil {
+			return "", "", "", err
+		}
+		// Collapse backslash line continuations used in Void's grub_void.cfg.
+		joined := strings.ReplaceAll(string(b), "\\\n", " ")
+		var isoKernel, isoInitrd string
+		for line := range strings.SplitSeq(joined, "\n") {
+			line = strings.TrimSpace(line)
+			if rest, ok := strings.CutPrefix(line, "linux "); ok && isoKernel == "" {
+				fields := strings.Fields(rest)
+				if len(fields) >= 2 {
+					k := fields[0]
+					if i := strings.Index(k, ")"); i >= 0 {
+						k = k[i+1:]
+					}
+					isoKernel = filepath.Clean(k)
+					cmdline = strings.Join(fields[1:], " ")
+					// Void's live initrd 02-getty-serial.sh enables agetty for
+					// ttyS0, hvc0, or hvsi0 (not ttyAMA0), so use virtio hvc0.
+					cmdline += " console=hvc0"
+				}
+			} else if rest, ok := strings.CutPrefix(line, "initrd "); ok && isoInitrd == "" {
+				fields := strings.Fields(rest)
+				if len(fields) >= 1 {
+					in := fields[0]
+					if i := strings.Index(in, ")"); i >= 0 {
+						in = in[i+1:]
+					}
+					isoInitrd = filepath.Clean(in)
+				}
+			}
+		}
+		if isoKernel == "" || isoInitrd == "" || cmdline == "" {
+			return "", "", "", fmt.Errorf("could not parse grub_void.cfg from %s (kernel=%q initrd=%q cmdline=%q)", iso, isoKernel, isoInitrd, cmdline)
+		}
+		kernelPath = filepath.Join(tmpDir, "vmlinux")
+		initrdPath = filepath.Join(tmpDir, "initrd")
+		if err := tc.Command(ctx, "xorriso", "-osirrox", "on", "-indev", iso,
+			"-extract", isoKernel, kernelPath,
+			"-extract", isoInitrd, initrdPath); err != nil {
+			return "", "", "", fmt.Errorf("extracting arm64 live kernel and initrd: %w", err)
+		}
+		return kernelPath, initrdPath, cmdline, nil
+	}
+
 	cfgPath := filepath.Join(tmpDir, "isolinux.cfg")
 	if err := tc.Command(ctx, "xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/boot/isolinux/isolinux.cfg", cfgPath); err != nil {
 		return "", "", "", fmt.Errorf("extracting isolinux.cfg: %w", err)
@@ -183,26 +253,37 @@ func extractISOBoot(ctx context.Context, tc *buildy.TargetContext, iso, tmpDir s
 
 // install boots the Void Linux live ISO, enables temporary root SSH over the
 // serial console, and installs Void Linux onto /dev/vda over SSH.
-func install(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus string) error {
+func install(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus string) error {
 	signer, authorizedKey, err := qemubuild.EphemeralSSHKey()
 	if err != nil {
 		return err
 	}
 
-	vm, port, err := startVM(ctx, tc, tmpDir, "void-install", work, ramMB, cpus, []string{
-		"-cdrom", baseISO,
+	var isoArgs []string
+	if arch == "arm64" {
+		isoArgs = []string{
+			"-device", "virtio-scsi-pci,id=scsi-iso",
+			"-drive", fmt.Sprintf("file=%s,format=raw,media=cdrom,readonly=on,if=none,id=cd0", baseISO),
+			"-device", "scsi-cd,drive=cd0,bus=scsi-iso.0",
+		}
+	} else {
+		isoArgs = []string{"-cdrom", baseISO}
+	}
+	extra := append(isoArgs,
 		"-kernel", kernelPath,
 		"-initrd", initrdPath,
 		"-append", cmdline,
-	})
+	)
+
+	vm, port, err := startVM(ctx, tc, arch, tmpDir, "void-install", work, ramMB, cpus, extra, false)
 	if err != nil {
 		return err
 	}
 	defer vm.kill()
 	con := vm.con
 
-	// Log in as root (default live ISO password: "voidlinux") on ttyS0.
-	if _, err := con.waitFor(ctx, "void-live login:", 5*time.Minute); err != nil {
+	// Log in as root (default live ISO password: "voidlinux") on serial console.
+	if _, err := con.waitFor(ctx, "void-live login:", 12*time.Minute); err != nil {
 		return err
 	}
 	if err := con.send("root"); err != nil {
@@ -238,11 +319,39 @@ func install(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseISO, wor
 		return fmt.Errorf("copying cigocacher: %w", err)
 	}
 
+	repo := voidRepoAMD64
+	xbpsArch := "x86_64"
+	grubPkgs := "grub grub-x86_64-efi"
+	grubCfg := `GRUB_DEFAULT=0
+GRUB_TIMEOUT=0
+GRUB_DISTRIBUTOR="Void"
+GRUB_CMDLINE_LINUX_DEFAULT="console=tty0 console=ttyS0,115200n8"
+GRUB_TERMINAL_INPUT="serial console"
+GRUB_TERMINAL_OUTPUT="serial"
+GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"`
+	gettySvc := "agetty-ttyS0"
+	grubInstallCmds := `grub-install --target=i386-pc /dev/vda
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram`
+	if arch == "arm64" {
+		repo = voidRepoARM64
+		xbpsArch = "aarch64"
+		// Void's aarch64 base-system omits a kernel package (unlike x86_64).
+		grubPkgs = "linux grub-arm64-efi"
+		grubCfg = `GRUB_DEFAULT=0
+GRUB_TIMEOUT=0
+GRUB_DISTRIBUTOR="Void"
+GRUB_CMDLINE_LINUX_DEFAULT="console=tty0 console=ttyAMA0,115200n8"
+GRUB_TERMINAL_INPUT="console"
+GRUB_TERMINAL_OUTPUT="console"`
+		gettySvc = "agetty-ttyAMA0"
+		grubInstallCmds = `grub-install --target=arm64-efi --efi-directory=/boot/efi --removable --no-nvram`
+	}
+
 	installScript := `
 set -euo pipefail
 
 if ! command -v mkfs.vfat >/dev/null 2>&1; then
-	xbps-install -S -y -R ` + voidRepo + ` dosfstools
+	xbps-install -S -y -R ` + repo + ` dosfstools
 fi
 
 # Partition /dev/vda as GPT with a BIOS boot partition, a FAT32 EFI System
@@ -266,8 +375,8 @@ mount -t vfat /dev/vda2 /mnt/boot/efi
 # base-system plus BIOS+UEFI GRUB, OpenSSH, and common dev tools.
 mkdir -p /mnt/var/db/xbps/keys
 cp /var/db/xbps/keys/* /mnt/var/db/xbps/keys/
-XBPS_ARCH=x86_64 xbps-install -S -y -r /mnt -R ` + voidRepo + ` \
-	base-system grub grub-x86_64-efi dosfstools openssh git go curl sudo
+XBPS_ARCH=` + xbpsArch + ` xbps-install -S -y -r /mnt -R ` + repo + ` \
+	base-system ` + grubPkgs + ` dosfstools openssh git go curl sudo
 
 install -d /mnt/usr/local/bin /mnt/etc/profile.d
 install -m 0755 /tmp/cigocacher /mnt/usr/local/bin/cigocacher
@@ -287,13 +396,7 @@ echo 'LANG=en_US.UTF-8' > /mnt/etc/locale.conf
 # Configure GRUB with a zero timeout and serial console (no gfxterm, since
 # ciguestlet runs QEMU with -nodefaults and no VGA device).
 cat > /mnt/etc/default/grub << 'GRUBEOF'
-GRUB_DEFAULT=0
-GRUB_TIMEOUT=0
-GRUB_DISTRIBUTOR="Void"
-GRUB_CMDLINE_LINUX_DEFAULT="console=tty0 console=ttyS0,115200n8"
-GRUB_TERMINAL_INPUT="serial console"
-GRUB_TERMINAL_OUTPUT="serial"
-GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"
+` + grubCfg + `
 GRUBEOF
 
 # Configure OpenSSH for password auth as the CI user, without reverse DNS
@@ -329,10 +432,11 @@ chmod 0440 /etc/sudoers.d/90-ci
 # and serial getty on ttyS0.
 ln -sf /etc/sv/dhcpcd /etc/runit/runsvdir/default/dhcpcd
 ln -sf /etc/sv/sshd /etc/runit/runsvdir/default/sshd
-ln -sf /etc/sv/agetty-ttyS0 /etc/runit/runsvdir/default/agetty-ttyS0
+if [ -d /etc/sv/` + gettySvc + ` ]; then
+	ln -sf /etc/sv/` + gettySvc + ` /etc/runit/runsvdir/default/` + gettySvc + `
+fi
 
-grub-install --target=i386-pc /dev/vda
-grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram
+` + grubInstallCmds + `
 update-grub
 rm -rf /var/cache/xbps/*
 CHROOTEOF
@@ -357,16 +461,16 @@ sync
 
 // verify boots the installed disk image without the ISO and checks SSH,
 // runit/dhcpcd networking, and installed tools.
-func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, cpus string) error {
-	tc.Logf("booting installed Void Linux to verify...")
+func verify(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, work, ramMB, cpus string) error {
+	tc.Logf("booting installed Void Linux (%s) to verify...", arch)
 	start := time.Now()
-	vm, port, err := startVM(ctx, tc, tmpDir, "void-verify", work, ramMB, cpus, nil)
+	vm, port, err := startVM(ctx, tc, arch, tmpDir, "void-verify", work, ramMB, cpus, nil, true)
 	if err != nil {
 		return err
 	}
 	defer vm.kill()
 
-	sc, err := qemubuild.WaitForSSH(ctx, port, user, []ssh.AuthMethod{ssh.Password(password)}, 5*time.Minute, tc.Logf)
+	sc, err := qemubuild.WaitForSSH(ctx, port, user, []ssh.AuthMethod{ssh.Password(password)}, 10*time.Minute, tc.Logf)
 	if err != nil {
 		return fmt.Errorf("SSH not available after install: %w", err)
 	}
@@ -404,17 +508,18 @@ type buildVM struct {
 
 // startVM boots work in QEMU with extra arguments and connects to its serial
 // console.
-func startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, work, ramMB, cpus string, extra []string) (*buildVM, int, error) {
+func startVM(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, name, work, ramMB, cpus string, extra []string, useUEFI bool) (*buildVM, int, error) {
 	port, err := qemubuild.FreeTCPPort()
 	if err != nil {
 		return nil, 0, err
 	}
 	sock := filepath.Join(tmpDir, name+".sock")
-	tc.Logf("booting %s...", name)
+	tc.Logf("booting %s (%s)...", name, arch)
+	bin, machine, cpu := qemu.BootDefaultsForArch(arch)
 	args := []string{
 		"-name", name,
-		"-machine", qemu.Machine,
-		"-cpu", qemu.CPU,
+		"-machine", machine,
+		"-cpu", cpu,
 		"-smp", cpus,
 		"-m", ramMB,
 		"-nodefaults",
@@ -423,11 +528,25 @@ func startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, work, 
 		"-device", "virtio-net-pci,netdev=net0",
 		"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", port),
 		"-chardev", fmt.Sprintf("socket,id=ser0,path=%s,server=on,wait=on", sock),
-		"-serial", "chardev:ser0",
 		"-display", "none",
 	}
+	if arch == "arm64" && !useUEFI {
+		args = append(args,
+			"-device", "virtio-serial-pci",
+			"-device", "virtconsole,chardev=ser0",
+		)
+	} else {
+		args = append(args, "-serial", "chardev:ser0")
+	}
+	if arch == "arm64" && useUEFI {
+		fw := qemu.FindARM64Firmware()
+		if fw == "" {
+			return nil, 0, fmt.Errorf("arm64 UEFI firmware not found (install qemu-efi-aarch64)")
+		}
+		args = append(args, "-bios", fw)
+	}
 	args = append(args, extra...)
-	vm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, "", tc.Output(), tc.Logf)
+	vm, err := qemubuild.StartRawVM(ctx, bin, args, "", tc.Output(), tc.Logf)
 	if err != nil {
 		return nil, 0, err
 	}

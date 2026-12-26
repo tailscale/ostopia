@@ -9,20 +9,29 @@ on:
         type: choice
         options:
           - linux-alpine-3.25-amd64
+          - linux-alpine-3.25-arm64
           - linux-arch-rolling-amd64
           - linux-fedora-45-amd64
+          - linux-fedora-45-arm64
           - linux-rocky-8-amd64
+          - linux-rocky-8-arm64
           - linux-nixos-26.11-amd64
+          - linux-nixos-26.11-arm64
           - linux-void-rolling-amd64
+          - linux-void-rolling-arm64
           - linux-openwrt-25.12-amd64
+          - linux-openwrt-25.12-arm64
           - linux-ubuntu-24.04-amd64
           - linux-ubuntu-24.04-arm64
           - linux-ubuntu-26.04-amd64
           - linux-ubuntu-26.04-arm64
           - linux-ubuntu-26.04-s390x
           - freebsd-15.2-amd64
+          - freebsd-15.2-arm64
           - netbsd-11.1-amd64
+          - netbsd-11.1-arm64
           - openbsd-8.0-amd64
+          - openbsd-8.0-arm64
           - illumos-omnios-r151060-amd64
           - plan9-9legacy-386
           - plan9-9front-amd64
@@ -75,7 +84,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            qemu-utils qemu-system-x86 qemu-system-arm qemu-system-s390x \
+            qemu-utils qemu-system-x86 qemu-system-arm qemu-system-s390x qemu-efi-aarch64 \
             xorriso e2fsprogs mtools dosfstools parted socat unzip xz-utils zstd
 
       - name: Cache pinned QEMU build if needed

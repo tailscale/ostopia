@@ -33,53 +33,71 @@ import (
 )
 
 const (
-	nixosVersion = "26.11"
-	nixosBuild   = "26.11.1731.4d32be5ef474"
-	isoName      = "nixos-minimal-" + nixosBuild + "-x86_64-linux.iso"
-	isoURL       = "https://releases.nixos.org/nixos/" + nixosVersion + "/nixos-" + nixosBuild + "/" + isoName
-	isoSHA256    = "0b5e6a0e3f12fe67e144a98b8bbc6b0c6ed730c7a93785293e4d0e546a996bab"
+	nixosVersion   = "26.11"
+	nixosBuild     = "26.11.1731.4d32be5ef474"
+	isoNameAMD64   = "nixos-minimal-" + nixosBuild + "-x86_64-linux.iso"
+	isoSHA256AMD64 = "0b5e6a0e3f12fe67e144a98b8bbc6b0c6ed730c7a93785293e4d0e546a996bab"
+	isoNameARM64   = "nixos-minimal-" + nixosBuild + "-aarch64-linux.iso"
+	isoSHA256ARM64 = "5b25eb315180967d44c7bf1d3735597b99c5265520e79b99c031356f9e698400"
+	isoURLBase     = "https://releases.nixos.org/nixos/" + nixosVersion + "/nixos-" + nixosBuild + "/"
 
 	// user and password are the CI guest's login credentials.
 	user     = "nixos"
 	password = "admin"
 )
 
-var nixosSpec = image.Spec{OS: "linux", Distro: "nixos", Version: "26.11", Arch: "amd64"}
-
-type builder struct{}
-
-// New returns the builder for the NixOS QEMU CI guest image.
-func New() ostopia.Builder { return builder{} }
-
-func (builder) Spec() image.Spec  { return nixosSpec }
-func (builder) Aliases() []string { return []string{"nixos", "nixos-26.11"} }
-
-func (builder) Desc() string {
-	return "NixOS " + nixosVersion + " QEMU guest image"
+type builder struct {
+	arch string
 }
 
-func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
+// New returns the builder for the NixOS amd64 QEMU CI guest image.
+func New() ostopia.Builder { return builder{arch: "amd64"} }
+
+// NewARM64 returns the builder for the NixOS arm64 QEMU CI guest image.
+func NewARM64() ostopia.Builder { return builder{arch: "arm64"} }
+
+func (b builder) Spec() image.Spec {
+	return image.Spec{OS: "linux", Distro: "nixos", Version: nixosVersion, Arch: b.arch}
+}
+
+func (b builder) Aliases() []string {
+	if b.arch == "arm64" {
+		return []string{"nixos-arm64", "nixos-" + nixosVersion + "-arm64"}
+	}
+	return []string{"nixos", "nixos-" + nixosVersion}
+}
+
+func (b builder) Desc() string {
+	return "NixOS " + nixosVersion + " (" + b.arch + ") QEMU guest image"
+}
+
+func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
+	spec := b.Spec()
+	isoName, isoSHA := isoNameAMD64, isoSHA256AMD64
+	if b.arch == "arm64" {
+		isoName, isoSHA = isoNameARM64, isoSHA256ARM64
+	}
 	baseISO := filepath.Join(cfg.CacheRoot, "nixos-iso", nixosVersion, isoName)
 
-	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
-		Spec:         nixosSpec,
+	qemubuild.RegisterLifecycle(bd, cfg, qemubuild.LifecycleSpec{
+		Spec:         spec,
 		RequiredBins: []string{"xorriso"},
 		Downloads: []ostopia.DownloadSpec{
-			{Dest: baseISO, URL: isoURL, SHA256: isoSHA256},
+			{Dest: baseISO, URL: isoURLBase + isoName, SHA256: isoSHA},
 		},
 		Manifest: ostopia.ManifestSpec{
-			Spec:       nixosSpec,
+			Spec:       spec,
 			Hypervisor: image.HypervisorQEMU,
 			DiskFile:   "disk.qcow2",
 		},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildImage(ctx, tc, cfg, baseISO, vd)
+			return buildImage(ctx, tc, cfg, b.arch, baseISO, vd)
 		},
 	})
 	return nil
 }
 
-func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseISO string, vd *ostopia.VersionDir) error {
+func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, arch, baseISO string, vd *ostopia.VersionDir) error {
 	tmpDir, err := os.MkdirTemp("", "nixos-build-*")
 	if err != nil {
 		return err
@@ -93,15 +111,15 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	// Cross-compile cigocacher (the GOCACHEPROG client) for the guest before
 	// touching QEMU so any compile error fails fast.
 	cacherOut := filepath.Join(tmpDir, "cigocacher")
-	tc.Logf("cross-compiling cigocacher (linux/amd64)")
-	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "linux", "amd64", ""); err != nil {
+	tc.Logf("cross-compiling cigocacher (linux/%s)", arch)
+	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "linux", arch, ""); err != nil {
 		return fmt.Errorf("cross-compiling cigocacher: %w", err)
 	}
 
 	// Extract the installer's kernel, initrd, and serial-console cmdline from
 	// the ISO so QEMU boots straight into the live environment without waiting
 	// on an interactive boot menu.
-	kernelPath, initrdPath, cmdline, err := extractISOBoot(ctx, tc, baseISO, tmpDir)
+	kernelPath, initrdPath, cmdline, err := extractISOBoot(ctx, tc, arch, baseISO, tmpDir)
 	if err != nil {
 		return err
 	}
@@ -112,10 +130,10 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 		return fmt.Errorf("creating disk image: %w", err)
 	}
 
-	if err := install(ctx, tc, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus); err != nil {
+	if err := install(ctx, tc, arch, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus); err != nil {
 		return err
 	}
-	if err := verify(ctx, tc, tmpDir, work, ramMB, cpus); err != nil {
+	if err := verify(ctx, tc, arch, tmpDir, work, ramMB, cpus); err != nil {
 		return err
 	}
 
@@ -132,10 +150,56 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	return nil
 }
 
-// extractISOBoot reads /isolinux/isolinux.cfg from iso, parses the boot-serial
-// entry, extracts its kernel and initrd into tmpDir, and returns their paths
-// and kernel command line.
-func extractISOBoot(ctx context.Context, tc *buildy.TargetContext, iso, tmpDir string) (kernelPath, initrdPath, cmdline string, err error) {
+// extractISOBoot reads isolinux.cfg (amd64) or /EFI/BOOT/grub.cfg (arm64) from
+// iso, extracts its kernel and initrd into tmpDir, and returns their paths and
+// serial-console kernel command line.
+func extractISOBoot(ctx context.Context, tc *buildy.TargetContext, arch, iso, tmpDir string) (kernelPath, initrdPath, cmdline string, err error) {
+	if arch == "arm64" {
+		cfgPath := filepath.Join(tmpDir, "grub.cfg")
+		if err := tc.Command(ctx, "xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/EFI/BOOT/grub.cfg", cfgPath); err != nil {
+			return "", "", "", fmt.Errorf("extracting /EFI/BOOT/grub.cfg: %w", err)
+		}
+		b, err := os.ReadFile(cfgPath)
+		if err != nil {
+			return "", "", "", err
+		}
+		var isoKernel, isoInitrd string
+		for line := range strings.SplitSeq(string(b), "\n") {
+			line = strings.TrimSpace(line)
+			if rest, ok := strings.CutPrefix(line, "linux "); ok && isoKernel == "" {
+				fields := strings.Fields(rest)
+				if len(fields) >= 2 {
+					isoKernel = filepath.Clean(fields[0])
+					var args []string
+					for _, tok := range fields[1:] {
+						if strings.HasPrefix(tok, "${") {
+							continue
+						}
+						args = append(args, tok)
+					}
+					args = append(args, "console=ttyAMA0,115200n8")
+					cmdline = strings.Join(args, " ")
+				}
+			} else if rest, ok := strings.CutPrefix(line, "initrd "); ok && isoInitrd == "" {
+				fields := strings.Fields(rest)
+				if len(fields) >= 1 {
+					isoInitrd = filepath.Clean(fields[0])
+				}
+			}
+		}
+		if isoKernel == "" || isoInitrd == "" || cmdline == "" {
+			return "", "", "", fmt.Errorf("could not parse grub.cfg from %s (kernel=%q initrd=%q cmdline=%q)", iso, isoKernel, isoInitrd, cmdline)
+		}
+		kernelPath = filepath.Join(tmpDir, "Image")
+		initrdPath = filepath.Join(tmpDir, "initrd")
+		if err := tc.Command(ctx, "xorriso", "-osirrox", "on", "-indev", iso,
+			"-extract", isoKernel, kernelPath,
+			"-extract", isoInitrd, initrdPath); err != nil {
+			return "", "", "", fmt.Errorf("extracting arm64 installer kernel and initrd: %w", err)
+		}
+		return kernelPath, initrdPath, cmdline, nil
+	}
+
 	cfgPath := filepath.Join(tmpDir, "isolinux.cfg")
 	if err := tc.Command(ctx, "xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/isolinux/isolinux.cfg", cfgPath); err != nil {
 		return "", "", "", fmt.Errorf("extracting isolinux.cfg: %w", err)
@@ -178,26 +242,37 @@ func extractISOBoot(ctx context.Context, tc *buildy.TargetContext, iso, tmpDir s
 
 // install boots the NixOS minimal installer ISO, enables temporary root SSH
 // over the serial console, and runs nixos-install over SSH.
-func install(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus string) error {
+func install(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus string) error {
 	signer, authorizedKey, err := qemubuild.EphemeralSSHKey()
 	if err != nil {
 		return err
 	}
 
-	vm, port, err := startVM(ctx, tc, tmpDir, "nixos-install", work, ramMB, cpus, []string{
-		"-cdrom", baseISO,
+	var isoArgs []string
+	if arch == "arm64" {
+		isoArgs = []string{
+			"-device", "virtio-scsi-pci,id=scsi-iso",
+			"-drive", fmt.Sprintf("file=%s,format=raw,media=cdrom,readonly=on,if=none,id=cd0", baseISO),
+			"-device", "scsi-cd,drive=cd0,bus=scsi-iso.0",
+		}
+	} else {
+		isoArgs = []string{"-cdrom", baseISO}
+	}
+	extra := append(isoArgs,
 		"-kernel", kernelPath,
 		"-initrd", initrdPath,
 		"-append", cmdline,
-	})
+	)
+
+	vm, port, err := startVM(ctx, tc, arch, tmpDir, "nixos-install", work, ramMB, cpus, extra, false)
 	if err != nil {
 		return err
 	}
 	defer vm.kill()
 	con := vm.con
 
-	// The minimal ISO auto-logs in as nixos on ttyS0.
-	if _, err := con.waitFor(ctx, "nixos@nixos", 5*time.Minute); err != nil {
+	// The minimal ISO auto-logs in as nixos on the serial console.
+	if _, err := con.waitFor(ctx, "nixos@nixos", 12*time.Minute); err != nil {
 		return err
 	}
 	for _, cmd := range []string{
@@ -244,7 +319,7 @@ nixos-generate-config --root /mnt
 cat /mnt/etc/nixos/hardware-configuration.nix
 
 cat > /mnt/etc/nixos/configuration.nix << 'NIXEOF'
-` + nixosConfig + `NIXEOF
+` + nixosConfigForArch(arch) + `NIXEOF
 
 # Install cigocacher outside the Nix store; it is a static Go binary.
 install -d /mnt/usr/local/bin
@@ -266,16 +341,16 @@ sync
 
 // verify boots the installed disk image without the ISO and checks SSH,
 // networking, and installed tools.
-func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, cpus string) error {
-	tc.Logf("booting installed NixOS to verify...")
+func verify(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, work, ramMB, cpus string) error {
+	tc.Logf("booting installed NixOS (%s) to verify...", arch)
 	start := time.Now()
-	vm, port, err := startVM(ctx, tc, tmpDir, "nixos-verify", work, ramMB, cpus, nil)
+	vm, port, err := startVM(ctx, tc, arch, tmpDir, "nixos-verify", work, ramMB, cpus, nil, true)
 	if err != nil {
 		return err
 	}
 	defer vm.kill()
 
-	sc, err := qemubuild.WaitForSSH(ctx, port, user, []ssh.AuthMethod{ssh.Password(password)}, 5*time.Minute, tc.Logf)
+	sc, err := qemubuild.WaitForSSH(ctx, port, user, []ssh.AuthMethod{ssh.Password(password)}, 10*time.Minute, tc.Logf)
 	if err != nil {
 		return fmt.Errorf("SSH not available after install: %w", err)
 	}
@@ -302,9 +377,15 @@ func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, 
 	return vm.wait(ctx, 3*time.Minute)
 }
 
-// nixosConfig is the guest's /etc/nixos/configuration.nix. It leaves NixOS's
-// default DHCP networking (from hardware-configuration.nix) untouched.
-const nixosConfig = `{ config, pkgs, lib, ... }:
+// nixosConfigForArch returns the guest's /etc/nixos/configuration.nix.
+func nixosConfigForArch(arch string) string {
+	grubDevice := "/dev/vda"
+	console := "ttyS0,115200n8"
+	if arch == "arm64" {
+		grubDevice = "nodev"
+		console = "ttyAMA0,115200n8"
+	}
+	return `{ config, pkgs, lib, ... }:
 
 {
   imports = [
@@ -312,12 +393,12 @@ const nixosConfig = `{ config, pkgs, lib, ... }:
   ];
 
   boot.loader.grub.enable = true;
-  boot.loader.grub.device = "/dev/vda";
+  boot.loader.grub.device = "` + grubDevice + `";
   boot.loader.grub.efiSupport = true;
   boot.loader.grub.efiInstallAsRemovable = true;
   boot.loader.efi.efiSysMountPoint = "/boot";
   boot.loader.timeout = 0;
-  boot.kernelParams = [ "console=ttyS0,115200n8" "console=tty0" ];
+  boot.kernelParams = [ "console=` + console + `" "console=tty0" ];
 
   networking.hostName = "nixos-ci";
 
@@ -354,6 +435,7 @@ const nixosConfig = `{ config, pkgs, lib, ... }:
   system.stateVersion = "26.11";
 }
 `
+}
 
 // buildVM is a running build VM paired with its serial console.
 type buildVM struct {
@@ -365,17 +447,18 @@ type buildVM struct {
 
 // startVM boots work in QEMU with extra arguments and connects to its serial
 // console.
-func startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, work, ramMB, cpus string, extra []string) (*buildVM, int, error) {
+func startVM(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, name, work, ramMB, cpus string, extra []string, useUEFI bool) (*buildVM, int, error) {
 	port, err := qemubuild.FreeTCPPort()
 	if err != nil {
 		return nil, 0, err
 	}
 	sock := filepath.Join(tmpDir, name+".sock")
-	tc.Logf("booting %s...", name)
+	tc.Logf("booting %s (%s)...", name, arch)
+	bin, machine, cpu := qemu.BootDefaultsForArch(arch)
 	args := []string{
 		"-name", name,
-		"-machine", qemu.Machine,
-		"-cpu", qemu.CPU,
+		"-machine", machine,
+		"-cpu", cpu,
 		"-smp", cpus,
 		"-m", ramMB,
 		"-nodefaults",
@@ -387,8 +470,15 @@ func startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, work, 
 		"-serial", "chardev:ser0",
 		"-display", "none",
 	}
+	if arch == "arm64" && useUEFI {
+		fw := qemu.FindARM64Firmware()
+		if fw == "" {
+			return nil, 0, fmt.Errorf("arm64 UEFI firmware not found (install qemu-efi-aarch64)")
+		}
+		args = append(args, "-bios", fw)
+	}
 	args = append(args, extra...)
-	vm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, "", tc.Output(), tc.Logf)
+	vm, err := qemubuild.StartRawVM(ctx, bin, args, "", tc.Output(), tc.Logf)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -12,25 +12,43 @@ import (
 )
 
 const (
-	alpineBranch  = "v3.25"
-	alpineVersion = "3.25.0"
-	alpineImage   = "alpine-" + alpineVersion + "-x86_64-cloudinit-r0.qcow2"
-	alpineURL     = "https://dl-cdn.alpinelinux.org/alpine/" + alpineBranch + "/releases/cloud/" + alpineImage
-	alpineSHA256  = "395378f97b91a9badf8e01594f6e6347a285d94996ce51142069fc2c1484b23e"
+	alpineBranch      = "v3.25"
+	alpineVersion     = "3.25.0"
+	alpineImageAMD64  = "alpine-" + alpineVersion + "-x86_64-cloudinit-r0.qcow2"
+	alpineSHA256AMD64 = "395378f97b91a9badf8e01594f6e6347a285d94996ce51142069fc2c1484b23e"
+	alpineImageARM64  = "alpine-" + alpineVersion + "-aarch64-cloudinit-r0.qcow2"
+	alpineSHA512ARM64 = "aa75553feb2d73eceb6c53ff93f2f979de4fa397bb8f169fa32d933d9120b0f182f7f019759c8417efcb2e2793120dd46da1e9efe4ba61fbf480043c4a2d55f5"
+	alpineURLBase     = "https://dl-cdn.alpinelinux.org/alpine/" + alpineBranch + "/releases/cloud/"
 )
 
-// Alpine returns the builder for the Alpine Linux QEMU CI guest image.
-func Alpine() ostopia.Builder {
+// Alpine returns the builder for the Alpine Linux amd64 QEMU CI guest image.
+func Alpine() ostopia.Builder { return alpineForArch("amd64") }
+
+// AlpineARM64 returns the builder for the Alpine Linux arm64 QEMU CI guest image.
+func AlpineARM64() ostopia.Builder { return alpineForArch("arm64") }
+
+func alpineForArch(arch string) ostopia.Builder {
+	imgName := alpineImageAMD64
+	aliases := []string{"alpine", "alpine-3.25"}
+	var sha256Sum, sha512Sum string
+	sha256Sum = alpineSHA256AMD64
+	if arch == "arm64" {
+		imgName = alpineImageARM64
+		aliases = []string{"alpine-arm64", "alpine-3.25-arm64"}
+		sha256Sum = ""
+		sha512Sum = alpineSHA512ARM64
+	}
 	return &qemubuild.CloudInitBuilder{
 		Cfg: qemubuild.CloudInitSpec{
-			Spec:    image.Spec{OS: "linux", Distro: "alpine", Version: "3.25", Arch: "amd64"},
-			Aliases: []string{"alpine", "alpine-3.25"},
-			Desc:    "Alpine Linux " + alpineVersion + " QEMU guest image",
+			Spec:    image.Spec{OS: "linux", Distro: "alpine", Version: "3.25", Arch: arch},
+			Aliases: aliases,
+			Desc:    "Alpine Linux " + alpineVersion + " (" + arch + ") QEMU guest image",
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
-					Dest:   filepath.Join(cfg.CacheRoot, "alpine-image", alpineVersion, alpineImage),
-					URL:    alpineURL,
-					SHA256: alpineSHA256,
+					Dest:   filepath.Join(cfg.CacheRoot, "alpine-image", alpineVersion, imgName),
+					URL:    alpineURLBase + imgName,
+					SHA256: sha256Sum,
+					SHA512: sha512Sum,
 				}
 			},
 			DefaultDisk: "20G",

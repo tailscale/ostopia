@@ -38,12 +38,12 @@ import (
 const (
 	openbsdVersion = "8.0"
 	openbsdV       = "80"
-	setsURL        = "https://cdn.openbsd.org/pub/OpenBSD/" + openbsdVersion + "/amd64"
 
-	// sha256SigSHA256 pins the OpenBSD release: SHA256.sig is signed and lists
+	// sha256SigSHA256* pin the OpenBSD release: SHA256.sig is signed and lists
 	// the SHA-256 of every other file we download. The installer also verifies
 	// its signature.
-	sha256SigSHA256 = "363a61a4ce9f55bf73db6acd4e42533b49210bf033b24da759190d4e8ba8dfa2"
+	sha256SigSHA256AMD64 = "363a61a4ce9f55bf73db6acd4e42533b49210bf033b24da759190d4e8ba8dfa2"
+	sha256SigSHA256ARM64 = "5f7c2a7ab10004d546445711ff107522ecd71f1bae3de3b329a7ef7eb223b799"
 
 	// user and password are the CI guest's login credentials.
 	user     = "openbsd"
@@ -53,38 +53,74 @@ const (
 	slirpHost = "10.0.2.2"
 )
 
-// setsFiles lists the files the build needs besides SHA256.sig: pxeboot and
-// bsd.rd to boot the installer, and the install sets and metadata it fetches.
-var setsFiles = []string{
-	"pxeboot",
-	"bsd.rd",
-	"bsd",
-	"bsd.mp",
-	"base" + openbsdV + ".tgz",
-	"comp" + openbsdV + ".tgz",
-	"man" + openbsdV + ".tgz",
-	"BUILDINFO",
-	"INSTALL.amd64",
+func openbsdSetsURL(arch string) string {
+	return "https://cdn.openbsd.org/pub/OpenBSD/" + openbsdVersion + "/" + arch
 }
 
-var openbsdSpec = image.Spec{OS: "openbsd", Version: "8.0", Arch: "amd64"}
-
-type builder struct{}
-
-// New returns the builder for the OpenBSD QEMU CI guest image.
-func New() ostopia.Builder { return builder{} }
-
-func (builder) Spec() image.Spec  { return openbsdSpec }
-func (builder) Aliases() []string { return []string{"openbsd", "openbsd-8.0"} }
-
-func (builder) Desc() string {
-	return "OpenBSD " + openbsdVersion + " QEMU guest image (unattended autoinstall)"
+func openbsdSigSHA256(arch string) string {
+	if arch == "arm64" {
+		return sha256SigSHA256ARM64
+	}
+	return sha256SigSHA256AMD64
 }
 
-func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
-	setsDir := filepath.Join(cfg.CacheRoot, "openbsd-sets", openbsdVersion+"-amd64")
+func openbsdSetsFiles(arch string) []string {
+	if arch == "arm64" {
+		return []string{
+			"miniroot" + openbsdV + ".img",
+			"bsd.rd",
+			"bsd",
+			"bsd.mp",
+			"base" + openbsdV + ".tgz",
+			"comp" + openbsdV + ".tgz",
+			"man" + openbsdV + ".tgz",
+			"BUILDINFO",
+			"INSTALL.arm64",
+		}
+	}
+	return []string{
+		"pxeboot",
+		"bsd.rd",
+		"bsd",
+		"bsd.mp",
+		"base" + openbsdV + ".tgz",
+		"comp" + openbsdV + ".tgz",
+		"man" + openbsdV + ".tgz",
+		"BUILDINFO",
+		"INSTALL.amd64",
+	}
+}
+
+type builder struct {
+	arch string
+}
+
+// New returns the builder for the OpenBSD amd64 QEMU CI guest image.
+func New() ostopia.Builder { return builder{arch: "amd64"} }
+
+// NewARM64 returns the builder for the OpenBSD arm64 QEMU CI guest image.
+func NewARM64() ostopia.Builder { return builder{arch: "arm64"} }
+
+func (b builder) Spec() image.Spec {
+	return image.Spec{OS: "openbsd", Version: openbsdVersion, Arch: b.arch}
+}
+
+func (b builder) Aliases() []string {
+	if b.arch == "arm64" {
+		return []string{"openbsd-arm64", "openbsd-" + openbsdVersion + "-arm64"}
+	}
+	return []string{"openbsd", "openbsd-" + openbsdVersion}
+}
+
+func (b builder) Desc() string {
+	return "OpenBSD " + openbsdVersion + " (" + b.arch + ") QEMU guest image (unattended autoinstall)"
+}
+
+func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
+	spec := b.Spec()
+	setsDir := filepath.Join(cfg.CacheRoot, "openbsd-sets", openbsdVersion+"-"+b.arch)
 	manifest := ostopia.ManifestSpec{
-		Spec:       openbsdSpec,
+		Spec:       spec,
 		Hypervisor: image.HypervisorQEMU,
 		DiskFile:   "disk.qcow2",
 	}
@@ -92,7 +128,7 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 
 	var minted *ostopia.VersionDir
 
-	b.Target("deps", &buildy.Target{
+	bd.Target("deps", &buildy.Target{
 		Desc:      "Ensure QEMU is installed",
 		AlwaysRun: true,
 		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
@@ -100,27 +136,27 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		},
 	})
 
-	b.Target("download", &buildy.Target{
+	bd.Target("download", &buildy.Target{
 		Desc:      "Download and verify OpenBSD install sets against pinned SHA256.sig",
 		NoClean:   true,
 		AlwaysRun: true,
 		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
-			return downloadSets(ctx, cfg, setsDir, tc.Logf)
+			return downloadSets(ctx, cfg, b.arch, setsDir, tc.Logf)
 		},
 	})
 
-	b.Target("build", &buildy.Target{
-		Desc:      fmt.Sprintf("Build %s QCOW2 image into a fresh version dir", openbsdSpec.ID()),
+	bd.Target("build", &buildy.Target{
+		Desc:      fmt.Sprintf("Build %s QCOW2 image into a fresh version dir", spec.ID()),
 		Deps:      []string{"deps", "download"},
 		AlwaysRun: true,
 		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
-			vd, err := ostopia.MintVersionDir(cfg, openbsdSpec)
+			vd, err := ostopia.MintVersionDir(cfg, spec)
 			if err != nil {
 				return err
 			}
 			minted = vd
-			tc.Logf("building %s image into %s", openbsdSpec.ID(), vd.Dir)
-			if err := buildImage(ctx, tc, cfg, setsDir, vd); err != nil {
+			tc.Logf("building %s image into %s", spec.ID(), vd.Dir)
+			if err := buildImage(ctx, tc, cfg, b.arch, setsDir, vd); err != nil {
 				return err
 			}
 			_, err = ostopia.WriteManifest(vd, manifest)
@@ -128,8 +164,8 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		},
 	})
 
-	b.Target("push", &buildy.Target{
-		Desc:      fmt.Sprintf("Build, record boot extents, and upload %s image to S3", openbsdSpec.ID()),
+	bd.Target("push", &buildy.Target{
+		Desc:      fmt.Sprintf("Build, record boot extents, and upload %s image to S3", spec.ID()),
 		Deps:      []string{"build"},
 		AlwaysRun: true,
 		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
@@ -143,26 +179,29 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	return nil
 }
 
-// downloadSets fetches SHA256.sig, verifies it against sha256SigSHA256, and
-// downloads and verifies every file in setsFiles against the hashes in
-// SHA256.sig.
-func downloadSets(ctx context.Context, cfg ostopia.Config, setsDir string, logf func(string, ...any)) error {
+// downloadSets fetches SHA256.sig, verifies it against the pinned digest, and
+// downloads and verifies every file in openbsdSetsFiles(arch).
+func downloadSets(ctx context.Context, cfg ostopia.Config, arch, setsDir string, logf func(string, ...any)) error {
 	if err := os.MkdirAll(setsDir, 0755); err != nil {
 		return err
 	}
 
+	files := openbsdSetsFiles(arch)
+	sigSHA := openbsdSigSHA256(arch)
+	baseURL := openbsdSetsURL(arch)
+
 	verifiedPath := filepath.Join(setsDir, ".verified")
-	if setsAlreadyVerified(setsDir, verifiedPath) {
+	if setsAlreadyVerified(setsDir, verifiedPath, sigSHA, files) {
 		return nil
 	}
 
 	sigPath := filepath.Join(setsDir, "SHA256.sig")
-	if err := verifyFileSHA256(sigPath, sha256SigSHA256); err != nil {
+	if err := verifyFileSHA256(sigPath, sigSHA); err != nil {
 		_ = os.Remove(sigPath)
 		err = ostopia.Download(ctx, cfg, ostopia.DownloadSpec{
 			Dest:   sigPath,
-			URL:    setsURL + "/SHA256.sig",
-			SHA256: sha256SigSHA256,
+			URL:    baseURL + "/SHA256.sig",
+			SHA256: sigSHA,
 		}, logf)
 		if err != nil {
 			return fmt.Errorf("downloading SHA256.sig: %w", err)
@@ -174,7 +213,7 @@ func downloadSets(ctx context.Context, cfg ostopia.Config, setsDir string, logf 
 		return fmt.Errorf("parsing %s: %w", sigPath, err)
 	}
 
-	for _, name := range setsFiles {
+	for _, name := range files {
 		want, ok := hashes[name]
 		if !ok {
 			return fmt.Errorf("%s not found in SHA256.sig", name)
@@ -186,7 +225,7 @@ func downloadSets(ctx context.Context, cfg ostopia.Config, setsDir string, logf 
 		_ = os.Remove(dst)
 		err = ostopia.Download(ctx, cfg, ostopia.DownloadSpec{
 			Dest:   dst,
-			URL:    setsURL + "/" + name,
+			URL:    baseURL + "/" + name,
 			SHA256: want,
 		}, logf)
 		if err != nil {
@@ -194,18 +233,18 @@ func downloadSets(ctx context.Context, cfg ostopia.Config, setsDir string, logf 
 		}
 	}
 
-	return os.WriteFile(verifiedPath, []byte(sha256SigSHA256+"\n"), 0644)
+	return os.WriteFile(verifiedPath, []byte(sigSHA+"\n"), 0644)
 }
 
-func setsAlreadyVerified(setsDir, verifiedPath string) bool {
+func setsAlreadyVerified(setsDir, verifiedPath, wantSigSHA string, files []string) bool {
 	b, err := os.ReadFile(verifiedPath)
-	if err != nil || strings.TrimSpace(string(b)) != sha256SigSHA256 {
+	if err != nil || strings.TrimSpace(string(b)) != wantSigSHA {
 		return false
 	}
 	if _, err := os.Stat(filepath.Join(setsDir, "SHA256.sig")); err != nil {
 		return false
 	}
-	for _, name := range setsFiles {
+	for _, name := range files {
 		if _, err := os.Stat(filepath.Join(setsDir, name)); err != nil {
 			return false
 		}
@@ -251,7 +290,7 @@ func verifyFileSHA256(path, want string) error {
 	return nil
 }
 
-func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, setsDir string, vd *ostopia.VersionDir) error {
+func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, arch, setsDir string, vd *ostopia.VersionDir) error {
 	tmpDir, err := os.MkdirTemp("", "openbsd-build-*")
 	if err != nil {
 		return err
@@ -265,8 +304,8 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	// Cross-compile cigocacher (the GOCACHEPROG client) for the guest before
 	// touching QEMU so any compile error fails fast.
 	cacherOut := filepath.Join(tmpDir, "cigocacher")
-	tc.Logf("cross-compiling cigocacher (openbsd/amd64)")
-	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "openbsd", "amd64", ""); err != nil {
+	tc.Logf("cross-compiling cigocacher (openbsd/%s)", arch)
+	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "openbsd", arch, ""); err != nil {
 		return fmt.Errorf("cross-compiling cigocacher: %w", err)
 	}
 
@@ -276,10 +315,10 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 		return fmt.Errorf("creating disk image: %w", err)
 	}
 
-	if err := install(ctx, tc, setsDir, tmpDir, outDisk, ramMB, cpus); err != nil {
+	if err := install(ctx, tc, arch, setsDir, tmpDir, outDisk, ramMB, cpus); err != nil {
 		return err
 	}
-	if err := configure(ctx, tc, tmpDir, outDisk, cacherOut, ramMB, cpus); err != nil {
+	if err := configure(ctx, tc, arch, tmpDir, outDisk, cacherOut, ramMB, cpus); err != nil {
 		return err
 	}
 
@@ -293,21 +332,7 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 
 // install runs the OpenBSD installer to install onto outDisk, then waits for it
 // to reboot, which stops QEMU.
-func install(ctx context.Context, tc *buildy.TargetContext, setsDir, tmpDir, outDisk, ramMB, cpus string) error {
-	// The TFTP root has pxeboot, which loads etc/boot.conf and then bsd.rd.
-	tftpDir := filepath.Join(tmpDir, "tftp")
-	if err := os.MkdirAll(filepath.Join(tftpDir, "etc"), 0755); err != nil {
-		return err
-	}
-	for _, f := range []string{"pxeboot", "bsd.rd"} {
-		if err := qemubuild.CopyFile(filepath.Join(setsDir, f), filepath.Join(tftpDir, f)); err != nil {
-			return fmt.Errorf("copying %s to TFTP root: %w", f, err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(tftpDir, "etc", "boot.conf"), []byte("set tty com0\nboot bsd.rd\n"), 0644); err != nil {
-		return fmt.Errorf("writing boot.conf: %w", err)
-	}
-
+func install(ctx context.Context, tc *buildy.TargetContext, arch, setsDir, tmpDir, outDisk, ramMB, cpus string) error {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -317,7 +342,7 @@ func install(ctx context.Context, tc *buildy.TargetContext, setsDir, tmpDir, out
 	mux := http.NewServeMux()
 	mux.Handle("/sets/", http.StripPrefix("/sets/", http.FileServer(http.Dir(setsDir))))
 	mux.HandleFunc("/install.conf", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, installConf(fmt.Sprintf("%s:%d", slirpHost, port), srvURL+"/disklabel"))
+		_, _ = io.WriteString(w, installConf(arch, fmt.Sprintf("%s:%d", slirpHost, port), srvURL+"/disklabel"))
 	})
 	mux.HandleFunc("/disklabel", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, disklabelTemplate)
@@ -327,24 +352,59 @@ func install(ctx context.Context, tc *buildy.TargetContext, setsDir, tmpDir, out
 	defer httpSrv.Close()
 
 	serialSock := filepath.Join(tmpDir, "serial.sock")
-	tc.Logf("booting the OpenBSD installer...")
+	tc.Logf("booting the OpenBSD (%s) installer...", arch)
+
+	bin, machine, cpu := qemu.BootDefaultsForArch(arch)
 	args := []string{
 		"-name", "openbsd-install",
-		"-machine", qemu.Machine,
-		"-cpu", qemu.CPU,
+		"-machine", machine,
+		"-cpu", cpu,
 		"-smp", cpus,
 		"-m", ramMB,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=writeback", outDisk),
-		"-device", "virtio-net-pci,netdev=net0",
-		"-netdev", fmt.Sprintf("user,id=net0,tftp=%s,bootfile=pxeboot", tftpDir),
-		"-boot", "order=n",
+		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", outDisk),
+		"-device", "virtio-blk-pci,drive=hd0",
+	}
+	if arch == "arm64" {
+		fw := qemu.FindARM64Firmware()
+		if fw == "" {
+			return errors.New("arm64 UEFI firmware not found (install qemu-efi-aarch64)")
+		}
+		miniroot := filepath.Join(setsDir, "miniroot"+openbsdV+".img")
+		args = append(args,
+			"-bios", fw,
+			"-drive", fmt.Sprintf("file=%s,format=raw,readonly=on,if=none,id=hd1", miniroot),
+			"-device", "virtio-blk-pci,drive=hd1",
+			"-device", "virtio-net-pci,netdev=net0",
+			"-netdev", "user,id=net0",
+		)
+	} else {
+		// The TFTP root has pxeboot, which loads etc/boot.conf and then bsd.rd.
+		tftpDir := filepath.Join(tmpDir, "tftp")
+		if err := os.MkdirAll(filepath.Join(tftpDir, "etc"), 0755); err != nil {
+			return err
+		}
+		for _, f := range []string{"pxeboot", "bsd.rd"} {
+			if err := qemubuild.CopyFile(filepath.Join(setsDir, f), filepath.Join(tftpDir, f)); err != nil {
+				return fmt.Errorf("copying %s to TFTP root: %w", f, err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(tftpDir, "etc", "boot.conf"), []byte("set tty com0\nboot bsd.rd\n"), 0644); err != nil {
+			return fmt.Errorf("writing boot.conf: %w", err)
+		}
+		args = append(args,
+			"-device", "virtio-net-pci,netdev=net0",
+			"-netdev", fmt.Sprintf("user,id=net0,tftp=%s,bootfile=pxeboot", tftpDir),
+			"-boot", "order=n",
+		)
+	}
+	args = append(args,
 		// The installer reboots when it is done, so stop there.
 		"-no-reboot",
 		"-chardev", fmt.Sprintf("socket,id=ser0,path=%s,server=on,wait=on", serialSock),
 		"-serial", "chardev:ser0",
 		"-display", "none",
-	}
-	vm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, "", tc.Output(), tc.Logf)
+	)
+	vm, err := qemubuild.StartRawVM(ctx, bin, args, "", tc.Output(), tc.Logf)
 	if err != nil {
 		return err
 	}
@@ -401,7 +461,15 @@ func install(ctx context.Context, tc *buildy.TargetContext, setsDir, tmpDir, out
 // installConf returns the autoinstall(8) response file, installing the sets
 // from the HTTP server at hostPort and partitioning with the disklabel(8)
 // template at disklabelURL. Questions it does not answer take the default.
-func installConf(hostPort, disklabelURL string) string {
+func installConf(arch, hostPort, disklabelURL string) string {
+	consoleLines := `Change the default console to com0 = yes
+Which speed should com0 use = 115200
+`
+	partLine := "Use (W)hole disk MBR, whole disk (G)PT or (E)dit = W"
+	if arch == "arm64" {
+		consoleLines = ""
+		partLine = "Use (W)hole disk or (E)dit the GPT = whole"
+	}
 	return `System hostname = openbsd-ci
 Network interface to configure = vio0
 IPv4 address for vio0 = autoconf
@@ -409,15 +477,13 @@ IPv6 address for vio0 = none
 Password for root account = ` + password + `
 Start sshd(8) by default = yes
 Do you expect to run the X Window System = no
-Change the default console to com0 = yes
-Which speed should com0 use = 115200
-Setup a user = ` + user + `
+` + consoleLines + `Setup a user = ` + user + `
 Full name for user ` + user + ` = ` + user + `
 Password for user ` + user + ` = ` + password + `
 Allow root ssh login = yes
 What timezone are you in = UTC
 Which disk is the root disk = sd0
-Use (W)hole disk MBR, whole disk (G)PT or (E)dit = W
+` + partLine + `
 URL to autopartitioning template for disklabel = ` + disklabelURL + `
 Location of sets = http
 HTTP proxy URL = none
@@ -436,26 +502,35 @@ swap	1G
 
 // configure boots the installed system and configures it over SSH, then shuts
 // it down.
-func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, cacherOut, ramMB, cpus string) error {
+func configure(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, outDisk, cacherOut, ramMB, cpus string) error {
 	port, err := qemubuild.FreeTCPPort()
 	if err != nil {
 		return err
 	}
 	serialLog := filepath.Join(tmpDir, "serial.log")
-	tc.Logf("booting the installed system...")
+	tc.Logf("booting the installed system (%s)...", arch)
+	bin, machine, cpu := qemu.BootDefaultsForArch(arch)
 	args := []string{
 		"-name", "openbsd-build",
-		"-machine", qemu.Machine,
-		"-cpu", qemu.CPU,
+		"-machine", machine,
+		"-cpu", cpu,
 		"-smp", cpus,
 		"-m", ramMB,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=writeback", outDisk),
+		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", outDisk),
+		"-device", "virtio-blk-pci,drive=hd0",
 		"-device", "virtio-net-pci,netdev=net0",
 		"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", port),
 		"-serial", fmt.Sprintf("file:%s", serialLog),
 		"-display", "none",
 	}
-	vm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, serialLog, tc.Output(), tc.Logf)
+	if arch == "arm64" {
+		fw := qemu.FindARM64Firmware()
+		if fw == "" {
+			return errors.New("arm64 UEFI firmware not found (install qemu-efi-aarch64)")
+		}
+		args = append(args, "-bios", fw)
+	}
+	vm, err := qemubuild.StartRawVM(ctx, bin, args, serialLog, tc.Output(), tc.Logf)
 	if err != nil {
 		return err
 	}
@@ -505,16 +580,20 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 		// Relinking the kernel at every boot would cost CI VMs a CPU for a
 		// minute, and they are thrown away before it matters.
 		"printf '#!/bin/sh\\n# Disabled for CI VMs.\\nexit 0\\n' > /usr/libexec/reorder_kernel",
+	}
+	if arch == "amd64" {
 		// Do not probe the i440fx's empty IDE channels (~12s), the floppy
 		// controller, or the PS/2 keyboard and mouse. Disks are virtio and the
 		// console is serial. This must follow the last kernel relink.
-		"printf 'disable pciide\\ndisable fdc\\ndisable pckbc\\nquit\\n' | config -ef /bsd",
+		setupCmds = append(setupCmds, "printf 'disable pciide\\ndisable fdc\\ndisable pckbc\\nquit\\n' | config -ef /bsd")
+	}
+	setupCmds = append(setupCmds,
 		// Boot right away instead of waiting 5s at the boot> prompt.
 		"echo boot >> /etc/boot.conf",
 		// Do not wait on a resolver for each SSH client.
 		"echo 'UseDNS no' >> /etc/ssh/sshd_config",
 		"sed -i 's/^PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config",
-	}
+	)
 	for _, c := range setupCmds {
 		tc.Logf("  $ %s", c)
 		if err := qemubuild.SSHRun(sc, c, tc.Logf); err != nil {

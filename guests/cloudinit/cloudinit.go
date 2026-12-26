@@ -10,10 +10,14 @@ import "github.com/tailscale/ostopia"
 // RegisterAll registers all cloud-init guest OS builders into r.
 func RegisterAll(r *ostopia.Registry) {
 	r.Register(Alpine())
+	r.Register(AlpineARM64())
 	r.Register(Arch())
 	r.Register(Fedora())
+	r.Register(FedoraARM64())
 	r.Register(Rocky8())
+	r.Register(Rocky8ARM64())
 	r.Register(Illumos())
 	r.Register(FreeBSD())
+	r.Register(FreeBSDARM64())
 	r.Register(LinuxS390x())
 }

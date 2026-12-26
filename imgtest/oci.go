@@ -545,6 +545,10 @@ func buildQEMUArgs(
 		if prof.KernelArgs != "" {
 			args = append(args, "-append", prof.KernelArgs)
 		}
+	} else if spec.Arch == "arm64" {
+		if fw := qemu.FindARM64Firmware(); fw != "" {
+			args = append(args, "-bios", fw)
+		}
 	}
 
 	if spec.Arch == "s390x" {

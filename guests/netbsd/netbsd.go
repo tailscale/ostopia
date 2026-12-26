@@ -1,21 +1,13 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Package netbsd builds a NetBSD 11.1 (amd64) QCOW2 image for QEMU, thv KVM,
-// and Nitro Sandbox CI VMs from NetBSD's official hybrid BIOS+UEFI GPT live
-// image (NetBSD-11.1-amd64-live.img.gz).
-//
-// On first boot, the builder uses QMP to drop into the NetBSD boot prompt and
-// switch to com0 serial console, logs in as root over serial, enables temporary
-// SSH with an ephemeral ed25519 key, expands the GPT root partition and FFSv2
-// filesystem to the target disk size, installs common packages and cigocacher,
-// configures serial console and zero boot timeout in both /boot.cfg and the
-// EFI System Partition's /EFI/NetBSD/boot.cfg, verifies the image on a second
-// clean boot over password SSH, and compacts the final QCOW2.
+// Package netbsd builds NetBSD 11.1 (amd64 and arm64) QCOW2 images for QEMU,
+// thv KVM, and Nitro Sandbox CI VMs from NetBSD's official GPT live images.
 package netbsd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,40 +22,66 @@ import (
 )
 
 const (
-	netbsdVersion = "11.1"
-	imageName     = "NetBSD-" + netbsdVersion + "-amd64-live.img"
-	imageURL      = "https://cdn.netbsd.org/pub/NetBSD/NetBSD-" + netbsdVersion + "/images/" + imageName + ".gz"
-	imageSHA256   = "e0c57f3add61f489fd21c787aff5cb65d61645f2a740d6d5e810f2af2106de7e"
-	pkgPath       = "https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/amd64/" + netbsdVersion + "/All"
+	netbsdVersion    = "11.1"
+	imageNameAMD64   = "NetBSD-" + netbsdVersion + "-amd64-live.img"
+	imageURLAMD64    = "https://cdn.netbsd.org/pub/NetBSD/NetBSD-" + netbsdVersion + "/images/" + imageNameAMD64 + ".gz"
+	imageSHA256AMD64 = "e0c57f3add61f489fd21c787aff5cb65d61645f2a740d6d5e810f2af2106de7e"
+	pkgPathAMD64     = "https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/amd64/" + netbsdVersion + "/All"
+
+	imageNameARM64   = "NetBSD-" + netbsdVersion + "-arm64.img"
+	imageURLARM64    = "https://cdn.netbsd.org/pub/NetBSD/NetBSD-" + netbsdVersion + "/evbarm-aarch64/binary/gzimg/arm64.img.gz"
+	imageSHA512ARM64 = "c5f05c5997c351d2eb30916e17248202851d1a649cbff068348620a1c62c59837a9fa6cce5ae734221a9c24743ab88d3cb7e30506cd648b26a3d3e8ee518e379"
+	pkgPathARM64     = "https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/aarch64/" + netbsdVersion + "/All"
 
 	guestUser     = "netbsd"
 	guestPassword = "admin"
 )
 
-var spec = image.Spec{OS: "netbsd", Version: netbsdVersion, Arch: "amd64"}
-
-type builder struct{}
-
-// New returns the builder for the NetBSD 11.1 amd64 guest image.
-func New() ostopia.Builder { return builder{} }
-
-func (builder) Spec() image.Spec  { return spec }
-func (builder) Aliases() []string { return []string{"netbsd", "netbsd-" + netbsdVersion} }
-func (builder) Desc() string {
-	return "NetBSD " + netbsdVersion + " (amd64) hybrid BIOS+UEFI GPT guest image"
+type builder struct {
+	arch string
 }
 
-func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
-	baseImg := filepath.Join(cfg.CacheRoot, "netbsd-image", netbsdVersion, imageName)
+// New returns the builder for the NetBSD 11.1 amd64 guest image.
+func New() ostopia.Builder { return builder{arch: "amd64"} }
 
-	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
-		Spec: spec,
-		Downloads: []ostopia.DownloadSpec{{
-			Dest:       baseImg,
-			URL:        imageURL,
-			SHA256:     imageSHA256,
+// NewARM64 returns the builder for the NetBSD 11.1 arm64 guest image.
+func NewARM64() ostopia.Builder { return builder{arch: "arm64"} }
+
+func (b builder) Spec() image.Spec {
+	return image.Spec{OS: "netbsd", Version: netbsdVersion, Arch: b.arch}
+}
+
+func (b builder) Aliases() []string {
+	if b.arch == "arm64" {
+		return []string{"netbsd-arm64", "netbsd-" + netbsdVersion + "-arm64"}
+	}
+	return []string{"netbsd", "netbsd-" + netbsdVersion}
+}
+
+func (b builder) Desc() string {
+	return "NetBSD " + netbsdVersion + " (" + b.arch + ") QEMU guest image"
+}
+
+func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
+	spec := b.Spec()
+	dl := ostopia.DownloadSpec{
+		Dest:       filepath.Join(cfg.CacheRoot, "netbsd-image", netbsdVersion, imageNameAMD64),
+		URL:        imageURLAMD64,
+		SHA256:     imageSHA256AMD64,
+		Decompress: ostopia.CompressGzip,
+	}
+	if b.arch == "arm64" {
+		dl = ostopia.DownloadSpec{
+			Dest:       filepath.Join(cfg.CacheRoot, "netbsd-image", netbsdVersion, imageNameARM64),
+			URL:        imageURLARM64,
+			SHA512:     imageSHA512ARM64,
 			Decompress: ostopia.CompressGzip,
-		}},
+		}
+	}
+
+	qemubuild.RegisterLifecycle(bd, cfg, qemubuild.LifecycleSpec{
+		Spec:      spec,
+		Downloads: []ostopia.DownloadSpec{dl},
 		Manifest: ostopia.ManifestSpec{
 			Spec:       spec,
 			Hypervisor: image.HypervisorQEMU,
@@ -71,13 +89,13 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		},
 		UploadFiles: []string{"disk.qcow2"},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildNetBSD(ctx, tc, cfg, baseImg, filepath.Join(vd.Dir, "disk.qcow2"))
+			return buildNetBSD(ctx, tc, cfg, b.arch, dl.Dest, filepath.Join(vd.Dir, "disk.qcow2"))
 		},
 	})
 	return nil
 }
 
-func buildNetBSD(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseImg, outQCOW2 string) error {
+func buildNetBSD(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, arch, baseImg, outQCOW2 string) error {
 	tmpDir, err := os.MkdirTemp("", "netbsd-build-*")
 	if err != nil {
 		return err
@@ -89,8 +107,8 @@ func buildNetBSD(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Conf
 	cpus := cfg.ExtraOr("cpus", "2")
 
 	cacherOut := filepath.Join(tmpDir, "cigocacher")
-	tc.Logf("cross-compiling cigocacher (netbsd/amd64)...")
-	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "netbsd", "amd64", ""); err != nil {
+	tc.Logf("cross-compiling cigocacher (netbsd/%s)...", arch)
+	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "netbsd", arch, ""); err != nil {
 		return fmt.Errorf("cross-compiling cigocacher: %w", err)
 	}
 
@@ -108,14 +126,10 @@ func buildNetBSD(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Conf
 		return err
 	}
 
-	// First boot: switch NetBSD boot menu to com0 via QMP, log in as root over
-	// serial, enable temporary root SSH, and provision over SSH.
-	if err := provision(ctx, tc, tmpDir, work, ramMB, cpus, cacherOut, pubKey, signer); err != nil {
+	if err := provision(ctx, tc, arch, tmpDir, work, ramMB, cpus, cacherOut, pubKey, signer); err != nil {
 		return err
 	}
-
-	// Second boot: verify clean serial+SSH boot without QMP keystrokes.
-	if err := verify(ctx, tc, tmpDir, work, ramMB, cpus); err != nil {
+	if err := verify(ctx, tc, arch, tmpDir, work, ramMB, cpus); err != nil {
 		return err
 	}
 
@@ -131,7 +145,7 @@ func buildNetBSD(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Conf
 	return nil
 }
 
-func provision(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, cpus, cacherOut, pubKey string, signer ssh.Signer) error {
+func provision(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, work, ramMB, cpus, cacherOut, pubKey string, signer ssh.Signer) error {
 	sshPort, err := qemubuild.FreeTCPPort()
 	if err != nil {
 		return err
@@ -139,10 +153,11 @@ func provision(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramM
 	serialSock := filepath.Join(tmpDir, "serial.sock")
 	qmpSock := filepath.Join(tmpDir, "qmp.sock")
 
+	bin, machine, cpu := qemu.BootDefaultsForArch(arch)
 	args := []string{
 		"-name", "netbsd-build",
-		"-machine", qemu.Machine,
-		"-cpu", qemu.CPU,
+		"-machine", machine,
+		"-cpu", cpu,
 		"-smp", cpus,
 		"-m", ramMB,
 		"-nodefaults",
@@ -150,14 +165,24 @@ func provision(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramM
 		"-device", "virtio-blk-pci,drive=hd0",
 		"-device", "virtio-net-pci,netdev=net0",
 		"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
-		"-device", "VGA",
 		"-serial", fmt.Sprintf("unix:%s,server,nowait", serialSock),
-		"-qmp", fmt.Sprintf("unix:%s,server,nowait", qmpSock),
 		"-display", "none",
 	}
+	if arch == "arm64" {
+		fw := qemu.FindARM64Firmware()
+		if fw == "" {
+			return errors.New("arm64 UEFI firmware not found (install qemu-efi-aarch64)")
+		}
+		args = append(args, "-bios", fw)
+	} else {
+		args = append(args,
+			"-device", "VGA",
+			"-qmp", fmt.Sprintf("unix:%s,server,nowait", qmpSock),
+		)
+	}
 
-	tc.Logf("booting NetBSD %s live image for initial configuration...", netbsdVersion)
-	vm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, "", tc.Output(), tc.Logf)
+	tc.Logf("booting NetBSD %s (%s) live image for initial configuration...", netbsdVersion, arch)
+	vm, err := qemubuild.StartRawVM(ctx, bin, args, "", tc.Output(), tc.Logf)
 	if err != nil {
 		return err
 	}
@@ -174,51 +199,57 @@ func provision(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramM
 	}
 	defer con.Close()
 
-	q, err := qemubuild.DialQMP(qmpSock, vm.Done)
-	if err != nil {
-		return err
-	}
-	defer q.Close()
-
-	bootWithCom0 := func() error {
-		time.Sleep(2500 * time.Millisecond)
-		tc.Logf("qmp: dropping to NetBSD boot prompt and switching to com0...")
-		if err := q.SendKey("3"); err != nil {
-			return fmt.Errorf("sending boot menu key 3: %w", err)
+	if arch == "amd64" {
+		q, err := qemubuild.DialQMP(qmpSock, vm.Done)
+		if err != nil {
+			return err
 		}
-		time.Sleep(600 * time.Millisecond)
-		if err := q.TypeASCII("consdev com0,115200\n"); err != nil {
-			return fmt.Errorf("typing consdev com0: %w", err)
-		}
-		if _, err := con.Expect("> ", 15*time.Second); err != nil {
-			return fmt.Errorf("waiting for NetBSD boot prompt on com0: %w", err)
-		}
-		return con.SendLine("boot")
-	}
+		defer q.Close()
 
-	if err := bootWithCom0(); err != nil {
-		return err
-	}
+		bootWithCom0 := func() error {
+			time.Sleep(2500 * time.Millisecond)
+			tc.Logf("qmp: dropping to NetBSD boot prompt and switching to com0...")
+			if err := q.SendKey("3"); err != nil {
+				return fmt.Errorf("sending boot menu key 3: %w", err)
+			}
+			time.Sleep(600 * time.Millisecond)
+			if err := q.TypeASCII("consdev com0,115200\n"); err != nil {
+				return fmt.Errorf("typing consdev com0: %w", err)
+			}
+			if _, err := con.Expect("> ", 15*time.Second); err != nil {
+				return fmt.Errorf("waiting for NetBSD boot prompt on com0: %w", err)
+			}
+			return con.SendLine("boot")
+		}
 
-	// NetBSD live.img automatically runs resize_gpt + resize_root on first boot
-	// and reboots once the 20G root partition is expanded. Catch that reboot and
-	// switch the second boot onto com0 as well.
-	tc.Logf("waiting for first-boot resize_root reboot...")
-	if _, err := con.Expect("rebooting...", 2*time.Minute); err != nil {
-		return fmt.Errorf("waiting for resize_root reboot: %w", err)
-	}
-	if err := bootWithCom0(); err != nil {
-		return err
+		if err := bootWithCom0(); err != nil {
+			return err
+		}
+		tc.Logf("waiting for first-boot resize_root reboot...")
+		if _, err := con.Expect("rebooting...", 2*time.Minute); err != nil {
+			return fmt.Errorf("waiting for resize_root reboot: %w", err)
+		}
+		if err := bootWithCom0(); err != nil {
+			return err
+		}
+	} else {
+		// NetBSD arm64.img boots directly onto the PL011 serial console via
+		// UEFI, automatically runs resize_gpt + resize_root on first boot,
+		// reboots once, and presents a serial login prompt.
+		tc.Logf("waiting for arm64 first-boot resize_root reboot...")
+		if _, err := con.Expect("rebooting...", 8*time.Minute); err != nil {
+			return fmt.Errorf("waiting for arm64 resize_root reboot: %w", err)
+		}
 	}
 
 	tc.Logf("waiting for NetBSD serial login prompt...")
-	if _, err := con.Expect("login:", 3*time.Minute); err != nil {
+	if _, err := con.Expect("login:", 8*time.Minute); err != nil {
 		return fmt.Errorf("waiting for serial login: %w", err)
 	}
 	if err := con.SendLine("root"); err != nil {
 		return err
 	}
-	if _, err := con.Expect("# ", 30*time.Second); err != nil {
+	if _, err := con.Expect("# ", 60*time.Second); err != nil {
 		return fmt.Errorf("waiting for root shell prompt: %w", err)
 	}
 
@@ -231,16 +262,16 @@ chmod 0600 /root/.ssh/authorized_keys
 printf '\nPermitRootLogin prohibit-password\nUseDNS no\n' >> /etc/ssh/sshd_config
 /etc/rc.d/dhcpcd onestart || true
 /etc/rc.d/sshd onestart || /etc/rc.d/sshd onerestart
-echo BOOTSTRAP_OK
+printf 'BOOTSTRAP_%%s\n' OK
 `, pubKey)
 	if err := con.SendLine(bootstrap); err != nil {
 		return err
 	}
-	if _, err := con.Expect("BOOTSTRAP_OK", 2*time.Minute); err != nil {
+	if _, err := con.Expect("BOOTSTRAP_OK", 3*time.Minute); err != nil {
 		return fmt.Errorf("serial SSH bootstrap failed: %w", err)
 	}
 
-	sc, err := qemubuild.WaitForSSH(ctx, sshPort, "root", []ssh.AuthMethod{ssh.PublicKeys(signer)}, 3*time.Minute, tc.Logf)
+	sc, err := qemubuild.WaitForSSH(ctx, sshPort, "root", []ssh.AuthMethod{ssh.PublicKeys(signer)}, 5*time.Minute, tc.Logf)
 	if err != nil {
 		return err
 	}
@@ -248,6 +279,13 @@ echo BOOTSTRAP_OK
 	if err := qemubuild.SSHCopy(sc, cacherOut, "/tmp/cigocacher"); err != nil {
 		sc.Close()
 		return fmt.Errorf("copying cigocacher: %w", err)
+	}
+
+	pkgPath := pkgPathAMD64
+	bootCfgHeader := "consdev=com0,115200\n"
+	if arch == "arm64" {
+		pkgPath = pkgPathARM64
+		bootCfgHeader = ""
 	}
 
 	setupScript := `
@@ -281,26 +319,29 @@ mkdir -p /usr/pkg/etc/sudoers.d
 printf '%s ALL=(ALL) NOPASSWD: ALL\n' '` + guestUser + `' > /usr/pkg/etc/sudoers.d/90-ci
 chmod 0440 /usr/pkg/etc/sudoers.d/90-ci
 
-# Configure boot.cfg for immediate com0 serial console boot (no countdown) on
-# both BIOS (root /boot.cfg) and UEFI (ESP /EFI/NetBSD/boot.cfg).
+# Configure boot.cfg for immediate boot (no countdown) on root and ESP.
 cat > /boot.cfg << 'BOOTEOF'
-consdev=com0,115200
-menu=Boot normally:rndseed /var/db/entropy-file;boot
+` + bootCfgHeader + `menu=Boot normally:rndseed /var/db/entropy-file;boot
 default=1
 timeout=0
 clear=0
 BOOTEOF
 
-mkdir -p /mnt/esp
-if mount -t msdos /dev/dk0 /mnt/esp 2>/dev/null || mount -t msdos "NAME=EFI system" /mnt/esp 2>/dev/null; then
-	mkdir -p /mnt/esp/EFI/NetBSD
-	cp /boot.cfg /mnt/esp/EFI/NetBSD/boot.cfg
-	umount /mnt/esp
+if [ -d /boot/EFI ]; then
+	mkdir -p /boot/EFI/NetBSD
+	cp /boot.cfg /boot/EFI/NetBSD/boot.cfg
+else
+	mkdir -p /mnt/esp
+	if mount -t msdos /dev/dk0 /mnt/esp 2>/dev/null || mount -t msdos "NAME=EFI system" /mnt/esp 2>/dev/null || mount -t msdos "NAME=EFI" /mnt/esp 2>/dev/null; then
+		mkdir -p /mnt/esp/EFI/NetBSD
+		cp /boot.cfg /mnt/esp/EFI/NetBSD/boot.cfg
+		umount /mnt/esp
+	fi
+	rmdir /mnt/esp
 fi
-rmdir /mnt/esp
 
-# Enable serial console getty on tty00 (com0) so serial logs and login work.
-sed -i.bak -E 's/^(tty00[[:space:]]+.*)[[:space:]]+off([[:space:]]|$)/\1 on\2/' /etc/ttys
+# Enable serial console getty on tty00 (com0) on x86_64.
+sed -i.bak -E 's/^(tty00[[:space:]]+.*)[[:space:]]+off([[:space:]]|$)/\1 on\2/' /etc/ttys || true
 rm -f /etc/ttys.bak
 
 # Configure rc.conf: enable dhcpcd and sshd, disable first-boot resize scripts,
@@ -340,23 +381,24 @@ sync
 	tc.Logf("shutting down NetBSD VM...")
 	_ = qemubuild.SSHRun(sc, "/sbin/shutdown -p now", tc.Logf)
 	sc.Close()
-	if err := vm.Wait(3 * time.Minute); err != nil {
+	if err := vm.Wait(5 * time.Minute); err != nil {
 		tc.Logf("NetBSD QEMU exited with: %v", err)
 	}
 	killed = true
 	return nil
 }
 
-func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, cpus string) error {
+func verify(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, work, ramMB, cpus string) error {
 	sshPort, err := qemubuild.FreeTCPPort()
 	if err != nil {
 		return err
 	}
 	serialLog := filepath.Join(tmpDir, "verify-serial.log")
-	tc.Logf("booting NetBSD image to verify clean BIOS boot and SSH...")
+	tc.Logf("booting NetBSD (%s) image to verify clean boot and SSH...", arch)
 	start := time.Now()
 	vm, err := qemubuild.StartVM(ctx, qemubuild.VMConfig{
 		Name:      "netbsd-verify",
+		Arch:      arch,
 		RAMMB:     ramMB,
 		CPUs:      cpus,
 		Disk:      work,
@@ -368,7 +410,7 @@ func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, 
 	if err != nil {
 		return err
 	}
-	sc, err := qemubuild.WaitForSSH(ctx, sshPort, guestUser, []ssh.AuthMethod{ssh.Password(guestPassword)}, 5*time.Minute, tc.Logf)
+	sc, err := qemubuild.WaitForSSH(ctx, sshPort, guestUser, []ssh.AuthMethod{ssh.Password(guestPassword)}, 8*time.Minute, tc.Logf)
 	if err != nil {
 		vm.Kill()
 		return fmt.Errorf("verify SSH: %w", err)
@@ -392,7 +434,7 @@ func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, 
 	}
 	_ = qemubuild.SSHRun(sc, "/usr/pkg/bin/sudo /sbin/shutdown -p now", tc.Logf)
 	sc.Close()
-	if err := vm.Wait(3 * time.Minute); err != nil {
+	if err := vm.Wait(5 * time.Minute); err != nil {
 		tc.Logf("verify NetBSD QEMU exited with: %v", err)
 	}
 	return nil

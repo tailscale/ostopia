@@ -127,7 +127,24 @@ func StartVM(ctx context.Context, cfg VMConfig) (*VM, error) {
 		)
 	}
 	if cfg.SeedISO != "" {
-		args = append(args, "-cdrom", cfg.SeedISO)
+		if cfg.Arch == "arm64" {
+			// QEMU's arm64 virt machine has no IDE bus, so attach the seed ISO
+			// over virtio-scsi instead of -cdrom.
+			args = append(args,
+				"-device", "virtio-scsi-pci,id=scsi-seed",
+				"-drive", fmt.Sprintf("file=%s,format=raw,media=cdrom,readonly=on,if=none,id=cd0", cfg.SeedISO),
+				"-device", "scsi-cd,drive=cd0,bus=scsi-seed.0",
+			)
+		} else {
+			args = append(args, "-cdrom", cfg.SeedISO)
+		}
+	}
+	if cfg.Arch == "arm64" && !hasArgFlag(cfg.ExtraArgs, "-bios") && !hasArgFlag(cfg.ExtraArgs, "-kernel") {
+		fw := qemu.FindARM64Firmware()
+		if fw == "" {
+			return nil, fmt.Errorf("arm64 UEFI firmware not found (install qemu-efi-aarch64 on Debian/Ubuntu or brew install qemu on macOS)")
+		}
+		args = append(args, "-bios", fw)
 	}
 	if cfg.SerialLog != "" {
 		args = append(args, "-serial", "file:"+cfg.SerialLog)
@@ -136,6 +153,15 @@ func StartVM(ctx context.Context, cfg VMConfig) (*VM, error) {
 	args = append(args, cfg.ExtraArgs...)
 
 	return StartRawVM(ctx, bin, args, cfg.SerialLog, cfg.Out, cfg.Logf)
+}
+
+func hasArgFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag {
+			return true
+		}
+	}
+	return false
 }
 
 // StartRawVM launches QEMU directly with explicit binary and arguments.
@@ -200,7 +226,7 @@ func WaitForSSH(ctx context.Context, port int, login string, auths []ssh.AuthMet
 				User:            login,
 				Auth:            []ssh.AuthMethod{auth},
 				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-				Timeout:         5 * time.Second,
+				Timeout:         20 * time.Second,
 			}
 			sc, err := ssh.Dial("tcp", addr, cfg)
 			if err == nil {

@@ -9,6 +9,8 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 )
 
@@ -48,13 +50,13 @@ const (
 
 	// ARM64Binary, ARM64MachineKVM, ARM64MachineHVF, ARM64MachineTCG, and
 	// ARM64CPU are the defaults for arm64 (aarch64) QEMU guests.
-	// pauth-impdef=on uses QEMU's fast pointer-authentication algorithm under
-	// TCG instead of slow QARMA5.
+	// cortex-a72 is fast under TCG and avoids SVE/SME kernel traps in guests
+	// such as OpenBSD 8.0.
 	ARM64Binary     = "qemu-system-aarch64"
 	ARM64MachineKVM = "type=virt,accel=kvm,gic-version=max"
 	ARM64MachineHVF = "type=virt,accel=hvf"
 	ARM64MachineTCG = "type=virt,accel=tcg"
-	ARM64CPU        = "max,pauth-impdef=on"
+	ARM64CPU        = "cortex-a72"
 
 	// S390xBinary, S390xMachine, and S390xCPU are the defaults for emulated
 	// s390x guests.
@@ -152,6 +154,38 @@ func hasOpenableKVM() bool {
 	}
 	f.Close()
 	return true
+}
+
+// FindARM64Firmware returns the path to an AArch64 UEFI firmware image
+// (such as edk2-aarch64-code.fd or AAVMF_CODE.fd) suitable for passing via
+// qemu-system-aarch64 -bios, or "" if none is installed.
+func FindARM64Firmware() string {
+	candidates := []string{
+		filepath.Join(InstallDir, "share", "qemu", "edk2-aarch64-code.fd"),
+	}
+	if binPath, err := exec.LookPath(ResolveBin(ARM64Binary)); err == nil {
+		if realBin, err := filepath.EvalSymlinks(binPath); err == nil {
+			binPath = realBin
+		}
+		share := filepath.Join(filepath.Dir(binPath), "..", "share", "qemu")
+		candidates = append(candidates,
+			filepath.Join(share, "edk2-aarch64-code.fd"),
+		)
+	}
+	candidates = append(candidates,
+		"/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
+		"/usr/local/share/qemu/edk2-aarch64-code.fd",
+		"/usr/share/AAVMF/AAVMF_CODE.fd",
+		"/usr/share/qemu/edk2-aarch64-code.fd",
+		"/usr/share/edk2/aarch64/QEMU_EFI.fd",
+		"/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
+	)
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
 }
 
 // InstallHint returns a human-readable, OS-specific command to install QEMU.

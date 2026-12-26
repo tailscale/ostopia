@@ -12,25 +12,42 @@ import (
 )
 
 const (
-	rockyVersion = "8.10"
-	rockyBuild   = "20240528.0"
-	rockyImage   = "Rocky-8-GenericCloud-Base-" + rockyVersion + "-" + rockyBuild + ".x86_64.qcow2"
-	rockyURL     = "https://dl.rockylinux.org/pub/rocky/" + rockyVersion + "/images/x86_64/" + rockyImage
-	rockySHA256  = "e56066c58606191e96184de9a9183a3af33c59bcbd8740d8b10ca054a7a89c14"
+	rockyVersion     = "8.10"
+	rockyBuild       = "20240528.0"
+	rockyImageAMD64  = "Rocky-8-GenericCloud-Base-" + rockyVersion + "-" + rockyBuild + ".x86_64.qcow2"
+	rockySHA256AMD64 = "e56066c58606191e96184de9a9183a3af33c59bcbd8740d8b10ca054a7a89c14"
+	rockyImageARM64  = "Rocky-8-GenericCloud-Base-" + rockyVersion + "-" + rockyBuild + ".aarch64.qcow2"
+	rockySHA256ARM64 = "946b5b9845aa5e3ed98f1bc6ee9873201712a2aef01b87731aed16857e0ca13f"
 )
 
-// Rocky8 returns the builder for the Rocky Linux 8.10 QEMU CI guest image.
-func Rocky8() ostopia.Builder {
+// Rocky8 returns the builder for the Rocky Linux 8.10 amd64 QEMU CI guest image.
+func Rocky8() ostopia.Builder { return rocky8ForArch("amd64") }
+
+// Rocky8ARM64 returns the builder for the Rocky Linux 8.10 arm64 QEMU CI guest image.
+func Rocky8ARM64() ostopia.Builder { return rocky8ForArch("arm64") }
+
+func rocky8ForArch(arch string) ostopia.Builder {
+	imgName := rockyImageAMD64
+	urlArch := "x86_64"
+	sha := rockySHA256AMD64
+	aliases := []string{"rocky-8", "rocky"}
+	if arch == "arm64" {
+		imgName = rockyImageARM64
+		urlArch = "aarch64"
+		sha = rockySHA256ARM64
+		aliases = []string{"rocky-8-arm64", "rocky-arm64"}
+	}
+	dlURL := "https://dl.rockylinux.org/pub/rocky/" + rockyVersion + "/images/" + urlArch + "/" + imgName
 	return &qemubuild.CloudInitBuilder{
 		Cfg: qemubuild.CloudInitSpec{
-			Spec:    image.Spec{OS: "linux", Distro: "rocky", Version: "8", Arch: "amd64"},
-			Aliases: []string{"rocky-8", "rocky"},
-			Desc:    "Rocky Linux " + rockyVersion + " QEMU guest image",
+			Spec:    image.Spec{OS: "linux", Distro: "rocky", Version: "8", Arch: arch},
+			Aliases: aliases,
+			Desc:    "Rocky Linux " + rockyVersion + " (" + arch + ") QEMU guest image",
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
-					Dest:   filepath.Join(cfg.CacheRoot, "rocky-8-image", rockyVersion, rockyImage),
-					URL:    rockyURL,
-					SHA256: rockySHA256,
+					Dest:   filepath.Join(cfg.CacheRoot, "rocky-8-image", rockyVersion, imgName),
+					URL:    dlURL,
+					SHA256: sha,
 				}
 			},
 			DefaultDisk: "20G",
@@ -68,7 +85,11 @@ touch /etc/cloud/cloud-init.disabled
 
 if [ -f /etc/default/grub ]; then
 	sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' /etc/default/grub
-	grub2-mkconfig -o /boot/grub2/grub.cfg
+	if [ -f /boot/efi/EFI/rocky/grub.cfg ]; then
+		grub2-mkconfig -o /boot/efi/EFI/rocky/grub.cfg
+	else
+		grub2-mkconfig -o /boot/grub2/grub.cfg
+	fi
 fi
 
 sed -i -E \
