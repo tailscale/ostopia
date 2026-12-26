@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -22,7 +21,6 @@ import (
 	"github.com/tailscale/ostopia/qemubuild"
 	"github.com/tailscale/ostopia/vmm/qemu"
 	"github.com/tailscale/tb/guestbd"
-	"github.com/tailscale/tb/guestnet"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -394,154 +392,6 @@ func bootQEMU(
 	}, nil
 }
 
-func bootTHV(
-	bootCtx context.Context,
-	spec image.Spec,
-	img *image.Image,
-	diskSrc guestbd.BaseImageSource,
-	wantSSHPort int,
-	prof Profile,
-	opts Options,
-	nitro bool,
-	logf func(string, ...any),
-) (*RunningVM, error) {
-	tmpDir, err := os.MkdirTemp("", "ostopia-boot-thv-*")
-	if err != nil {
-		return nil, err
-	}
-
-	var cleanups []func()
-	runCleanups := func() {
-		for i := len(cleanups) - 1; i >= 0; i-- {
-			cleanups[i]()
-		}
-		_ = os.RemoveAll(tmpDir)
-	}
-
-	if diskSrc == nil {
-		diskSrc = guestbd.FileSource(img.Disk)
-	}
-	nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
-	cleanupBD, err := startGuestBDUnix(nbdSock, diskSrc)
-	if err != nil {
-		runCleanups()
-		return nil, err
-	}
-	cleanups = append(cleanups, cleanupBD)
-
-	tapName, cleanupTAP, err := createEphemeralTAP(bootCtx)
-	if err != nil {
-		runCleanups()
-		return nil, fmt.Errorf("creating TAP for guestnet: %w", err)
-	}
-	cleanups = append(cleanups, cleanupTAP)
-
-	if os.Getenv(guestnet.BestEffortIsolationEnv) == "" {
-		_ = os.Setenv(guestnet.BestEffortIsolationEnv, "true")
-	}
-	tapLink, err := guestnet.NewTAPLink(tapName)
-	if err != nil {
-		runCleanups()
-		return nil, fmt.Errorf("opening guestnet TAPLink on %s: %w", tapName, err)
-	}
-	gn, err := guestnet.New(guestnet.Config{
-		Link: tapLink,
-		Logf: func(format string, args ...any) {
-			logf("guestnet: "+format, args...)
-		},
-	})
-	if err != nil {
-		tapLink.Close()
-		runCleanups()
-		return nil, fmt.Errorf("starting guestnet: %w", err)
-	}
-	cleanups = append(cleanups, func() { _ = gn.Close() })
-
-	serialLog := filepath.Join(tmpDir, "serial.log")
-	bootMode := prof.THVKVMBoot
-	if nitro {
-		bootMode = prof.THVNitro
-	}
-	args := buildTHVArgs(spec, img, prof, opts, nitro, bootMode, nbdSock, tapName, serialLog)
-	if args == nil {
-		runCleanups()
-		return nil, fmt.Errorf("missing required firmware or kernel for %s (%s)", spec.ID(), bootMode)
-	}
-	logf("running: %s %s", opts.THVBin, strings.Join(args, " "))
-
-	cmd := exec.Command(opts.THVBin, args...)
-	vmmLogPath := filepath.Join(tmpDir, "thv.log")
-	if f, err := os.Create(vmmLogPath); err == nil {
-		cmd.Stdout = f
-		cmd.Stderr = f
-		cleanups = append(cleanups, func() { _ = f.Close() })
-	}
-
-	start := time.Now()
-	if err := cmd.Start(); err != nil {
-		runCleanups()
-		return nil, fmt.Errorf("starting thv: %w", err)
-	}
-	exited := make(chan error, 1)
-	dialCtx, cancelDial := context.WithCancel(bootCtx)
-	defer cancelDial()
-	go func() {
-		exited <- cmd.Wait()
-		cancelDial()
-	}()
-
-	sc, bootDur, err := dialSSHReady(dialCtx, start, func(dctx context.Context) (net.Conn, error) {
-		return gn.DialGuest(dctx, 22)
-	}, prof, logf)
-	if err != nil {
-		_ = cmd.Process.Kill()
-		<-exited
-		runCleanups()
-		return nil, err
-	}
-
-	// Expose a localhost TCP forwarder to guest :22 so standard ssh/scp/mote
-	// work on thv-kvm and thv-nitro identically to QEMU.
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", wantSSHPort))
-	if err != nil {
-		_ = sc.Close()
-		_ = cmd.Process.Kill()
-		<-exited
-		runCleanups()
-		return nil, fmt.Errorf("listening local SSH forwarder: %w", err)
-	}
-	sshPort := ln.Addr().(*net.TCPAddr).Port
-	cleanups = append(cleanups, func() { _ = ln.Close() })
-	go serveTCPForward(ln, func(dctx context.Context) (net.Conn, error) {
-		return gn.DialGuest(dctx, 22)
-	})
-
-	be := BackendTHVKVM
-	if nitro {
-		be = BackendTHVNitro
-	}
-	return &RunningVM{
-		Spec:      spec,
-		Profile:   prof,
-		Backend:   be,
-		BootToSSH: bootDur,
-		SSHPort:   sshPort,
-		SSHClient: sc,
-		closeFn: func() error {
-			gracefulPoweroff(sc, prof.PoweroffCmd)
-			_ = sc.Close()
-			select {
-			case <-exited:
-			case <-time.After(10 * time.Second):
-				_ = cmd.Process.Kill()
-				<-exited
-			}
-			runCleanups()
-			return nil
-		},
-	}, nil
-}
-
 func buildQEMUArgs(
 	spec image.Spec,
 	img *image.Image,
@@ -688,28 +538,5 @@ func gracefulPoweroff(sc *ssh.Client, poweroffCmd string) {
 	select {
 	case <-poDone:
 	case <-time.After(2 * time.Second):
-	}
-}
-
-func serveTCPForward(ln net.Listener, dial func(context.Context) (net.Conn, error)) {
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		go func(src net.Conn) {
-			defer src.Close()
-			dctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			dst, err := dial(dctx)
-			cancel()
-			if err != nil {
-				return
-			}
-			defer dst.Close()
-			done := make(chan struct{}, 2)
-			go func() { _, _ = io.Copy(dst, src); done <- struct{}{} }()
-			go func() { _, _ = io.Copy(src, dst); done <- struct{}{} }()
-			<-done
-		}(c)
 	}
 }
