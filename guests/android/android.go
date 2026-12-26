@@ -464,7 +464,7 @@ func settleImage(ctx context.Context, tc *buildy.TargetContext, work, raw, kerne
 	cmd := exec.CommandContext(ctx, qemu.ResolveBin("qemu-system-x86_64"),
 		"-name", "android-build-settle",
 		"-machine", qemu.Machine+",vmport=off",
-		"-cpu", qemu.CPU+",enforce",
+		"-cpu", qemu.CPU,
 		"-bios", "qboot.rom",
 		"-nodefaults",
 		"-smp", "4",

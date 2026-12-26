@@ -414,6 +414,9 @@ func buildQEMUArgs(
 	}
 
 	_, machine, cpu := qemu.DefaultsForArch(spec.Arch)
+	if spec.OS == "android" {
+		machine += ",vmport=off"
+	}
 	args := []string{
 		"-name", "ostopia-" + spec.ID(),
 		"-machine", machine,
@@ -421,6 +424,15 @@ func buildQEMUArgs(
 		"-smp", strconv.Itoa(prof.CPUs),
 		"-m", strconv.Itoa(prof.RAMMB),
 		"-nodefaults",
+	}
+	if spec.OS == "android" {
+		args = append(args,
+			"-device", "virtio-vga",
+			"-device", "virtio-rng-pci",
+			"-device", "qemu-xhci",
+			"-device", "usb-wacom-tablet",
+			"-device", "usb-kbd",
+		)
 	}
 
 	switch prof.DiskBus {

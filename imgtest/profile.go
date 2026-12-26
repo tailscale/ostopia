@@ -181,7 +181,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			SSHPassword: "admin",
 			PoweroffCmd: "reboot -p",
 			RAMMB:       4096,
-			CPUs:        2,
+			CPUs:        4,
 			SmokeCmds:   []string{"uname -a", "getprop ro.build.version.release"},
 			Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
 			QEMUBoot:    BootDirectKernel,
@@ -189,6 +189,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVNitro:    BootDirectKernel,
 			DiskBus:     DiskVirtioBlk,
 			NICModel:    NICVirtioNet,
+			KernelArgs:  "ROOT=/dev/vda MESA_LLVMPIPE=1 VULKAN=pastel SETUPWIZARD=0 console=ttyS0,115200 androidboot.selinux=permissive audit=0 edd=off",
 			NitroGPU:    true,
 		}, true
 	case "haiku":
