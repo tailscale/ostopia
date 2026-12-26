@@ -434,6 +434,12 @@ func buildQEMUArgs(
 			"-device", "usb-kbd",
 		)
 	}
+	if spec.OS == "haiku" {
+		args = append(args,
+			"-device", "VGA",
+			"-device", "virtio-rng-pci",
+		)
+	}
 
 	switch prof.DiskBus {
 	case DiskIDE:
