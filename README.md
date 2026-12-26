@@ -15,10 +15,10 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 
 | Canonical ID | Short Aliases | Description |
 |---|---|---|
-| `linux-ubuntu-24.04-amd64` | `ubuntu`, `ubuntu-24.04`, `linux` | Ubuntu 24.04 (noble) kernel + modular component rootfs |
-| `linux-ubuntu-24.04-arm64` | `ubuntu-24.04-arm64`, `ubuntu-arm64` | Ubuntu 24.04 (noble) arm64 kernel + modular component rootfs |
-| `linux-ubuntu-26.04-amd64` | `ubuntu-26.04` | Ubuntu 26.04 (resolute) amd64 kernel + modular component rootfs |
-| `linux-ubuntu-26.04-arm64` | `ubuntu-26.04-arm64` | Ubuntu 26.04 (resolute) arm64 kernel + modular component rootfs |
+| `linux-ubuntu-24.04-amd64` | `ubuntu-24.04` | Ubuntu 24.04 (noble) kernel + modular component rootfs |
+| `linux-ubuntu-24.04-arm64` | `ubuntu-24.04-arm64` | Ubuntu 24.04 (noble) arm64 kernel + modular component rootfs |
+| `linux-ubuntu-26.04-amd64` | `ubuntu`, `ubuntu-26.04`, `linux` | Ubuntu 26.04 (resolute) amd64 kernel + modular component rootfs |
+| `linux-ubuntu-26.04-arm64` | `ubuntu-26.04-arm64`, `ubuntu-arm64` | Ubuntu 26.04 (resolute) arm64 kernel + modular component rootfs |
 | `linux-ubuntu-26.04-s390x` | `linux-s390x`, `ubuntu-s390x` | Ubuntu 26.04 big-endian s390x QEMU TCG image |
 | `linux-alpine-3.25-amd64` | `alpine`, `alpine-3.25` | Alpine Linux 3.25 |
 | `linux-arch-rolling-amd64` | `arch` | Arch Linux |

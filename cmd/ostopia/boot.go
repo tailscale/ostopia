@@ -166,9 +166,13 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	if vm.LazyDisk != nil {
 		readySuffix = " (" + formatOCISummary(vm.LazyDisk.Stats()) + ")"
 	}
+	passHint := fmt.Sprintf("password: %s", vm.Profile.SSHPassword)
+	if vm.Profile.SSHPassword == "" {
+		passHint = "empty password"
+	}
 	fmt.Fprintf(os.Stderr, "==> %s ready on %s in %v%s\n", vm.Spec.ID(), vm.Backend, vm.BootToSSH.Round(10*time.Millisecond), readySuffix)
-	fmt.Fprintf(os.Stderr, "    SSH: ssh -p %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null %s@127.0.0.1 (password: %s)\n",
-		vm.SSHPort, vm.Profile.SSHUser, vm.Profile.SSHPassword)
+	fmt.Fprintf(os.Stderr, "    SSH: ssh -p %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null %s@127.0.0.1 (%s)\n",
+		vm.SSHPort, vm.Profile.SSHUser, passHint)
 
 	if *cmdStr != "" {
 		out, err := vm.RunSSH(*cmdStr)

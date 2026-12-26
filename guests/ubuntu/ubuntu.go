@@ -138,7 +138,7 @@ func Ubuntu2404AMD64() Options {
 		Version:  "24.04",
 		Codename: "noble",
 		Arch:     "amd64",
-		Aliases:  []string{"ubuntu", "ubuntu-24.04", "linux"},
+		Aliases:  []string{"ubuntu-24.04"},
 	}
 }
 
@@ -148,7 +148,7 @@ func Ubuntu2404ARM64() Options {
 		Version:  "24.04",
 		Codename: "noble",
 		Arch:     "arm64",
-		Aliases:  []string{"ubuntu-24.04-arm64", "ubuntu-arm64"},
+		Aliases:  []string{"ubuntu-24.04-arm64"},
 	}
 }
 
@@ -158,7 +158,7 @@ func Ubuntu2604AMD64() Options {
 		Version:  "26.04",
 		Codename: "resolute",
 		Arch:     "amd64",
-		Aliases:  []string{"ubuntu-26.04"},
+		Aliases:  []string{"ubuntu", "ubuntu-26.04", "linux"},
 	}
 }
 
@@ -168,6 +168,6 @@ func Ubuntu2604ARM64() Options {
 		Version:  "26.04",
 		Codename: "resolute",
 		Arch:     "arm64",
-		Aliases:  []string{"ubuntu-26.04-arm64"},
+		Aliases:  []string{"ubuntu-26.04-arm64", "ubuntu-arm64"},
 	}
 }
