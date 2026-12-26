@@ -11,17 +11,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/tailscale/ostopia/guests/aix"
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/qemubuild"
 	"github.com/tailscale/ostopia/vmm/qemu"
+	"github.com/tailscale/tb/guestbd"
 )
 
-func runQEMU(ctx context.Context, img *image.Image, imgDir string, prof Profile, opts Options, res *Result, logf func(string, ...any)) error {
+func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof Profile, opts Options, res *Result, logf func(string, ...any)) error {
 	tmpDir, err := os.MkdirTemp("", "ostopia-test-qemu-*")
 	if err != nil {
 		return err
@@ -34,13 +33,17 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, prof Profile,
 		beRec        *bootExtentRecorder
 		overlay      string
 	)
-	if opts.RecordBootExtents {
+	if diskSrc != nil || opts.RecordBootExtents {
 		// Serve the logical disk via an in-process guestbd NBD Unix socket so
-		// guestbd provides an ephemeral writable snapshot while recording
-		// every 4 KiB base-image page read during boot.
-		beRec = newBootExtentRecorder(img.Disk)
+		// guestbd provides an ephemeral writable snapshot over either a lazy
+		// OCI disk or a local disk (with optional boot-extents recording).
+		src := diskSrc
+		if src == nil {
+			beRec = newBootExtentRecorder(img.Disk)
+			src = beRec.Source()
+		}
 		nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
-		cleanupBD, err := startGuestBDUnix(nbdSock, beRec.Source())
+		cleanupBD, err := startGuestBDUnix(nbdSock, src)
 		if err != nil {
 			return err
 		}
@@ -64,97 +67,12 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, prof Profile,
 	}
 	serialLog := filepath.Join(tmpDir, "serial.log")
 
-	bin, machine, cpu := qemu.DefaultsForArch(res.Spec.Arch)
+	bin, _, _ := qemu.DefaultsForArch(res.Spec.Arch)
 	if opts.QEMUBin != "" && (res.Spec.Arch == "amd64" || res.Spec.Arch == "386") {
 		bin = opts.QEMUBin
 	}
 
-	var args []string
-	if res.Spec.OS == "aix" && res.Spec.Arch == "ppc64" {
-		if opts.RecordBootExtents {
-			// Replace the -drive arg in aix.QEMUArgs with our NBD drive.
-			args = aix.QEMUArgs("ostopia-test-"+res.ImageID, img.Disk, qemu.AIX73VSCSIID, prof.RAMMB, prof.CPUs, sshPort, "file:"+serialLog)
-			for i := range args {
-				if i > 0 && args[i-1] == "-drive" && strings.Contains(args[i], "id=hd0") {
-					args[i] = diskDriveArg
-				}
-			}
-		} else {
-			args = aix.QEMUArgs("ostopia-test-"+res.ImageID, overlay, qemu.AIX73VSCSIID, prof.RAMMB, prof.CPUs, sshPort, "file:"+serialLog)
-		}
-	} else {
-		args = []string{
-			"-name", "ostopia-test-" + res.ImageID,
-			"-machine", machine,
-			"-cpu", cpu,
-			"-smp", strconv.Itoa(prof.CPUs),
-			"-m", strconv.Itoa(prof.RAMMB),
-			"-nodefaults",
-		}
-
-		// Disk attachment.
-		switch prof.DiskBus {
-		case DiskIDE:
-			args = append(args, "-drive", ideDriveArg)
-		case DiskVirtioSCSI:
-			args = append(args,
-				"-device", "virtio-scsi-pci,id=scsi0",
-				"-device", "scsi-hd,drive=hd0,bus=scsi0.0",
-				"-drive", diskDriveArg,
-			)
-		case DiskVirtioCCW:
-			args = append(args,
-				"-drive", diskDriveArg,
-				"-device", "virtio-blk-ccw,drive=hd0",
-			)
-		default:
-			args = append(args,
-				"-drive", diskDriveArg,
-				"-device", "virtio-blk-pci,drive=hd0",
-			)
-		}
-
-		// NIC attachment with SLIRP SSH forwarding.
-		switch prof.NICModel {
-		case NICE1000:
-			args = append(args,
-				"-device", "e1000,netdev=net0",
-				"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
-			)
-		case NICVirtioCCW:
-			args = append(args,
-				"-device", "virtio-net-ccw,netdev=net0",
-				"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
-			)
-		default:
-			args = append(args,
-				"-device", "virtio-net-pci,netdev=net0",
-				"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
-			)
-		}
-
-		// Direct kernel / initrd / cmdline when configured.
-		if (prof.QEMUBoot == BootDirectKernel || prof.QEMUBoot == BootMultiboot1) && img.Kernel != "" {
-			args = append(args, "-kernel", img.Kernel)
-			if img.Initrd != "" {
-				args = append(args, "-initrd", img.Initrd)
-			}
-			if prof.KernelArgs != "" {
-				args = append(args, "-append", prof.KernelArgs)
-			}
-		}
-
-		// Serial console.
-		if res.Spec.Arch == "s390x" {
-			args = append(args,
-				"-device", "sclpconsole,chardev=con0",
-				"-chardev", "file,id=con0,path="+serialLog,
-			)
-		} else {
-			args = append(args, "-serial", "file:"+serialLog)
-		}
-		args = append(args, "-display", "none")
-	}
+	args := buildQEMUArgs(res.Spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog)
 
 	start := time.Now()
 	var qemuOut bytes.Buffer

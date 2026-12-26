@@ -63,6 +63,9 @@ func run(args []string) error {
 	if args[0] == "test" {
 		return runTest(reg, args[1:])
 	}
+	if args[0] == "boot" {
+		return runBoot(reg, args[1:])
+	}
 	if args[0] == "oci" {
 		return runOCI(reg, args[1:])
 	}
@@ -197,7 +200,8 @@ func printUsage(reg *ostopia.Registry) {
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Println("  ostopia list [--os=...] [--distro=...] [--version=...] [--arch=...]")
-	fmt.Println("  ostopia test [--all | --image-dir=DIR | <image>...] [--backends=qemu,firecracker,thv-kvm,thv-nitro] [--record-boot-extents]")
+	fmt.Println("  ostopia boot [--backend=qemu|thv-kvm|thv-nitro] [--cmd=CMD] <image-or-oci-ref>")
+	fmt.Println("  ostopia test [--all | --image-dir=DIR | <image-or-oci-ref>...] [--backends=qemu,firecracker,thv-kvm,thv-nitro] [--record-boot-extents]")
 	fmt.Println("  ostopia oci <push|pull|inspect> [flags] ...")
 	fmt.Println("  ostopia <image-id-or-alias> [flags] [target...]")
 	fmt.Println()

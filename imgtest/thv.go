@@ -21,20 +21,24 @@ import (
 	"github.com/tailscale/tb/guestnet"
 )
 
-func runTHV(ctx context.Context, img *image.Image, imgDir string, prof Profile, opts Options, nitro bool, res *Result, logf func(string, ...any)) error {
+func runTHV(ctx context.Context, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof Profile, opts Options, nitro bool, res *Result, logf func(string, ...any)) error {
 	tmpDir, err := os.MkdirTemp("", "ostopia-test-thv-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// Start in-process guestbd NBD server backed by read-only disk.qcow2.
+	// Start in-process guestbd NBD server backed by either a lazy OCI disk or
+	// the local read-only disk.qcow2.
 	nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
 	var beRec *bootExtentRecorder
-	bdSrc := guestbd.FileSource(img.Disk)
-	if opts.RecordBootExtents {
-		beRec = newBootExtentRecorder(img.Disk)
-		bdSrc = beRec.Source()
+	bdSrc := diskSrc
+	if bdSrc == nil {
+		bdSrc = guestbd.FileSource(img.Disk)
+		if opts.RecordBootExtents {
+			beRec = newBootExtentRecorder(img.Disk)
+			bdSrc = beRec.Source()
+		}
 	}
 	cleanupBD, err := startGuestBDUnix(nbdSock, bdSrc)
 	if err != nil {

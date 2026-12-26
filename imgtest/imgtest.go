@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/tailscale/ostopia/image"
+	"github.com/tailscale/ostopia/oci"
 	"github.com/tailscale/ostopia/vmm/qemu"
+	"github.com/tailscale/tb/guestbd"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -82,6 +84,18 @@ type Options struct {
 	// boot-extents.tar.zst next to disk.qcow2, and updates manifest.json.
 	RecordBootExtents bool
 
+	// OCICacheDir is the local cache directory for verified lazy OCI disk
+	// blocks, blockhashes, and small boot files (defaults to
+	// ~/.cache/ostopia-oci).
+	OCICacheDir string
+
+	// OCIArch optionally selects a specific architecture when opening a
+	// multi-arch OCI Image Index.
+	OCIArch string
+
+	// OCIClient overrides the default [oci.Client] used for OCI refs.
+	OCIClient *oci.Client
+
 	// Verbose streams detailed VMM and SSH check output to LogWriter.
 	Verbose bool
 
@@ -108,6 +122,9 @@ func (o Options) normalized() Options {
 	}
 	if o.QEMUBin == "" {
 		o.QEMUBin = qemu.ResolveBin("qemu-system-x86_64")
+	}
+	if o.OCICacheDir == "" {
+		o.OCICacheDir = filepath.Join(userHome(), ".cache", "ostopia-oci")
 	}
 	return o
 }
@@ -194,13 +211,13 @@ func RunImage(ctx context.Context, imgDir string, opts Options) ([]Result, error
 
 	results := make([]Result, 0, len(backends))
 	for _, be := range backends {
-		res := runOneBackend(ctx, spec, img, imgDir, prof, be, opts)
+		res := runOneBackend(ctx, spec, img, imgDir, nil, prof, be, opts)
 		results = append(results, res)
 	}
 	return results, nil
 }
 
-func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDir string, prof Profile, be Backend, opts Options) Result {
+func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof Profile, be Backend, opts Options) Result {
 	res := Result{
 		ImageID:  spec.ID(),
 		Spec:     spec,
@@ -211,6 +228,11 @@ func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDi
 	if !prof.SupportsBackend(be) {
 		res.Status = StatusSkip
 		res.Note = "unsupported for this OS/arch"
+		return res
+	}
+	if diskSrc != nil && be == BackendFirecracker {
+		res.Status = StatusSkip
+		res.Note = "firecracker does not support lazy NBD OCI boot"
 		return res
 	}
 	if skipReason := hostPrereqSkip(spec, be, opts); skipReason != "" {
@@ -237,13 +259,13 @@ func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDi
 	var err error
 	switch be {
 	case BackendQEMU:
-		err = runQEMU(runCtx, img, imgDir, prof, opts, &res, logf)
+		err = runQEMU(runCtx, img, imgDir, diskSrc, prof, opts, &res, logf)
 	case BackendFirecracker:
 		err = runFirecracker(runCtx, img, prof, opts, &res, logf)
 	case BackendTHVKVM:
-		err = runTHV(runCtx, img, imgDir, prof, opts, false, &res, logf)
+		err = runTHV(runCtx, img, imgDir, diskSrc, prof, opts, false, &res, logf)
 	case BackendTHVNitro:
-		err = runTHV(runCtx, img, imgDir, prof, opts, true, &res, logf)
+		err = runTHV(runCtx, img, imgDir, diskSrc, prof, opts, true, &res, logf)
 	default:
 		err = fmt.Errorf("unknown backend %q", be)
 	}

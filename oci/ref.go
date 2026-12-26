@@ -20,10 +20,28 @@ type Ref struct {
 	TagOrDigest string // e.g. "24.04", "24.04-amd64", or "sha256:..."
 }
 
-// ParseRef parses "[registry/]repo[:tag|@digest]".
+// IsRef reports whether s looks like an OCI image reference (for example,
+// "ghcr.io/tailscale/ostopia/freebsd:15.2-unstable" or "oci://...") rather than
+// a local OStopia image ID or short alias.
+func IsRef(s string) bool {
+	if strings.HasPrefix(s, "oci://") {
+		return true
+	}
+	if strings.Contains(s, "/") {
+		// Reject relative/absolute local filesystem paths.
+		if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// ParseRef parses "[oci://][registry/]repo[:tag|@digest]".
 // When no registry host is present, Registry defaults to "ghcr.io".
 // When no tag or digest is present, TagOrDigest defaults to "latest".
 func ParseRef(s string) (Ref, error) {
+	s = strings.TrimPrefix(s, "oci://")
 	var r Ref
 	name := s
 	if i := strings.Index(s, "@"); i >= 0 {

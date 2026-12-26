@@ -20,6 +20,7 @@ import (
 
 	"github.com/bradfitz/qcow2"
 	"github.com/tailscale/ostopia/bootextents"
+	"github.com/tailscale/ostopia/image"
 )
 
 // LazyDisk provides a verified, lazily-faulted logical disk view over an OCI
@@ -132,6 +133,59 @@ type blockFetch struct {
 	err  error
 }
 
+// imageCacheDir returns the per-manifest subdirectory under cacheDir.
+func (img *Image) imageCacheDir(cacheDir string) string {
+	key := strings.TrimPrefix(img.ManifestDigest, "sha256:")
+	if len(key) > 16 {
+		key = key[:16]
+	}
+	return filepath.Join(cacheDir, key)
+}
+
+// FetchBootFiles downloads and SHA-256-verifies only the small boot-critical
+// files (kernel, kernel.efi, initrd) into cacheDir, reusing already-verified
+// cached copies. It does not download any disk chunks.
+func (img *Image) FetchBootFiles(ctx context.Context, cacheDir string) (*image.Image, error) {
+	dir := img.imageCacheDir(cacheDir)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, err
+	}
+	out := &image.Image{
+		Manifest: img.Manifest,
+	}
+	fetchOne := func(desc *Descriptor, fallback string) (string, error) {
+		if desc == nil {
+			return "", nil
+		}
+		name := desc.Annotations[AnnotTitle]
+		if name == "" {
+			name = fallback
+		}
+		if name == "" {
+			return "", fmt.Errorf("oci: boot layer %s has no filename", desc.Digest)
+		}
+		dst := filepath.Join(dir, filepath.Base(name))
+		if _, err := loadVerifiedFile(dst, desc.Digest, desc.Size); err == nil {
+			return dst, nil
+		}
+		if err := fetchVerifiedBlobToFile(ctx, img.rc, desc.Digest, desc.Size, dst); err != nil {
+			return "", fmt.Errorf("oci: fetching %s: %w", name, err)
+		}
+		return dst, nil
+	}
+	var err error
+	if out.Kernel, err = fetchOne(img.Kernel, img.Manifest.KernelFile); err != nil {
+		return nil, err
+	}
+	if out.EFIKernel, err = fetchOne(img.EFIKernel, img.Manifest.EFIKernelFile); err != nil {
+		return nil, err
+	}
+	if out.Initrd, err = fetchOne(img.Initrd, img.Manifest.InitrdFile); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // OpenVerifiedRangeReader fetches (or loads from cacheDir) the verified
 // blockhashes layer and returns a [VerifiedRangeReader] over the physical
 // disk.qcow2 file.
@@ -140,11 +194,7 @@ func (img *Image) OpenVerifiedRangeReader(ctx context.Context, cacheDir string) 
 		return nil, errors.New("oci: image has no blockhashes layer")
 	}
 
-	key := strings.TrimPrefix(img.ManifestDigest, "sha256:")
-	if len(key) > 16 {
-		key = key[:16]
-	}
-	dir := filepath.Join(cacheDir, key)
+	dir := img.imageCacheDir(cacheDir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
 	}

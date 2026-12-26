@@ -18,6 +18,7 @@ import (
 	"github.com/tailscale/ostopia"
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/imgtest"
+	"github.com/tailscale/ostopia/oci"
 )
 
 func runTest(reg *ostopia.Registry, args []string) error {
@@ -34,6 +35,8 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		thvBin         = fs.String("thv-bin", "", "override thv binary path")
 		firmwareDir       = fs.String("firmware-dir", "", "directory containing VMM firmware blobs (CLOUDHV.fd, bios-256k.bin, NitroBoot.efi)")
 		recordBootExtents = fs.Bool("record-boot-extents", false, "record guest disk reads during boot into boot-extents.tar.zst and update manifest.json")
+		ociCacheDir       = fs.String("oci-cache", "", "local cache directory for lazy OCI disk blocks (default ~/.cache/ostopia-oci)")
+		arch              = fs.String("arch", "", "target architecture when testing a multi-arch OCI index ref")
 		jsonOut           = fs.Bool("json", false, "emit JSON results to stdout")
 		verbose           = fs.Bool("verbose", false, "stream detailed VMM and SSH check output")
 	)
@@ -66,6 +69,8 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		FirmwareDir:       *firmwareDir,
 		ExtraCmds:         extraCmds,
 		RecordBootExtents: *recordBootExtents,
+		OCICacheDir:       *ociCacheDir,
+		OCIArch:           *arch,
 		Verbose:           *verbose,
 		LogWriter:         os.Stderr,
 	}
@@ -79,30 +84,38 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		outRoot = filepath.Join(wd, "output")
 	}
 
-	var imgDirs []string
+	type testTarget struct {
+		dir    string
+		ociRef string
+	}
+	var targets []testTarget
 	switch {
 	case *imageDir != "":
 		abs, err := filepath.Abs(*imageDir)
 		if err != nil {
 			return err
 		}
-		imgDirs = append(imgDirs, abs)
+		targets = append(targets, testTarget{dir: abs})
 	case *allBuilt:
 		for _, id := range reg.IDs() {
 			b := reg.Lookup(id)
 			img, err := image.ResolveVersion(outRoot, b.Spec(), image.Version(*version))
 			if err == nil {
-				imgDirs = append(imgDirs, filepath.Dir(img.Disk))
+				targets = append(targets, testTarget{dir: filepath.Dir(img.Disk)})
 			}
 		}
-		if len(imgDirs) == 0 {
+		if len(targets) == 0 {
 			return fmt.Errorf("no built images found under %s for version %q", outRoot, *version)
 		}
 	default:
 		if fs.NArg() == 0 {
-			return errors.New("usage: ostopia test [--all | --image-dir=DIR | <image-id-or-alias>...]")
+			return errors.New("usage: ostopia test [--all | --image-dir=DIR | <image-or-oci-ref>...]")
 		}
 		for _, name := range fs.Args() {
+			if oci.IsRef(name) {
+				targets = append(targets, testTarget{ociRef: name})
+				continue
+			}
 			b := reg.Lookup(name)
 			if b == nil {
 				return fmt.Errorf("unknown image %q", name)
@@ -111,7 +124,7 @@ func runTest(reg *ostopia.Registry, args []string) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", b.Spec().ID(), err)
 			}
-			imgDirs = append(imgDirs, filepath.Dir(img.Disk))
+			targets = append(targets, testTarget{dir: filepath.Dir(img.Disk)})
 		}
 	}
 
@@ -119,8 +132,16 @@ func runTest(reg *ostopia.Registry, args []string) error {
 	defer stop()
 
 	var allResults []imgtest.Result
-	for _, dir := range imgDirs {
-		res, err := imgtest.RunImage(ctx, dir, opts)
+	for _, tgt := range targets {
+		var (
+			res []imgtest.Result
+			err error
+		)
+		if tgt.ociRef != "" {
+			res, err = imgtest.RunOCI(ctx, tgt.ociRef, opts)
+		} else {
+			res, err = imgtest.RunImage(ctx, tgt.dir, opts)
+		}
 		if err != nil {
 			return err
 		}

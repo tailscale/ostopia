@@ -159,6 +159,8 @@ with `ostopia oci push`:
 $ go run ./cmd/ostopia oci push --repo-prefix=ghcr.io/tailscale/ostopia freebsd
 $ go run ./cmd/ostopia oci inspect ghcr.io/tailscale/ostopia/freebsd:15.2
 $ go run ./cmd/ostopia oci pull ghcr.io/tailscale/ostopia/freebsd:15.2
+$ go run ./cmd/ostopia boot ghcr.io/tailscale/ostopia/freebsd:15.2
+$ go run ./cmd/ostopia test ghcr.io/tailscale/ostopia/freebsd:15.2
 ```
 
 Each image is published to `ghcr.io/tailscale/ostopia/<name>` (dropping the
