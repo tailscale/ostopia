@@ -32,9 +32,10 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		qemuBin        = fs.String("qemu-bin", "", "override qemu-system-* binary path")
 		firecrackerBin = fs.String("firecracker-bin", "", "override firecracker binary path")
 		thvBin         = fs.String("thv-bin", "", "override thv binary path")
-		firmwareDir    = fs.String("firmware-dir", "", "directory containing VMM firmware blobs (CLOUDHV.fd, bios-256k.bin, NitroBoot.efi)")
-		jsonOut        = fs.Bool("json", false, "emit JSON results to stdout")
-		verbose        = fs.Bool("verbose", false, "stream detailed VMM and SSH check output")
+		firmwareDir       = fs.String("firmware-dir", "", "directory containing VMM firmware blobs (CLOUDHV.fd, bios-256k.bin, NitroBoot.efi)")
+		recordBootExtents = fs.Bool("record-boot-extents", false, "record guest disk reads during boot into boot-extents.tar.zst and update manifest.json")
+		jsonOut           = fs.Bool("json", false, "emit JSON results to stdout")
+		verbose           = fs.Bool("verbose", false, "stream detailed VMM and SSH check output")
 	)
 	var extraCmds multiString
 	fs.Var(&extraCmds, "cmd", "additional SSH command to run after default smoke checks (repeatable)")
@@ -57,15 +58,16 @@ func runTest(reg *ostopia.Registry, args []string) error {
 	}
 
 	opts := imgtest.Options{
-		Backends:       backends,
-		Timeout:        *timeout,
-		QEMUBin:        *qemuBin,
-		FirecrackerBin: *firecrackerBin,
-		THVBin:         *thvBin,
-		FirmwareDir:    *firmwareDir,
-		ExtraCmds:      extraCmds,
-		Verbose:        *verbose,
-		LogWriter:      os.Stderr,
+		Backends:          backends,
+		Timeout:           *timeout,
+		QEMUBin:           *qemuBin,
+		FirecrackerBin:    *firecrackerBin,
+		THVBin:            *thvBin,
+		FirmwareDir:       *firmwareDir,
+		ExtraCmds:         extraCmds,
+		RecordBootExtents: *recordBootExtents,
+		Verbose:           *verbose,
+		LogWriter:         os.Stderr,
 	}
 
 	outRoot := *outputRoot

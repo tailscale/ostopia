@@ -7,6 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.9
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.112.0
 	github.com/aws/smithy-go v1.28.5
+	github.com/bradfitz/qcow2 v0.0.0-20261210140706-42ec55bd7e29
 	github.com/go-compressions/lzip v0.4.0
 	github.com/go4org/plan9netshell v0.0.0-20261205194618-add582c9ae20
 	github.com/klauspost/compress v1.20.5
@@ -35,7 +36,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sso v1.38.4 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.4 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.51.4 // indirect
-	github.com/bradfitz/qcow2 v0.0.0-20261210140706-42ec55bd7e29 // indirect
 	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8 // indirect
 	github.com/go-compressions/xz v0.2.0 // indirect
 	github.com/google/btree v1.1.3 // indirect

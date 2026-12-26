@@ -21,7 +21,7 @@ import (
 	"github.com/tailscale/tb/guestnet"
 )
 
-func runTHV(ctx context.Context, img *image.Image, prof Profile, opts Options, nitro bool, res *Result, logf func(string, ...any)) error {
+func runTHV(ctx context.Context, img *image.Image, imgDir string, prof Profile, opts Options, nitro bool, res *Result, logf func(string, ...any)) error {
 	tmpDir, err := os.MkdirTemp("", "ostopia-test-thv-*")
 	if err != nil {
 		return err
@@ -30,15 +30,17 @@ func runTHV(ctx context.Context, img *image.Image, prof Profile, opts Options, n
 
 	// Start in-process guestbd NBD server backed by read-only disk.qcow2.
 	nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
-	ln, err := net.Listen("unix", nbdSock)
-	if err != nil {
-		return fmt.Errorf("listening NBD unix socket: %w", err)
+	var beRec *bootExtentRecorder
+	bdSrc := guestbd.FileSource(img.Disk)
+	if opts.RecordBootExtents {
+		beRec = newBootExtentRecorder(img.Disk)
+		bdSrc = beRec.Source()
 	}
-	defer ln.Close()
-
-	bdSrv := guestbd.NewServer(guestbd.FileSource(img.Disk))
-	defer bdSrv.Close()
-	go func() { _ = bdSrv.Serve(ln) }()
+	cleanupBD, err := startGuestBDUnix(nbdSock, bdSrc)
+	if err != nil {
+		return err
+	}
+	defer cleanupBD()
 
 	// Create an ephemeral TAP device for guestnet.
 	tapName, cleanupTAP, err := createEphemeralTAP(ctx)
@@ -132,6 +134,13 @@ func runTHV(ctx context.Context, img *image.Image, prof Profile, opts Options, n
 		}
 		res.SerialTail = tail
 		return err
+	}
+	if beRec != nil {
+		p, err := beRec.WriteArchive(imgDir, img, res.BootToSSH, logf)
+		if err != nil {
+			return err
+		}
+		res.BootExtentsPath = p
 	}
 	return nil
 }

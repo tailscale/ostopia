@@ -21,18 +21,41 @@ import (
 	"github.com/tailscale/ostopia/vmm/qemu"
 )
 
-func runQEMU(ctx context.Context, img *image.Image, prof Profile, opts Options, res *Result, logf func(string, ...any)) error {
+func runQEMU(ctx context.Context, img *image.Image, imgDir string, prof Profile, opts Options, res *Result, logf func(string, ...any)) error {
 	tmpDir, err := os.MkdirTemp("", "ostopia-test-qemu-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// Always boot from an ephemeral COW overlay so the built disk.qcow2 is never modified.
-	overlay := filepath.Join(tmpDir, "overlay.qcow2")
-	qemuImg := qemu.ResolveBin("qemu-img")
-	if out, err := exec.CommandContext(ctx, qemuImg, "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", img.Disk, overlay).CombinedOutput(); err != nil {
-		return fmt.Errorf("creating COW overlay: %w (%s)", err, string(out))
+	var (
+		diskDriveArg string
+		ideDriveArg  string
+		beRec        *bootExtentRecorder
+		overlay      string
+	)
+	if opts.RecordBootExtents {
+		// Serve the logical disk via an in-process guestbd NBD Unix socket so
+		// guestbd provides an ephemeral writable snapshot while recording
+		// every 4 KiB base-image page read during boot.
+		beRec = newBootExtentRecorder(img.Disk)
+		nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
+		cleanupBD, err := startGuestBDUnix(nbdSock, beRec.Source())
+		if err != nil {
+			return err
+		}
+		defer cleanupBD()
+		diskDriveArg = fmt.Sprintf("driver=nbd,server.type=unix,server.path=%s,if=none,id=hd0,cache=writeback", nbdSock)
+		ideDriveArg = fmt.Sprintf("driver=nbd,server.type=unix,server.path=%s,if=ide,cache=writeback", nbdSock)
+	} else {
+		// Always boot from an ephemeral COW overlay so the built disk.qcow2 is never modified.
+		overlay = filepath.Join(tmpDir, "overlay.qcow2")
+		qemuImg := qemu.ResolveBin("qemu-img")
+		if out, err := exec.CommandContext(ctx, qemuImg, "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", img.Disk, overlay).CombinedOutput(); err != nil {
+			return fmt.Errorf("creating COW overlay: %w (%s)", err, string(out))
+		}
+		diskDriveArg = fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", overlay)
+		ideDriveArg = fmt.Sprintf("file=%s,format=qcow2,if=ide,cache=writeback", overlay)
 	}
 
 	sshPort, err := qemubuild.FreeTCPPort()
@@ -48,7 +71,17 @@ func runQEMU(ctx context.Context, img *image.Image, prof Profile, opts Options, 
 
 	var args []string
 	if res.Spec.OS == "aix" && res.Spec.Arch == "ppc64" {
-		args = aix.QEMUArgs("ostopia-test-"+res.ImageID, overlay, qemu.AIX73VSCSIID, prof.RAMMB, prof.CPUs, sshPort, "file:"+serialLog)
+		if opts.RecordBootExtents {
+			// Replace the -drive arg in aix.QEMUArgs with our NBD drive.
+			args = aix.QEMUArgs("ostopia-test-"+res.ImageID, img.Disk, qemu.AIX73VSCSIID, prof.RAMMB, prof.CPUs, sshPort, "file:"+serialLog)
+			for i := range args {
+				if i > 0 && args[i-1] == "-drive" && strings.Contains(args[i], "id=hd0") {
+					args[i] = diskDriveArg
+				}
+			}
+		} else {
+			args = aix.QEMUArgs("ostopia-test-"+res.ImageID, overlay, qemu.AIX73VSCSIID, prof.RAMMB, prof.CPUs, sshPort, "file:"+serialLog)
+		}
 	} else {
 		args = []string{
 			"-name", "ostopia-test-" + res.ImageID,
@@ -62,21 +95,21 @@ func runQEMU(ctx context.Context, img *image.Image, prof Profile, opts Options, 
 		// Disk attachment.
 		switch prof.DiskBus {
 		case DiskIDE:
-			args = append(args, "-drive", fmt.Sprintf("file=%s,format=qcow2,if=ide,cache=writeback", overlay))
+			args = append(args, "-drive", ideDriveArg)
 		case DiskVirtioSCSI:
 			args = append(args,
 				"-device", "virtio-scsi-pci,id=scsi0",
 				"-device", "scsi-hd,drive=hd0,bus=scsi0.0",
-				"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=writeback", overlay),
+				"-drive", diskDriveArg,
 			)
 		case DiskVirtioCCW:
 			args = append(args,
-				"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", overlay),
+				"-drive", diskDriveArg,
 				"-device", "virtio-blk-ccw,drive=hd0",
 			)
 		default:
 			args = append(args,
-				"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", overlay),
+				"-drive", diskDriveArg,
 				"-device", "virtio-blk-pci,drive=hd0",
 			)
 		}
@@ -171,6 +204,13 @@ func runQEMU(ctx context.Context, img *image.Image, prof Profile, opts Options, 
 	case qerr := <-exited:
 		exited <- qerr
 	case <-time.After(15 * time.Second):
+	}
+	if beRec != nil {
+		p, err := beRec.WriteArchive(imgDir, img, res.BootToSSH, logf)
+		if err != nil {
+			return err
+		}
+		res.BootExtentsPath = p
 	}
 	return nil
 }

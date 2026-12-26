@@ -146,6 +146,37 @@ When a CI host starts a VM from an uncached image, it streams this single
 compact archive sequentially to pre-warm its `guestbd` cache, giving near-local
 boot latency while the rest of the disk stays lazily fetched on demand.
 
+Standalone OStopia can record `boot-extents.tar.zst` directly during smoke
+testing via `ostopia test --record-boot-extents <image>`.
+
+## OCI Publishing (`ghcr.io`)
+
+Images can be built and published manually to `ghcr.io` via the
+`.github/workflows/build-image.yml` (`workflow_dispatch`) workflow or locally
+with `ostopia oci push`:
+
+```console
+$ go run ./cmd/ostopia oci push --repo-prefix=ghcr.io/tailscale/ostopia freebsd
+$ go run ./cmd/ostopia oci inspect ghcr.io/tailscale/ostopia/freebsd:15.0
+$ go run ./cmd/ostopia oci pull ghcr.io/tailscale/ostopia/freebsd:15.0
+```
+
+Each image is published to `ghcr.io/tailscale/ostopia/<name>` (dropping the
+`linux-` prefix for Linux distros, e.g. `ubuntu:24.04`, `freebsd:15.0`,
+`plan9-9front:latest`) with three tags:
+
+* Multi-arch OCI Image Index: `<version>` (or `<version>-unstable`)
+* Per-arch manifest tag: `<version>-<arch>` (or `<version>-unstable-<arch>`)
+* Immutable build tag: `<version>-<build-version>-<arch>`
+
+The OCI manifest stores `manifest.json` as its `config`, small boot files
+(`kernel`, `kernel.efi`, `initrd`, `boot-extents.tar.zst`) first, a packed
+SHA-256 block-hash layer (`blockhashes.v1`, 256 KiB or 512 KiB blocks per
+annotation), and 64 MiB uncompressed slices of a cluster-compressed
+`disk.qcow2`. Clients can either full-pull or boot lazily via
+`oci.Image.OpenLazyDisk` (`bootextents.Prefetch` + `bradfitz/qcow2` + verified
+HTTP `Range` block caching) while validating every byte client-side.
+
 ## Related projects
 
 The OStopia images exist primarily for Tailscale's CI and internal testing,

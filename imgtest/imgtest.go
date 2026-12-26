@@ -77,6 +77,11 @@ type Options struct {
 	// profile's default SmokeCmds (useful for ad-hoc manual checks).
 	ExtraCmds []string
 
+	// RecordBootExtents, when true, serves the guest disk through an in-process
+	// guestbd NBD server, records every 4 KiB page read during boot, writes
+	// boot-extents.tar.zst next to disk.qcow2, and updates manifest.json.
+	RecordBootExtents bool
+
 	// Verbose streams detailed VMM and SSH check output to LogWriter.
 	Verbose bool
 
@@ -153,8 +158,9 @@ type Result struct {
 	BootToSSH  time.Duration `json:"boot_to_ssh_ns,omitzero"`
 	BootSec    float64       `json:"boot_to_ssh_sec,omitzero"`
 	Total      time.Duration `json:"total_ns,omitzero"`
-	Uname      string        `json:"uname,omitzero"`
-	Note       string        `json:"note,omitzero"`
+	Uname           string        `json:"uname,omitzero"`
+	BootExtentsPath string        `json:"boot_extents_path,omitzero"`
+	Note            string        `json:"note,omitzero"`
 	Error      string        `json:"error,omitzero"`
 	SerialTail string        `json:"serial_tail,omitzero"`
 }
@@ -231,13 +237,13 @@ func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDi
 	var err error
 	switch be {
 	case BackendQEMU:
-		err = runQEMU(runCtx, img, prof, opts, &res, logf)
+		err = runQEMU(runCtx, img, imgDir, prof, opts, &res, logf)
 	case BackendFirecracker:
 		err = runFirecracker(runCtx, img, prof, opts, &res, logf)
 	case BackendTHVKVM:
-		err = runTHV(runCtx, img, prof, opts, false, &res, logf)
+		err = runTHV(runCtx, img, imgDir, prof, opts, false, &res, logf)
 	case BackendTHVNitro:
-		err = runTHV(runCtx, img, prof, opts, true, &res, logf)
+		err = runTHV(runCtx, img, imgDir, prof, opts, true, &res, logf)
 	default:
 		err = fmt.Errorf("unknown backend %q", be)
 	}
