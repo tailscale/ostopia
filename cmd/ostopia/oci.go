@@ -39,6 +39,10 @@ func runOCI(reg *ostopia.Registry, args []string) error {
 		return runOCIPull(ctx, args[1:])
 	case "inspect":
 		return runOCIInspect(ctx, args[1:])
+	case "push-file":
+		return runOCIPushFile(ctx, args[1:])
+	case "pull-file":
+		return runOCIPullFile(ctx, args[1:])
 	default:
 		printOCIUsage()
 		return fmt.Errorf("unknown oci subcommand %q", args[0])
@@ -50,6 +54,8 @@ func printOCIUsage() {
 	fmt.Println("  ostopia oci push [--repo-prefix=ghcr.io/tailscale/ostopia] [--image-dir=DIR | <image>] [flags]")
 	fmt.Println("  ostopia oci pull [--output-root=DIR | --dst=DIR] [--arch=ARCH] <ref>")
 	fmt.Println("  ostopia oci inspect [--arch=ARCH] [--json] <ref>")
+	fmt.Println("  ostopia oci push-file [--chunk-size=67108864] [-j=6] <file> <ref>")
+	fmt.Println("  ostopia oci pull-file [--sha256=HEX] [-j=6] <ref> <dst>")
 }
 
 func ociClientFromFlags(username, password string, insecureHTTP bool) *oci.Client {
@@ -234,6 +240,72 @@ func runOCIInspect(ctx context.Context, args []string) error {
 	if img.Initrd != nil {
 		fmt.Printf("Initrd:       %d bytes (%s)\n", img.Initrd.Size, img.Initrd.Digest)
 	}
+	return nil
+}
+
+func runOCIPushFile(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("ostopia oci push-file", flag.ContinueOnError)
+	var (
+		sourceURL    = fs.String("source-url", "https://github.com/tailscale/ostopia", "org.opencontainers.image.source annotation")
+		chunkSize    = fs.Int64("chunk-size", oci.DefaultChunkSize, "chunk size in bytes (default 64 MiB)")
+		parallel     = fs.Int("j", 6, "parallel chunk upload concurrency")
+		username     = fs.String("username", "", "registry username (defaults to $OCI_USERNAME or $GITHUB_ACTOR)")
+		password     = fs.String("password", "", "registry password/token (defaults to $OCI_PASSWORD or $GITHUB_TOKEN)")
+		insecureHTTP = fs.Bool("insecure-http", false, "use http:// instead of https:// (for local test registries)")
+	)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
+		return errors.New("usage: ostopia oci push-file [--chunk-size=67108864] [-j=6] <file> <ref>")
+	}
+
+	cli := ociClientFromFlags(*username, *password, *insecureHTTP)
+	res, err := cli.PushFile(ctx, fs.Arg(0), fs.Arg(1), oci.PushFileOptions{
+		SourceURL: *sourceURL,
+		ChunkSize: *chunkSize,
+		Parallel:  *parallel,
+		Logf: func(format string, a ...any) {
+			fmt.Fprintf(os.Stderr, "[oci push-file] "+format+"\n", a...)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Published OCI file mirror:\n")
+	fmt.Printf("  ref:      %s\n", res.Ref)
+	fmt.Printf("  manifest: %s\n", res.ManifestDigest)
+	fmt.Printf("  file:     %s (%d bytes, %d chunks, %s)\n", res.FileName, res.FileSize, res.NumChunks, res.FileSHA256)
+	return nil
+}
+
+func runOCIPullFile(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("ostopia oci pull-file", flag.ContinueOnError)
+	var (
+		wantSHA256   = fs.String("sha256", "", "optional expected SHA-256 hex digest")
+		parallel     = fs.Int("j", 6, "parallel chunk download concurrency")
+		username     = fs.String("username", "", "registry username (optional for public repos)")
+		password     = fs.String("password", "", "registry password/token (optional for public repos)")
+		insecureHTTP = fs.Bool("insecure-http", false, "use http:// instead of https:// (for local test registries)")
+	)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
+		return errors.New("usage: ostopia oci pull-file [--sha256=HEX] [-j=6] <ref> <dst>")
+	}
+
+	cli := ociClientFromFlags(*username, *password, *insecureHTTP)
+	if err := cli.PullFile(ctx, fs.Arg(0), fs.Arg(1), oci.PullFileOptions{
+		Parallel:   *parallel,
+		WantSHA256: *wantSHA256,
+		Logf: func(format string, a ...any) {
+			fmt.Fprintf(os.Stderr, "[oci pull-file] "+format+"\n", a...)
+		},
+	}); err != nil {
+		return err
+	}
+	fmt.Printf("Pulled %s -> %s\n", fs.Arg(0), fs.Arg(1))
 	return nil
 }
 

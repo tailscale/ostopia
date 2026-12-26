@@ -37,10 +37,12 @@ import (
 )
 
 const (
-	// otaName and otaSHA256 pin the BlissOS OTA zip mirrored in S3 because
+	// otaName and otaSHA256 pin the BlissOS OTA zip mirrored in S3 (for
+	// Buildkite) and GHCR (for public GitHub Actions and local dev) because
 	// BlissOS removes old builds from SourceForge.
 	otaName   = "BlissOS-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha-20261204.zip"
 	otaSHA256 = "f90fca3befb3ef137b5b92c4a0ae08626a45726fae0ed80345c72ebb19f9b784"
+	otaOCIRef = "ghcr.io/tailscale/ostopia/upstream-mirrors:blissos-20.2-20261204"
 
 	// sshUser and sshPass are the CI guest's login credentials.
 	sshUser = "android"
@@ -175,8 +177,8 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		Downloads: []ostopia.DownloadSpec{
 			{
 				Dest:         otaPath,
+				OCIRef:       otaOCIRef,
 				S3MirrorName: otaName,
-				S3Only:       true,
 				SHA256:       otaSHA256,
 			},
 		},

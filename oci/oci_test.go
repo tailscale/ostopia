@@ -382,6 +382,52 @@ func TestZstdCompressedQCOW2LazyRead(t *testing.T) {
 	}
 }
 
+func TestPushAndPullFile(t *testing.T) {
+	reg := newFakeRegistry(t)
+	defer reg.Close()
+
+	cli := &Client{
+		HTTPClient:   reg.srv.Client(),
+		Auth:         Auth{Username: "ci", Password: "secret"},
+		InsecureHTTP: true,
+	}
+
+	tmp := t.TempDir()
+	srcPath := filepath.Join(tmp, "sample.zip")
+	payload := make([]byte, (3<<16)+12345) // ~208 KiB across 4 chunks of 64 KiB
+	rng := rand.New(rand.NewPCG(11, 22))
+	for i := range payload {
+		payload[i] = byte(rng.Uint32())
+	}
+	if err := os.WriteFile(srcPath, payload, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := reg.host + "/tailscale/ostopia/upstream-mirrors:sample-test"
+	ctx := context.Background()
+	res, err := cli.PushFile(ctx, srcPath, ref, PushFileOptions{ChunkSize: 64 << 10})
+	if err != nil {
+		t.Fatalf("PushFile: %v", err)
+	}
+	if res.NumChunks != 4 || res.FileSize != int64(len(payload)) {
+		t.Fatalf("unexpected PushFileResult: %+v", res)
+	}
+
+	dstPath := filepath.Join(tmp, "pulled.zip")
+	if err := cli.PullFile(ctx, ref, dstPath, PullFileOptions{
+		WantSHA256: strings.TrimPrefix(res.FileSHA256, "sha256:"),
+	}); err != nil {
+		t.Fatalf("PullFile: %v", err)
+	}
+	got, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("pulled file contents differ from source")
+	}
+}
+
 // makeSyntheticQCOW2 constructs a minimal valid uncompressed QCOW2 v3 image
 // with numClusters allocated 64 KiB clusters of deterministic random bytes,
 // verified with bradfitz/qcow2.Open.

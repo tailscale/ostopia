@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-compressions/lzip"
+	"github.com/tailscale/ostopia/oci"
 )
 
 // Compression identifies a decompression step applied after downloading and
@@ -43,6 +44,7 @@ const (
 type DownloadSpec struct {
 	Dest                  string
 	URL                   string
+	OCIRef                string // optional chunked OCI file artifact ref (see oci.Client.PushFile)
 	S3MirrorName          string
 	S3Only                bool
 	ManualInstructions    string
@@ -65,11 +67,11 @@ func Download(ctx context.Context, cfg Config, spec DownloadSpec, logf func(stri
 	inBuildkite := os.Getenv("BUILDKITE") == "true"
 	useS3 := spec.S3MirrorName != "" && cfg.S3Bucket != "" && (inBuildkite || spec.S3Only)
 
-	if !useS3 && spec.URL == "" {
+	if !useS3 && spec.URL == "" && spec.OCIRef == "" {
 		if spec.ManualInstructions != "" {
 			return fmt.Errorf("%s not found:\n%s", spec.Dest, spec.ManualInstructions)
 		}
-		return fmt.Errorf("%s not found and no download URL or S3 mirror configured", spec.Dest)
+		return fmt.Errorf("%s not found and no download URL, OCI ref, or S3 mirror configured", spec.Dest)
 	}
 
 	tmpRaw := spec.Dest + ".dl.tmp"
@@ -77,7 +79,8 @@ func Download(ctx context.Context, cfg Config, spec DownloadSpec, logf func(stri
 
 	decompress := spec.Decompress
 	verifyHash := true
-	if useS3 {
+	switch {
+	case useS3:
 		key := path.Join(strings.Trim(cfg.ISOMirrorS3Prefix, "/"), spec.S3MirrorName)
 		logf("fetching s3://%s/%s", cfg.S3Bucket, key)
 		cli, err := NewS3Client(ctx, cfg.S3Region)
@@ -91,11 +94,21 @@ func Download(ctx context.Context, cfg Config, spec DownloadSpec, logf func(stri
 			decompress = CompressNone
 			verifyHash = false
 		}
-	} else {
+	case spec.URL != "":
 		logf("downloading %s", spec.URL)
 		if err := downloadHTTPWithRetries(ctx, spec.URL, tmpRaw, 5); err != nil {
 			return err
 		}
+	case spec.OCIRef != "":
+		logf("pulling OCI file mirror %s", spec.OCIRef)
+		cli := &oci.Client{}
+		if err := cli.PullFile(ctx, spec.OCIRef, tmpRaw, oci.PullFileOptions{
+			WantSHA256: spec.SHA256,
+			Logf:       logf,
+		}); err != nil {
+			return err
+		}
+		verifyHash = false // PullFile already verified WantSHA256 and per-chunk digests
 	}
 
 	if verifyHash {
