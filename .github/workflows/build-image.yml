@@ -37,21 +37,6 @@ on:
         options:
           - unstable
           - stable
-      record_boot_extents:
-        description: Record boot-extents.tar.zst during smoke test for fast lazy boot
-        required: true
-        default: true
-        type: boolean
-      publish:
-        description: Publish built image to GHCR as chunked OCI layers
-        required: true
-        default: true
-        type: boolean
-      repo_prefix:
-        description: OCI repository prefix (defaults to ghcr.io/<owner>/ostopia)
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
@@ -111,29 +96,21 @@ jobs:
 
       - name: Smoke test image and record boot extents
         run: |
-          EXTRA_FLAGS=""
-          if [ "${{ inputs.record_boot_extents }}" = "true" ]; then
-            EXTRA_FLAGS="--record-boot-extents"
-          fi
           ./ostopia-cli test \
             --version="${{ inputs.channel }}" \
             --backends=qemu \
             --timeout=5m \
+            --record-boot-extents \
             --verbose \
-            $EXTRA_FLAGS \
             "${{ inputs.image }}"
 
       - name: Publish chunked OCI image to GHCR
-        if: ${{ inputs.publish }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
         run: |
-          PREFIX="${{ inputs.repo_prefix }}"
-          if [ -z "$PREFIX" ]; then
-            OWNER="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-            PREFIX="ghcr.io/${OWNER}/ostopia"
-          fi
+          OWNER="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          PREFIX="ghcr.io/${OWNER}/ostopia"
           ./ostopia-cli oci push \
             --repo-prefix="$PREFIX" \
             --source-url="https://github.com/${{ github.repository }}" \
