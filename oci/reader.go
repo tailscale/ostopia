@@ -70,9 +70,7 @@ func (img *Image) OpenLazyDisk(ctx context.Context, cacheDir string) (*LazyDisk,
 		pfCancel = cancel
 		pf = bootextents.StartPrefetch(func() (io.ReadCloser, error) {
 			return openCachedVerifiedBlobStream(pfCtx, img.rc, beDesc.Digest, beDesc.Size, beCachePath)
-		}, bootextents.PrefetchOptions{
-			Image: img.Manifest.Version,
-		})
+		}, bootextents.PrefetchOptions{})
 		logical = pf.Layer(img.DiskFile, q)
 	}
 

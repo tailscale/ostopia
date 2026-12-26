@@ -1,0 +1,105 @@
+name: Promote VM Image to Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Image ID to promote from unstable to stable (or "all" for every open-source image)
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - linux-alpine-3.25-amd64
+          - linux-arch-rolling-amd64
+          - linux-fedora-45-amd64
+          - linux-rocky-8-amd64
+          - linux-nixos-26.11-amd64
+          - linux-void-rolling-amd64
+          - linux-openwrt-25.12-amd64
+          - linux-ubuntu-24.04-amd64
+          - linux-ubuntu-24.04-arm64
+          - linux-ubuntu-26.04-amd64
+          - linux-ubuntu-26.04-arm64
+          - linux-ubuntu-26.04-s390x
+          - freebsd-15.2-amd64
+          - netbsd-11.1-amd64
+          - openbsd-8.0-amd64
+          - illumos-omnios-r151060-amd64
+          - plan9-9legacy-386
+          - plan9-9front-amd64
+          - haiku-r1beta6-amd64
+          - hurd-debian-2025-amd64
+          - android-blissos-20.2-amd64
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.image }} to stable
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build OStopia CLI
+        run: go build -o ./ostopia-cli ./cmd/ostopia
+
+      - name: Promote unstable image(s) to stable on GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          OWNER="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          PREFIX="ghcr.io/${OWNER}/ostopia"
+
+          if [ "${{ inputs.image }}" = "all" ]; then
+            IMAGES=(
+              linux-alpine-3.25-amd64
+              linux-arch-rolling-amd64
+              linux-fedora-45-amd64
+              linux-rocky-8-amd64
+              linux-nixos-26.11-amd64
+              linux-void-rolling-amd64
+              linux-openwrt-25.12-amd64
+              linux-ubuntu-24.04-amd64
+              linux-ubuntu-24.04-arm64
+              linux-ubuntu-26.04-amd64
+              linux-ubuntu-26.04-arm64
+              linux-ubuntu-26.04-s390x
+              freebsd-15.2-amd64
+              netbsd-11.1-amd64
+              openbsd-8.0-amd64
+              illumos-omnios-r151060-amd64
+              plan9-9legacy-386
+              plan9-9front-amd64
+              haiku-r1beta6-amd64
+              hurd-debian-2025-amd64
+              android-blissos-20.2-amd64
+            )
+          else
+            IMAGES=("${{ inputs.image }}")
+          fi
+
+          ./ostopia-cli oci promote \
+            --repo-prefix="$PREFIX" \
+            --source-url="https://github.com/${{ github.repository }}" \
+            --json \
+            "${IMAGES[@]}" | tee promote-results.json
+
+          {
+            echo "## Promoted to \`stable\`"
+            echo ""
+            echo "| Image | Multi-arch Index | Per-arch Tag | Version |"
+            echo "|---|---|---|---|"
+            jq -r '.[] | "| `\(.ImageID)` | `\(.Refs.Index.Registry)/\(.Refs.Index.Repo):\(.Refs.Index.TagOrDigest)` | `\(.Refs.Arch.Registry)/\(.Refs.Arch.Repo):\(.Refs.Arch.TagOrDigest)` | `\(.Version)` |"' promote-results.json
+          } >> "$GITHUB_STEP_SUMMARY"

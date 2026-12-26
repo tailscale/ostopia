@@ -43,6 +43,8 @@ func runOCI(reg *ostopia.Registry, args []string) error {
 		return runOCIPushFile(ctx, args[1:])
 	case "pull-file":
 		return runOCIPullFile(ctx, args[1:])
+	case "promote":
+		return runOCIPromote(ctx, reg, args[1:])
 	default:
 		printOCIUsage()
 		return fmt.Errorf("unknown oci subcommand %q", args[0])
@@ -54,6 +56,7 @@ func printOCIUsage() {
 	fmt.Println("  ostopia oci push [--repo-prefix=ghcr.io/tailscale/ostopia] [--image-dir=DIR | <image>] [flags]")
 	fmt.Println("  ostopia oci pull [--output-root=DIR | --dst=DIR] [--arch=ARCH] <ref>")
 	fmt.Println("  ostopia oci inspect [--arch=ARCH] [--json] <ref>")
+	fmt.Println("  ostopia oci promote [--repo-prefix=ghcr.io/tailscale/ostopia] [--json] <image>...")
 	fmt.Println("  ostopia oci push-file [--chunk-size=67108864] [-j=6] <file> <ref>")
 	fmt.Println("  ostopia oci pull-file [--sha256=HEX] [-j=6] <ref> <dst>")
 }
@@ -306,6 +309,62 @@ func runOCIPullFile(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Printf("Pulled %s -> %s\n", fs.Arg(0), fs.Arg(1))
+	return nil
+}
+
+func runOCIPromote(ctx context.Context, reg *ostopia.Registry, args []string) error {
+	fs := flag.NewFlagSet("ostopia oci promote", flag.ContinueOnError)
+	var (
+		repoPrefix   = fs.String("repo-prefix", oci.DefaultRepoPrefix, "OCI repository prefix (e.g. ghcr.io/tailscale/ostopia)")
+		sourceURL    = fs.String("source-url", "https://github.com/tailscale/ostopia", "org.opencontainers.image.source annotation")
+		skipIndex    = fs.Bool("skip-index", false, "promote only immutable and per-arch tags without updating the multi-arch OCI Index")
+		username     = fs.String("username", "", "registry username (defaults to $OCI_USERNAME or $GITHUB_ACTOR)")
+		password     = fs.String("password", "", "registry password/token (defaults to $OCI_PASSWORD or $GITHUB_TOKEN)")
+		insecureHTTP = fs.Bool("insecure-http", false, "use http:// instead of https:// (for local test registries)")
+		jsonOut      = fs.Bool("json", false, "emit JSON array of promotion results to stdout")
+	)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New("usage: ostopia oci promote [--repo-prefix=ghcr.io/tailscale/ostopia] <image-id-or-alias>...")
+	}
+
+	var specs []image.Spec
+	for _, name := range fs.Args() {
+		b := reg.Lookup(name)
+		if b == nil {
+			return fmt.Errorf("unknown image %q", name)
+		}
+		specs = append(specs, b.Spec())
+	}
+
+	cli := ociClientFromFlags(*username, *password, *insecureHTTP)
+	var results []*oci.PromoteResult
+	for _, spec := range specs {
+		res, err := cli.Promote(ctx, spec, oci.PromoteOptions{
+			RepoPrefix: *repoPrefix,
+			SourceURL:  *sourceURL,
+			SkipIndex:  *skipIndex,
+			Logf: func(format string, a ...any) {
+				fmt.Fprintf(os.Stderr, "[oci promote %s] "+format+"\n", append([]any{spec.ID()}, a...)...)
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("promoting %s: %w", spec.ID(), err)
+		}
+		results = append(results, res)
+	}
+
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(results)
+	}
+	for _, res := range results {
+		fmt.Printf("Promoted %s -> %s (arch: %s, immutable: %s)\n",
+			res.SourceRef, res.Refs.Index, res.Refs.Arch, res.Refs.Immutable)
+	}
 	return nil
 }
 

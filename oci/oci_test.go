@@ -428,6 +428,119 @@ func TestPushAndPullFile(t *testing.T) {
 	}
 }
 
+func TestPromoteUnstableToStable(t *testing.T) {
+	reg := newFakeRegistry(t)
+	defer reg.Close()
+
+	cli := &Client{
+		HTTPClient:   reg.srv.Client(),
+		Auth:         Auth{Username: "ci", Password: "secret"},
+		InsecureHTTP: true,
+	}
+	repoPrefix := reg.host + "/tailscale/ostopia"
+	ctx := context.Background()
+
+	logicalDisk, qcowBytes := makeSyntheticQCOW2(t, 4)
+	spec := image.Spec{OS: "freebsd", Version: "15.2", Arch: "amd64"}
+	unstableVer := "2026-12-26T045307Z-6e5e58067a-unstable"
+	dir := filepath.Join(t.TempDir(), unstableVer)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "disk.qcow2"), qcowBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	var be bytes.Buffer
+	if err := bootextents.Write(&be, bootextents.Meta{
+		OS:       spec.OS,
+		Image:    unstableVer,
+		Disk:     "disk.qcow2",
+		DiskSize: int64(len(logicalDisk)),
+	}, []bootextents.Extent{{Off: 0, Len: 64 << 10}}, bytes.NewReader(logicalDisk)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, bootextents.FileName), be.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m := image.Manifest{
+		Schema:          1,
+		ID:              spec.ID(),
+		OS:              spec.OS,
+		OSVersion:       spec.Version,
+		Arch:            spec.Arch,
+		DiskFile:        "disk.qcow2",
+		BootExtentsFile: bootextents.FileName,
+		Channel:         image.ChannelUnstable,
+		Version:         unstableVer,
+		GitHash:         "6e5e58067a",
+	}
+	if err := m.WriteFile(filepath.Join(dir, "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	pushed, err := cli.PushDir(ctx, dir, PushOptions{
+		RepoPrefix: repoPrefix,
+		ChunkSize:  128 << 10,
+		BlockSize:  64 << 10,
+	})
+	if err != nil {
+		t.Fatalf("PushDir(unstable): %v", err)
+	}
+
+	promoted, err := cli.Promote(ctx, spec, PromoteOptions{RepoPrefix: repoPrefix})
+	if err != nil {
+		t.Fatalf("Promote: %v", err)
+	}
+	if wantVer := "2026-12-26T045307Z-6e5e58067a"; promoted.Version != wantVer {
+		t.Fatalf("promoted Version = %q, want %q", promoted.Version, wantVer)
+	}
+	if wantIdx := repoPrefix + "/freebsd:15.2"; promoted.Refs.Index.String() != wantIdx {
+		t.Fatalf("promoted Index = %q, want %q", promoted.Refs.Index, wantIdx)
+	}
+	if wantArch := repoPrefix + "/freebsd:15.2-amd64"; promoted.Refs.Arch.String() != wantArch {
+		t.Fatalf("promoted Arch = %q, want %q", promoted.Refs.Arch, wantArch)
+	}
+
+	// Open the promoted stable index and verify metadata + layer reuse + bootextents prefetch.
+	stableImg, err := cli.Open(ctx, promoted.Refs.Index.String(), OpenOptions{Arch: "amd64"})
+	if err != nil {
+		t.Fatalf("Open(stable): %v", err)
+	}
+	if stableImg.Manifest.Channel != image.ChannelStable {
+		t.Fatalf("stable Manifest.Channel = %q, want stable", stableImg.Manifest.Channel)
+	}
+	if stableImg.Manifest.Version != "2026-12-26T045307Z-6e5e58067a" {
+		t.Fatalf("stable Manifest.Version = %q", stableImg.Manifest.Version)
+	}
+	if stableImg.OCIManifest.Annotations[AnnotChannel] != "stable" {
+		t.Fatalf("stable annotation channel = %q", stableImg.OCIManifest.Annotations[AnnotChannel])
+	}
+	if len(stableImg.Chunks) != pushed.NumChunks {
+		t.Fatalf("stable chunks = %d, want %d", len(stableImg.Chunks), pushed.NumChunks)
+	}
+
+	// Verify boot-extents still prefetches cleanly after stripping "-unstable" from manifest.Version.
+	lazy, err := stableImg.OpenLazyDisk(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenLazyDisk(stable): %v", err)
+	}
+	defer lazy.Close()
+	if err := lazy.Prefetch().Err(); err != nil {
+		t.Fatalf("promoted bootextents prefetch failed: %v", err)
+	}
+	before := lazy.PhysicalReader().RangeFetches.Load()
+	buf := make([]byte, 64<<10)
+	if n, err := lazy.ReadAt(buf, 0); err != nil || n != len(buf) {
+		t.Fatalf("ReadAt(0) = (%d, %v)", n, err)
+	}
+	if !bytes.Equal(buf, logicalDisk[:64<<10]) {
+		t.Fatal("promoted cluster 0 content mismatch")
+	}
+	if got := lazy.PhysicalReader().RangeFetches.Load() - before; got != 0 {
+		t.Fatalf("promoted bootextents hit caused %d Range fetches, want 0", got)
+	}
+}
+
 // makeSyntheticQCOW2 constructs a minimal valid uncompressed QCOW2 v3 image
 // with numClusters allocated 64 KiB clusters of deterministic random bytes,
 // verified with bradfitz/qcow2.Open.

@@ -458,6 +458,155 @@ func (c *Client) PushDir(ctx context.Context, imgDir string, opts PushOptions) (
 	}, nil
 }
 
+// PromoteOptions configures [Client.Promote].
+type PromoteOptions struct {
+	// RepoPrefix is the registry/org prefix (defaults to [DefaultRepoPrefix]).
+	RepoPrefix string
+
+	// SourceURL sets org.opencontainers.image.source on the updated multi-arch
+	// index (defaults to https://github.com/tailscale/ostopia).
+	SourceURL string
+
+	// SkipIndex, when true, pushes only the immutable and per-arch stable tags
+	// without updating the multi-arch OCI Image Index tag.
+	SkipIndex bool
+
+	// Logf receives optional progress messages.
+	Logf func(string, ...any)
+}
+
+// PromoteResult reports the promoted stable references and digests from
+// [Client.Promote].
+type PromoteResult struct {
+	ImageID        string
+	SourceRef      Ref
+	Refs           ImageRefs
+	ManifestDigest string
+	IndexDigest    string
+	Version        string
+}
+
+// Promote promotes the current unstable OCI image for spec to the stable
+// channel without re-uploading any disk chunks, kernels, or boot extents.
+//
+// It fetches the unstable per-arch manifest, rewrites only the small config
+// (manifest.json) and OCI manifest annotations to mark channel "stable" and
+// drop the "-unstable" version suffix, uploads the new config blob and
+// manifest to the stable immutable and per-arch tags, and updates the stable
+// multi-arch OCI Image Index.
+func (c *Client) Promote(ctx context.Context, spec image.Spec, opts PromoteOptions) (*PromoteResult, error) {
+	unstableRefs, err := RefsForSpec(opts.RepoPrefix, spec, "", image.ChannelUnstable)
+	if err != nil {
+		return nil, err
+	}
+	logf := opts.Logf
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+
+	logf("opening unstable image %s", unstableRefs.Arch)
+	src, err := c.Open(ctx, unstableRefs.Arch.String(), OpenOptions{Arch: spec.Arch})
+	if err != nil {
+		return nil, fmt.Errorf("oci: opening unstable %s: %w", unstableRefs.Arch, err)
+	}
+
+	stableVersion := strings.TrimSuffix(src.Manifest.Version, image.UnstableVersionSuffix)
+	stableRefs, err := RefsForSpec(opts.RepoPrefix, spec, stableVersion, image.ChannelStable)
+	if err != nil {
+		return nil, err
+	}
+
+	// Rewrite only the small manifest.json config blob to reflect the stable
+	// channel and version; every layer digest (disk chunks, blockhashes,
+	// kernel, boot-extents) stays identical with zero re-uploads.
+	m := *src.Manifest
+	m.Channel = image.ChannelStable
+	m.Version = stableVersion
+	cfgRaw, err := json.MarshalIndent(&m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	cfgRaw = append(cfgRaw, '\n')
+	cfgDigest := sha256Digest(cfgRaw)
+
+	rc := newRepoClient(c, stableRefs.Arch)
+	if err := rc.putBlob(ctx, cfgDigest, int64(len(cfgRaw)), bytesOpener(cfgRaw)); err != nil {
+		return nil, fmt.Errorf("oci: uploading promoted config: %w", err)
+	}
+
+	om := src.OCIManifest
+	om.Config = Descriptor{
+		MediaType: MediaTypeConfig,
+		Digest:    cfgDigest,
+		Size:      int64(len(cfgRaw)),
+	}
+	annots := make(map[string]string, len(src.OCIManifest.Annotations)+2)
+	for k, v := range src.OCIManifest.Annotations {
+		annots[k] = v
+	}
+	annots[AnnotChannel] = string(image.ChannelStable)
+	annots[AnnotVersion] = stableVersion
+	if opts.SourceURL != "" {
+		annots[AnnotSource] = opts.SourceURL
+	}
+	om.Annotations = annots
+
+	omRaw, err := json.MarshalIndent(om, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	omRaw = append(omRaw, '\n')
+	omDigest := sha256Digest(omRaw)
+
+	if stableRefs.Immutable.TagOrDigest != "" {
+		logf("pushing stable immutable manifest %s", stableRefs.Immutable)
+		if err := rc.putManifestRaw(ctx, stableRefs.Immutable.TagOrDigest, mediaTypeOCIManifest, omRaw); err != nil {
+			return nil, err
+		}
+	}
+	logf("pushing stable arch manifest %s", stableRefs.Arch)
+	if err := rc.putManifestRaw(ctx, stableRefs.Arch.TagOrDigest, mediaTypeOCIManifest, omRaw); err != nil {
+		return nil, err
+	}
+
+	sourceURL := opts.SourceURL
+	if sourceURL == "" {
+		sourceURL = annots[AnnotSource]
+	}
+	if sourceURL == "" {
+		sourceURL = "https://github.com/tailscale/ostopia"
+	}
+
+	var indexDigest string
+	if !opts.SkipIndex {
+		indexDigest, err = updateMultiArchIndex(ctx, rc, stableRefs.Index, Descriptor{
+			MediaType: mediaTypeOCIManifest,
+			Digest:    omDigest,
+			Size:      int64(len(omRaw)),
+			Platform: &Platform{
+				OS:           spec.OS,
+				Architecture: spec.Arch,
+			},
+			Annotations: map[string]string{
+				AnnotID:      spec.ID(),
+				AnnotVersion: stableVersion,
+			},
+		}, sourceURL, logf)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return &PromoteResult{
+		ImageID:        spec.ID(),
+		SourceRef:      unstableRefs.Arch,
+		Refs:           stableRefs,
+		ManifestDigest: omDigest,
+		IndexDigest:    indexDigest,
+		Version:        stableVersion,
+	}, nil
+}
+
 func updateMultiArchIndex(ctx context.Context, rc *repoClient, indexRef Ref, entry Descriptor, sourceURL string, logf func(string, ...any)) (string, error) {
 	var idx OCIIndex
 	raw, mt, err := rc.getManifestRaw(ctx, indexRef.TagOrDigest)
