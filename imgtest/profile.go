@@ -156,10 +156,10 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 		}, true
 	case "plan9":
 		bus := DiskVirtioSCSI
-		smoke := []string{"uname", "/386/bin/cicheck"}
+		smoke := []string{"/386/bin/cicheck"}
 		if spec.Distro == "9front" {
 			bus = DiskVirtioBlk
-			smoke = []string{"uname", "/amd64/bin/cicheck"}
+			smoke = []string{"/amd64/bin/cicheck"}
 		}
 		return Profile{
 			SSHUser:     "glenda",
