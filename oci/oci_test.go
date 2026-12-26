@@ -256,18 +256,32 @@ func TestPushPullMultiArchAndVerifiedLazyDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Re-open with the same cacheDir: reading cluster 3 again must hit local disk
-	// cache with zero Range fetches.
+	// Re-open with the same cacheDir: reading cluster 0 (from cached
+	// boot-extents.tar.zst) and cluster 3 (from cached sparse disk.qcow2) must
+	// hit local disk cache with zero HTTP requests to the registry/CDN.
+	reqsBefore := reg.requestCount()
 	lazy2, err := openedAMD64.OpenLazyDisk(ctx, cacheDir)
 	if err != nil {
 		t.Fatalf("second OpenLazyDisk: %v", err)
 	}
 	defer lazy2.Close()
+	if err := lazy2.Prefetch().Err(); err != nil {
+		t.Fatalf("second bootextents prefetch: %v", err)
+	}
+	if n, err := lazy2.ReadAt(buf0, 0); err != nil || n != len(buf0) {
+		t.Fatalf("cached ReadAt(cluster 0) = (%d, %v)", n, err)
+	}
+	if !bytes.Equal(buf0, logicalDisk[:64<<10]) {
+		t.Fatalf("cached cluster 0 contents mismatch")
+	}
 	if n, err := lazy2.ReadAt(buf3, 3*(64<<10)); err != nil || n != len(buf3) {
 		t.Fatalf("cached ReadAt(cluster 3) = (%d, %v)", n, err)
 	}
 	if got := lazy2.PhysicalReader().RangeFetches.Load(); got != 0 {
 		t.Fatalf("re-opened cached read did %d Range fetches, want 0", got)
+	}
+	if gotReqs := reg.requestCount() - reqsBefore; gotReqs != 0 {
+		t.Fatalf("warm OpenLazyDisk made %d HTTP requests, want 0", gotReqs)
 	}
 
 	// Tamper with a chunk blob on the CDN and verify client-side SHA-256 check
@@ -432,6 +446,7 @@ type fakeRegistry struct {
 	blobs     map[string][]byte
 	manifests map[string]storedManifest
 	nextUp    int
+	reqs      int
 }
 
 type storedManifest struct {
@@ -452,6 +467,12 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 
 func (fr *fakeRegistry) Close() { fr.srv.Close() }
 
+func (fr *fakeRegistry) requestCount() int {
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	return fr.reqs
+}
+
 func (fr *fakeRegistry) corruptBlob(digest string) {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
@@ -461,6 +482,9 @@ func (fr *fakeRegistry) corruptBlob(digest string) {
 }
 
 func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
+	fr.mu.Lock()
+	fr.reqs++
+	fr.mu.Unlock()
 	if r.URL.Path == "/token" {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"token": "test-bearer-token"})
