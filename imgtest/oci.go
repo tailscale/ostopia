@@ -289,6 +289,11 @@ func pickBootBackend(spec image.Spec, prof Profile, isOCI bool, opts Options) (B
 	if len(candidates) == 0 {
 		candidates = DetectBackends(opts)
 	}
+	if len(candidates) == 0 {
+		bin, _, _ := qemu.BootDefaultsForArch(spec.Arch)
+		return "", fmt.Errorf("no VMM backend found: %s", qemu.InstallHint(bin))
+	}
+	var lastReason string
 	for _, be := range candidates {
 		if isOCI && be == BackendFirecracker {
 			continue
@@ -297,12 +302,16 @@ func pickBootBackend(spec image.Spec, prof Profile, isOCI bool, opts Options) (B
 			continue
 		}
 		if reason := hostPrereqSkip(spec, be, opts); reason != "" {
+			lastReason = reason
 			if len(opts.Backends) == 1 {
 				return "", fmt.Errorf("backend %s unavailable: %s", be, reason)
 			}
 			continue
 		}
 		return be, nil
+	}
+	if lastReason != "" {
+		return "", fmt.Errorf("no usable backend for %s: %s", spec.ID(), lastReason)
 	}
 	return "", fmt.Errorf("no usable backend for %s (requested=%v)", spec.ID(), opts.Backends)
 }
@@ -318,7 +327,7 @@ func bootQEMU(
 	opts Options,
 	logf func(string, ...any),
 ) (*RunningVM, error) {
-	tmpDir, err := os.MkdirTemp("", "ostopia-boot-qemu-*")
+	tmpDir, err := shortSocketTempDir("ost-qemu-")
 	if err != nil {
 		return nil, err
 	}
@@ -367,9 +376,16 @@ func bootQEMU(
 	}
 	serialLog := filepath.Join(tmpDir, "serial.log")
 
-	bin, _, _ := qemu.DefaultsForArch(spec.Arch)
+	bin, machine, _ := qemu.BootDefaultsForArch(spec.Arch)
 	if opts.QEMUBin != "" && (spec.Arch == "amd64" || spec.Arch == "386") {
 		bin = opts.QEMUBin
+	}
+	if _, err := exec.LookPath(qemu.ResolveBin(bin)); err != nil {
+		runCleanups()
+		return nil, fmt.Errorf("%s", qemu.InstallHint(bin))
+	}
+	if strings.Contains(machine, "accel=tcg") && hooks != nil && hooks.OnPhase != nil {
+		hooks.OnPhase("waiting for SSH (emulating " + spec.Arch + " via QEMU TCG)...")
 	}
 
 	args := buildQEMUArgs(spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog)
@@ -402,11 +418,7 @@ func bootQEMU(
 	if err != nil {
 		select {
 		case qerr := <-exited:
-			if msg := strings.TrimSpace(qemuOut.String()); msg != "" {
-				err = fmt.Errorf("QEMU exited early (%v): %s", qerr, msg)
-			} else {
-				err = fmt.Errorf("QEMU exited early: %v", qerr)
-			}
+			err = formatQEMUEarlyExit(qerr, qemuOut.String())
 		default:
 			vm.Kill()
 			<-exited
@@ -458,7 +470,7 @@ func buildQEMUArgs(
 		return args
 	}
 
-	_, machine, cpu := qemu.DefaultsForArch(spec.Arch)
+	_, machine, cpu := qemu.BootDefaultsForArch(spec.Arch)
 	if spec.OS == "android" {
 		machine += ",vmport=off"
 	}
@@ -602,4 +614,33 @@ func gracefulPoweroff(sc *ssh.Client, poweroffCmd string) {
 	case <-poDone:
 	case <-time.After(2 * time.Second):
 	}
+}
+
+// shortSocketTempDir creates a temporary directory with a short path so Unix
+// domain sockets (like hd0-nbd.sock) stay well below macOS's 104-byte sun_path
+// limit even when $TMPDIR is under /var/folders/...
+func shortSocketTempDir(prefix string) (string, error) {
+	if len(os.TempDir()) > 40 {
+		if st, err := os.Stat("/tmp"); err == nil && st.IsDir() {
+			return os.MkdirTemp("/tmp", prefix+"*")
+		}
+	}
+	return os.MkdirTemp("", prefix+"*")
+}
+
+func formatQEMUEarlyExit(qerr error, stderr string) error {
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		return fmt.Errorf("QEMU exited early: %v", qerr)
+	}
+	hint := ""
+	switch {
+	case strings.Contains(msg, "unsupported machine type") || strings.Contains(msg, "Property") && strings.Contains(msg, "not found"):
+		hint = "\nHint: your QEMU installation may be too old (on macOS, try: brew upgrade qemu)"
+	case strings.Contains(msg, "x-aix-vscsi-id") || strings.Contains(msg, "aix-compat"):
+		hint = "\nHint: AIX 7.3 requires OStopia's patched qemu-system-ppc64 (built via vmm/qemu/Dockerfile.qemu)"
+	case strings.Contains(msg, "Could not access KVM"):
+		hint = "\nHint: /dev/kvm is not accessible; check permissions or add your user to the kvm group"
+	}
+	return fmt.Errorf("QEMU exited early (%v): %s%s", qerr, msg, hint)
 }

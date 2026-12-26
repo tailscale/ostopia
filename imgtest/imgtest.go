@@ -135,6 +135,8 @@ func DetectBackends(opts Options) []Backend {
 	var out []Backend
 	if _, err := exec.LookPath(opts.QEMUBin); err == nil {
 		out = append(out, BackendQEMU)
+	} else if _, err := exec.LookPath(qemu.ResolveBin(qemu.ARM64Binary)); err == nil {
+		out = append(out, BackendQEMU)
 	}
 	hasKVM := fileExists("/dev/kvm")
 	hasNitro := fileExists("/dev/nitro_enclaves")
@@ -319,8 +321,12 @@ func hostPrereqSkip(spec image.Spec, be Backend, opts Options) string {
 			return "firecracker binary not found"
 		}
 	case BackendQEMU:
-		if spec.Arch == "amd64" && runtime.GOARCH != "amd64" {
-			return fmt.Sprintf("host arch %s != amd64 (no KVM)", runtime.GOARCH)
+		bin, _, _ := qemu.BootDefaultsForArch(spec.Arch)
+		if opts.QEMUBin != "" && (spec.Arch == "amd64" || spec.Arch == "386") {
+			bin = opts.QEMUBin
+		}
+		if _, err := exec.LookPath(qemu.ResolveBin(bin)); err != nil {
+			return qemu.InstallHint(bin)
 		}
 	}
 	return ""

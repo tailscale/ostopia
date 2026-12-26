@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/tailscale/ostopia/image"
@@ -21,7 +20,7 @@ import (
 )
 
 func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof Profile, opts Options, res *Result, logf func(string, ...any)) error {
-	tmpDir, err := os.MkdirTemp("", "ostopia-test-qemu-*")
+	tmpDir, err := shortSocketTempDir("ost-test-qemu-")
 	if err != nil {
 		return err
 	}
@@ -67,9 +66,12 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guest
 	}
 	serialLog := filepath.Join(tmpDir, "serial.log")
 
-	bin, _, _ := qemu.DefaultsForArch(res.Spec.Arch)
+	bin, _, _ := qemu.BootDefaultsForArch(res.Spec.Arch)
 	if opts.QEMUBin != "" && (res.Spec.Arch == "amd64" || res.Spec.Arch == "386") {
 		bin = opts.QEMUBin
+	}
+	if _, err := exec.LookPath(qemu.ResolveBin(bin)); err != nil {
+		return fmt.Errorf("%s", qemu.InstallHint(bin))
 	}
 
 	args := buildQEMUArgs(res.Spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog)
@@ -108,12 +110,7 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guest
 			select {
 			case qerr := <-exited:
 				exited <- qerr
-				msg := strings.TrimSpace(qemuOut.String())
-				if msg != "" {
-					err = fmt.Errorf("QEMU exited early (%v): %s", qerr, msg)
-				} else {
-					err = fmt.Errorf("QEMU exited early: %v", qerr)
-				}
+				err = formatQEMUEarlyExit(qerr, qemuOut.String())
 			default:
 			}
 		}

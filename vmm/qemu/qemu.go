@@ -46,11 +46,13 @@ const (
 	// WindowsNICMAC is the primary NIC MAC baked into Windows snapshots.
 	WindowsNICMAC = "52:54:00:12:34:56"
 
-	// ARM64Binary, ARM64MachineKVM, ARM64MachineTCG, and ARM64CPU are the
-	// defaults for arm64 (aarch64) QEMU builds. pauth-impdef=on uses QEMU's
-	// fast pointer-authentication algorithm under TCG instead of slow QARMA5.
+	// ARM64Binary, ARM64MachineKVM, ARM64MachineHVF, ARM64MachineTCG, and
+	// ARM64CPU are the defaults for arm64 (aarch64) QEMU guests.
+	// pauth-impdef=on uses QEMU's fast pointer-authentication algorithm under
+	// TCG instead of slow QARMA5.
 	ARM64Binary     = "qemu-system-aarch64"
 	ARM64MachineKVM = "type=virt,accel=kvm,gic-version=max"
+	ARM64MachineHVF = "type=virt,accel=hvf"
 	ARM64MachineTCG = "type=virt,accel=tcg"
 	ARM64CPU        = "max,pauth-impdef=on"
 
@@ -81,16 +83,17 @@ func ResolveBin(bin string) string {
 	return bin
 }
 
-// DefaultsForArch returns the QEMU binary, -machine, and -cpu defaults for the
-// given GOARCH-style architecture ("amd64", "386", "arm64", "s390x").
+// DefaultsForArch returns the QEMU binary, -machine, and -cpu defaults for
+// image builds targeting the given GOARCH-style architecture ("amd64", "386",
+// "arm64", "s390x", "ppc64").
 func DefaultsForArch(arch string) (binary, machine, cpu string) {
 	switch arch {
 	case "arm64":
-		if runtime.GOARCH == "arm64" {
-			if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err == nil {
-				f.Close()
-				return ARM64Binary, ARM64MachineKVM, "host"
-			}
+		if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && hasOpenableKVM() {
+			return ARM64Binary, ARM64MachineKVM, "host"
+		}
+		if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+			return ARM64Binary, ARM64MachineHVF, "host"
 		}
 		return ARM64Binary, ARM64MachineTCG, ARM64CPU
 	case "s390x":
@@ -99,5 +102,66 @@ func DefaultsForArch(arch string) (binary, machine, cpu string) {
 		return PPC64Binary, PPC64Machine, PPC64CPU
 	default:
 		return "qemu-system-x86_64", Machine, CPU
+	}
+}
+
+// BootDefaultsForArch returns portable QEMU binary, -machine, and -cpu flags
+// for booting or smoke-testing an image on the current host OS and architecture
+// (Linux KVM, macOS Hypervisor.framework, or QEMU TCG emulation when needed).
+//
+// Unlike [DefaultsForArch], it uses unversioned machine types (such as
+// "type=pc" and "type=s390-ccw-virtio") so any recent system or Homebrew QEMU
+// release works without requiring an exact pinned QEMU version.
+func BootDefaultsForArch(arch string) (binary, machine, cpu string) {
+	return bootDefaultsFor(runtime.GOOS, runtime.GOARCH, hasOpenableKVM(), arch)
+}
+
+func bootDefaultsFor(hostOS, hostArch string, hasKVM bool, guestArch string) (binary, machine, cpu string) {
+	switch guestArch {
+	case "arm64":
+		if hostOS == "linux" && hostArch == "arm64" && hasKVM {
+			return ARM64Binary, ARM64MachineKVM, "host"
+		}
+		if hostOS == "darwin" && hostArch == "arm64" {
+			return ARM64Binary, ARM64MachineHVF, "host"
+		}
+		return ARM64Binary, ARM64MachineTCG, ARM64CPU
+	case "s390x":
+		return S390xBinary, "type=s390-ccw-virtio,accel=tcg", S390xCPU
+	case "ppc64":
+		return PPC64Binary, PPC64Machine, PPC64CPU
+	default:
+		// amd64 / 386
+		if hostOS == "linux" && (hostArch == "amd64" || hostArch == "386") && hasKVM {
+			return "qemu-system-x86_64", "type=pc,accel=kvm", CPU
+		}
+		if hostOS == "darwin" && hostArch == "amd64" {
+			return "qemu-system-x86_64", "type=pc,accel=hvf", "host"
+		}
+		return "qemu-system-x86_64", "type=pc,accel=tcg", "max"
+	}
+}
+
+func hasOpenableKVM() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+}
+
+// InstallHint returns a human-readable, OS-specific command to install QEMU.
+func InstallHint(bin string) string {
+	switch runtime.GOOS {
+	case "darwin":
+		return fmt.Sprintf("%s not found on PATH; install QEMU on macOS with: brew install qemu", bin)
+	case "linux":
+		return fmt.Sprintf("%s not found on PATH; install QEMU (e.g. sudo apt-get install qemu-system-x86 qemu-system-arm qemu-system-s390x qemu-utils)", bin)
+	default:
+		return fmt.Sprintf("%s not found on PATH; install QEMU and ensure it is on PATH", bin)
 	}
 }
