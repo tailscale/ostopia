@@ -113,25 +113,41 @@ func (c *repoClient) setToken(tok string) {
 }
 
 // do executes an HTTP request against the registry, retrying once on HTTP 401
-// after completing a Bearer WWW-Authenticate challenge.
+// after completing a Bearer WWW-Authenticate challenge (or upgrading a
+// pull-only bearer token when a write returns HTTP 403).
 func (c *repoClient) do(ctx context.Context, client *http.Client, makeReq func() (*http.Request, error)) (*http.Response, error) {
-	for attempt := range 2 {
+	for attempt := range 3 {
 		req, err := makeReq()
 		if err != nil {
 			return nil, err
 		}
-		if tok := c.getToken(); tok != "" && req.URL.Host == c.baseHost {
+		tok := c.getToken()
+		if tok != "" && req.URL.Host == c.baseHost {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 		res, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}
-		if res.StatusCode == http.StatusUnauthorized && attempt == 0 {
+		if res.StatusCode == http.StatusUnauthorized && attempt < 2 {
 			challenge := res.Header.Get("WWW-Authenticate")
 			res.Body.Close()
 			if err := c.authenticate(ctx, challenge); err != nil {
 				return nil, err
+			}
+			continue
+		}
+		if res.StatusCode == http.StatusForbidden && attempt == 0 && tok != "" && (req.Method == "POST" || req.Method == "PUT") {
+			challenge := res.Header.Get("WWW-Authenticate")
+			res.Body.Close()
+			if challenge != "" {
+				if err := c.authenticate(ctx, challenge); err != nil {
+					return nil, err
+				}
+			} else {
+				// Clear a possibly pull-only cached token so the next attempt
+				// receives a fresh 401 challenge with the write scope.
+				c.setToken("")
 			}
 			continue
 		}
@@ -157,13 +173,20 @@ func (c *repoClient) authenticate(ctx context.Context, challenge string) error {
 	}
 	q := u.Query()
 	for _, k := range []string{"service", "scope"} {
-		if p[k] != "" {
-			q.Set(k, p[k])
+		v := p[k]
+		// HEAD /blobs/<digest> returns a read-only ":pull" scope challenge;
+		// upgrade to ":pull,push" when Basic credentials are configured so the
+		// subsequent POST /blobs/uploads/ does not hit 403 with a pull-only JWT.
+		if k == "scope" && (c.auth.Username != "" || c.auth.Password != "") && strings.HasSuffix(v, ":pull") {
+			v += ",push"
+		}
+		if v != "" {
+			q.Set(k, v)
 		}
 	}
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -226,7 +249,7 @@ func parseAuthParams(s string) map[string]string {
 func (c *repoClient) getManifestRaw(ctx context.Context, tagOrDigest string) (raw []byte, mediaType string, err error) {
 	accept := mediaTypeOCIIndex + ", " + mediaTypeOCIManifest
 	res, err := c.do(ctx, c.hc, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/manifests/"+tagOrDigest, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", c.base+"/manifests/"+tagOrDigest, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -257,7 +280,7 @@ func (c *repoClient) getManifestRaw(ctx context.Context, tagOrDigest string) (ra
 
 func (c *repoClient) putManifestRaw(ctx context.Context, tagOrDigest, mediaType string, raw []byte) error {
 	res, err := c.do(ctx, c.hc, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.base+"/manifests/"+tagOrDigest, bytes.NewReader(raw))
+		req, err := http.NewRequestWithContext(ctx, "PUT", c.base+"/manifests/"+tagOrDigest, bytes.NewReader(raw))
 		if err != nil {
 			return nil, err
 		}
@@ -278,7 +301,7 @@ func (c *repoClient) putManifestRaw(ctx context.Context, tagOrDigest, mediaType 
 
 func (c *repoClient) headBlob(ctx context.Context, digest string) (bool, error) {
 	res, err := c.do(ctx, c.hc, func() (*http.Request, error) {
-		return http.NewRequestWithContext(ctx, http.MethodHead, c.base+"/blobs/"+digest, nil)
+		return http.NewRequestWithContext(ctx, "HEAD", c.base+"/blobs/"+digest, nil)
 	})
 	if err != nil {
 		return false, err
@@ -307,7 +330,7 @@ func (c *repoClient) putBlob(ctx context.Context, digest string, size int64, ope
 
 	// Step 1: initiate upload session.
 	initRes, err := c.do(ctx, c.noRedir, func() (*http.Request, error) {
-		return http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/blobs/uploads/", nil)
+		return http.NewRequestWithContext(ctx, "POST", c.base+"/blobs/uploads/", nil)
 	})
 	if err != nil {
 		return err
@@ -341,7 +364,7 @@ func (c *repoClient) putBlob(ctx context.Context, digest string, size int64, ope
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, putURL.String(), rc)
+		req, err := http.NewRequestWithContext(ctx, "PUT", putURL.String(), rc)
 		if err != nil {
 			rc.Close()
 			return nil, err
@@ -363,7 +386,7 @@ func (c *repoClient) putBlob(ctx context.Context, digest string, size int64, ope
 
 func (c *repoClient) getBlob(ctx context.Context, digest string) (io.ReadCloser, error) {
 	res, err := c.do(ctx, c.hc, func() (*http.Request, error) {
-		return http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/blobs/"+digest, nil)
+		return http.NewRequestWithContext(ctx, "GET", c.base+"/blobs/"+digest, nil)
 	})
 	if err != nil {
 		return nil, err
@@ -404,7 +427,7 @@ func (c *repoClient) getBlobRange(ctx context.Context, digest string, off, lengt
 	// Slow path: hit the registry blob endpoint without auto-following redirects
 	// so we can capture and cache a 307/302 CDN URL cleanly.
 	res, err := c.do(ctx, c.noRedir, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/blobs/"+digest, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", c.base+"/blobs/"+digest, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -444,7 +467,7 @@ func (c *repoClient) getBlobRange(ctx context.Context, digest string, off, lengt
 }
 
 func (c *repoClient) fetchRangeURL(ctx context.Context, rawURL, rangeHdr string, off, length int64) ([]byte, bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
 		return nil, false, err
 	}

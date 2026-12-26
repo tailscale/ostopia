@@ -532,8 +532,13 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 	fr.reqs++
 	fr.mu.Unlock()
 	if r.URL.Path == "/token" {
+		scope := r.URL.Query().Get("scope")
+		tok := "pull-token"
+		if strings.Contains(scope, "push") {
+			tok = "push-token"
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"token": "test-bearer-token"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": tok})
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/cdn/") {
@@ -552,8 +557,23 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="fake",scope="repo:pull,push"`, fr.srv.URL))
+	auth := r.Header.Get("Authorization")
+	isWrite := r.Method == "POST" || r.Method == "PUT"
+	if auth == "" {
+		wantScope := "repository:repo:pull"
+		if isWrite {
+			wantScope = "repository:repo:pull,push"
+		}
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="fake",scope="%s"`, fr.srv.URL, wantScope))
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if isWrite && auth != "Bearer push-token" {
+		// Mirror GHCR's exact behavior: a pull-only JWT on a write returns 403.
+		http.Error(w, `{"errors":[{"code":"DENIED","message":"permission_denied: The token provided does not match expected scopes."}]}`, http.StatusForbidden)
+		return
+	}
+	if auth != "Bearer pull-token" && auth != "Bearer push-token" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -563,14 +583,14 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.Contains(rest, "/blobs/uploads/"):
 		switch r.Method {
-		case http.MethodPost:
+		case "POST":
 			fr.mu.Lock()
 			fr.nextUp++
 			id := fr.nextUp
 			fr.mu.Unlock()
 			w.Header().Set("Location", fmt.Sprintf("/v2/%s%d", rest, id))
 			w.WriteHeader(http.StatusAccepted)
-		case http.MethodPut:
+		case "PUT":
 			dig := r.URL.Query().Get("digest")
 			data, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -595,7 +615,7 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method == http.MethodHead {
+		if r.Method == "HEAD" {
 			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 			w.WriteHeader(http.StatusOK)
 			return
@@ -606,7 +626,7 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 		repo, ref, _ := strings.Cut(rest, "/manifests/")
 		key := repo + "|" + ref
 		switch r.Method {
-		case http.MethodPut:
+		case "PUT":
 			raw, err := io.ReadAll(r.Body)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -619,7 +639,7 @@ func (fr *fakeRegistry) handle(w http.ResponseWriter, r *http.Request) {
 			fr.manifests[repo+"|"+dig] = storedManifest{mediaType: mt, raw: raw}
 			fr.mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
-		case http.MethodGet:
+		case "GET":
 			fr.mu.Lock()
 			sm, ok := fr.manifests[key]
 			fr.mu.Unlock()
