@@ -548,6 +548,38 @@ async function loadCatalog() {
   renderCatalog();
 }
 
+function osIcon(osName, distro) {
+  if (distro === 'openwrt') return '🛜';
+  switch (osName) {
+    case 'linux': return '🐧';
+    case 'android': return '🤖';
+    case 'freebsd': return '😈';
+    case 'openbsd': return '🐡';
+    case 'netbsd': return '🚩';
+    case 'hurd': return '🦬';
+    case 'plan9': return '🐇';
+    case 'haiku': return '🍃';
+    case 'illumos': return '☀️';
+    case 'windows': return '🪟';
+    case 'aix': return '🧳';
+    default: return '💻';
+  }
+}
+
+function osIconForImageID(imageID) {
+  const parts = (imageID || '').split('-');
+  return osIcon(parts[0], parts[1] || '');
+}
+
+function displayCardTitle(item) {
+  let name = item.id.replace(/^linux-/, '');
+  const suf = '-' + item.arch;
+  if (item.arch && name.endsWith(suf)) {
+    name = name.slice(0, -suf.length);
+  }
+  return name;
+}
+
 function renderCatalog() {
   const q = searchInput.value.trim().toLowerCase();
   catalogGrid.textContent = '';
@@ -579,10 +611,8 @@ function renderCatalog() {
 
     const idSpan = document.createElement('span');
     idSpan.className = 'card-id';
-    idSpan.textContent = item.emulated ? `${item.id} 🐢` : item.id;
-    if (item.emulated) {
-      idSpan.title = 'Requires QEMU TCG emulation on this host';
-    }
+    idSpan.textContent = `${osIcon(item.os, item.distro)} ${displayCardTitle(item)}`;
+    idSpan.title = item.id;
     top.appendChild(idSpan);
     card.appendChild(top);
 
@@ -654,7 +684,7 @@ function attachVM(info) {
   dot.className = `dot ${info.state}`;
   const label = document.createElement('span');
   label.className = 'tab-label';
-  label.textContent = info.emulated ? `${shortTabName(info.imageID)} 🐢` : shortTabName(info.imageID);
+  label.textContent = `${osIconForImageID(info.imageID)} ${shortTabName(info.imageID)}`;
   label.title = info.imageID;
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
@@ -904,7 +934,7 @@ function updateVMView(view, info) {
   view.info = info;
   view.dot.className = `dot ${info.state}`;
   view.statusDot.className = `dot ${info.state}`;
-  view.label.textContent = info.emulated ? `${shortTabName(info.imageID)} 🐢` : shortTabName(info.imageID);
+  view.label.textContent = `${osIconForImageID(info.imageID)} ${shortTabName(info.imageID)}`;
 
   if (info.state === 'ready' && info.bootToSSHMs > 0) {
     const secs = (info.bootToSSHMs / 1000).toFixed(1);
