@@ -211,8 +211,12 @@ printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
 chmod +x /usr/sbin/policy-rc.d
 apt-get install -y -qq --no-install-recommends \
 	git golang-go curl sudo \
-	network-manager \
+	network-manager avahi-daemon libnss-mdns libnss-myhostname \
+	dnsmasq-base nftables \
 	gdm3 gnome-core xwayland dbus-x11 \
+	xdg-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
+	xdg-user-dirs xdg-user-dirs-gtk gnome-keyring polkitd \
+	gnome-shell-extension-appindicator firefox-esr \
 	libgl1-mesa-dri mesa-vulkan-drivers
 rm -f /usr/sbin/policy-rc.d
 apt-get clean
@@ -227,25 +231,20 @@ chmod 0440 /etc/sudoers.d/90-ci
 
 printf 'export GOCACHEPROG="/usr/local/bin/cigocacher --cigocached-url=http://169.254.169.254:31364"\n' > /etc/profile.d/cigocacher.sh
 
-# Switch networking cleanly to NetworkManager (authentic Debian Desktop stack).
-rm -f /etc/netplan/* /etc/systemd/network/10-cloud-init-*.network /etc/network/interfaces.d/*
-if [ -f /etc/network/interfaces ]; then
-	printf 'source /etc/network/interfaces.d/*\nauto lo\niface lo inet loopback\n' > /etc/network/interfaces
-fi
-systemctl disable systemd-networkd systemd-networkd.socket systemd-networkd-wait-online 2>/dev/null || true
-apt-get purge -y -qq systemd-resolved 2>/dev/null || true
-rm -f /etc/resolv.conf
-mkdir -p /etc/NetworkManager/conf.d
-cat <<'EOF' > /etc/NetworkManager/conf.d/10-ci-managed.conf
-[ifupdown]
-managed=true
-
-[main]
-dns=default
-rc-manager=file
+# Match official Debian Desktop ISO networking: NetworkManager owns NICs and
+# /etc/resolv.conf directly with stock NetworkManager.conf (managed=false) and
+# no /etc/netplan or systemd-resolved.
+rm -rf /etc/netplan /etc/systemd/network/10-cloud-init-*.network /etc/network/interfaces.d/*
+mkdir -p /etc/network/interfaces.d
+cat <<'EOF' > /etc/network/interfaces
+# interfaces(5) file used by ifup(8) and ifdown(8)
+# Include files from /etc/network/interfaces.d:
+source /etc/network/interfaces.d/*
 EOF
-systemctl enable NetworkManager
-systemctl enable gdm3
+systemctl disable systemd-networkd systemd-networkd.socket systemd-networkd-wait-online 2>/dev/null || true
+apt-get purge -y -qq systemd-resolved netplan.io 2>/dev/null || true
+rm -f /etc/resolv.conf
+systemctl enable NetworkManager avahi-daemon gdm3
 
 ` + onDemandGUISetupSnippet + `
 

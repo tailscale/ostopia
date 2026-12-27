@@ -124,8 +124,13 @@ printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
 chmod +x /usr/sbin/policy-rc.d
 apt-get install -y -qq --no-install-recommends \
 	git golang-go curl sudo \
-	ubuntu-desktop-minimal network-manager gdm3 gnome-shell \
-	xwayland dbus-x11 libgl1-mesa-dri mesa-vulkan-drivers
+	ubuntu-desktop-minimal network-manager network-manager-config-connectivity-ubuntu \
+	avahi-daemon libnss-mdns dnsmasq-base nftables iptables ufw \
+	gdm3 gnome-shell gnome-shell-ubuntu-extensions xwayland dbus-x11 \
+	xdg-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
+	xdg-user-dirs xdg-user-dirs-gtk gnome-keyring polkitd \
+	libayatana-appindicator3-1 epiphany-browser \
+	libgl1-mesa-dri mesa-vulkan-drivers
 rm -f /usr/sbin/policy-rc.d
 apt-get clean
 rm -rf /var/lib/apt/lists/*
@@ -142,6 +147,7 @@ printf 'export GOCACHEPROG="/usr/local/bin/cigocacher --cigocached-url=http://16
 # Configure authentic Ubuntu Desktop networking: netplan -> NetworkManager -> systemd-resolved.
 rm -f /etc/netplan/50-cloud-init.yaml /etc/systemd/network/10-cloud-init-*.network
 cat <<'EOF' > /etc/netplan/01-network-manager-all.yaml
+# Let NetworkManager manage all devices on this system
 network:
   version: 2
   renderer: NetworkManager
@@ -149,7 +155,7 @@ EOF
 chmod 600 /etc/netplan/01-network-manager-all.yaml
 netplan generate
 systemctl disable systemd-networkd-wait-online 2>/dev/null || true
-systemctl enable NetworkManager systemd-resolved gdm3
+systemctl enable NetworkManager systemd-resolved avahi-daemon gdm3
 
 ` + onDemandGUISetupSnippet + `
 
