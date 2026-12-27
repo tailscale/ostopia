@@ -506,6 +506,10 @@ func buildQEMUArgs(
 			"-device", "virtio-rng-pci",
 		)
 	}
+	if spec.OS == "reactos" {
+		// ReactOS always needs VGA (Bochs VBE) even when running headless.
+		args = append(args, "-device", "VGA")
+	}
 	if spec.Arch == "arm64" && !hasRNG {
 		// Provide hardware entropy for arm64 UEFI and Linux under TCG cortex-a72.
 		hasRNG = true
@@ -527,6 +531,9 @@ func buildQEMUArgs(
 				"-device", "usb-kbd",
 				"-device", "usb-tablet",
 			)
+		case "reactos":
+			// ReactOS configures VGA above and attaches piix3-usb-uhci after
+			// virtio-net-pci below so PCI slot numbering stays stable.
 		case "plan9":
 			// Plan 9's aux/vga vesa driver binds standard Bochs/VESA VGA (1234:1111).
 			args = append(args,
@@ -607,6 +614,15 @@ func buildQEMUArgs(
 		args = append(args,
 			"-device", "virtio-net-pci,netdev=net0",
 			"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
+		)
+	}
+	if spec.OS == "reactos" {
+		// Attach UHCI USB 1.1 HID keyboard and absolute tablet after
+		// virtio-net-pci so the NIC keeps the same PCI slot as Stage 2 setup.
+		args = append(args,
+			"-device", "piix3-usb-uhci",
+			"-device", "usb-kbd",
+			"-device", "usb-tablet",
 		)
 	}
 

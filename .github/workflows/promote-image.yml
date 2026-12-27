@@ -54,6 +54,7 @@ on:
           - plan9-9legacy-386
           - plan9-9front-amd64
           - haiku-r1beta6-amd64
+          - reactos-0.4.16-386
           - hurd-debian-2025-amd64
           - android-blissos-20.2-amd64
 
@@ -133,6 +134,7 @@ jobs:
               plan9-9legacy-386
               plan9-9front-amd64
               haiku-r1beta6-amd64
+              reactos-0.4.16-386
               hurd-debian-2025-amd64
               android-blissos-20.2-amd64
             )

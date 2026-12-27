@@ -234,6 +234,20 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			DiskBus:     DiskIDE,
 			NICModel:    NICE1000,
 		}, true
+	case "reactos":
+		return Profile{
+			SSHUser:     "Administrator",
+			SSHPassword: "admin",
+			PoweroffCmd: "shutdown /s /t 0",
+			RAMMB:       1024,
+			CPUs:        2,
+			SmokeCmds:   []string{"ver", "ipconfig"},
+			Backends:    []Backend{BackendQEMU},
+			QEMUBoot:    BootBIOS,
+			DiskBus:     DiskIDE,
+			NICModel:    NICVirtioNet,
+			Desktop:     true,
+		}, true
 	case "aix":
 		return Profile{
 			SSHUser:     "root",

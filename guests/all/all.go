@@ -22,6 +22,7 @@ import (
 	"github.com/tailscale/ostopia/guests/openbsd"
 	"github.com/tailscale/ostopia/guests/openwrt"
 	"github.com/tailscale/ostopia/guests/plan9"
+	"github.com/tailscale/ostopia/guests/reactos"
 	"github.com/tailscale/ostopia/guests/ubuntu"
 	"github.com/tailscale/ostopia/guests/void"
 	"github.com/tailscale/ostopia/guests/windows"
@@ -87,6 +88,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(hurd.New())
 	r.Register(aix.NewWithOptions(o.AIX))
 	r.Register(android.New())
+	r.Register(reactos.New())
 }
 
 // NewRegistry returns a new [*ostopia.Registry] populated with all built-in

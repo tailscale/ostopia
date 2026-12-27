@@ -1,0 +1,262 @@
+// Copyright (c) Tailscale Inc & AUTHORS
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Command cisshd is a minimal pure-Go SSH server for ReactOS (NT 5.2 / i386)
+// CI and interactive web playground guests.
+//
+// Because ReactOS targets Windows Server 2003 (NT 5.2), cisshd is built with a
+// ReactOS-compatible Go toolchain (GOOS=windows GOARCH=386) and published as a
+// verified prebuilt binary so image builds do not require a custom Go tree.
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/binary"
+	"encoding/pem"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"golang.org/x/crypto/ssh"
+)
+
+func main() {
+	var (
+		listenAddr = flag.String("listen", ":22", "TCP address to listen on")
+		user       = flag.String("user", "Administrator", "allowed SSH username")
+		password   = flag.String("password", "admin", "allowed SSH password")
+		hostKey    = flag.String("host-key", `C:\ReactOS\cisshd_host_ed25519`, "path to persisted Ed25519 host key")
+		logFile    = flag.String("log", `C:\ReactOS\cisshd.log`, "optional log file path")
+	)
+	flag.Parse()
+
+	if *logFile != "" {
+		if f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+			log.SetOutput(f)
+		}
+	}
+
+	signer, err := loadOrCreateHostKey(*hostKey)
+	if err != nil {
+		log.Fatalf("cisshd: host key: %v", err)
+	}
+
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if !strings.EqualFold(c.User(), *user) {
+				return nil, fmt.Errorf("unknown user %q", c.User())
+			}
+			if subtle.ConstantTimeCompare(pass, []byte(*password)) != 1 {
+				return nil, fmt.Errorf("invalid password")
+			}
+			return &ssh.Permissions{}, nil
+		},
+	}
+	cfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", *listenAddr)
+	if err != nil {
+		log.Fatalf("cisshd: listen %s: %v", *listenAddr, err)
+	}
+	log.Printf("cisshd: listening on %s (user=%s)", ln.Addr(), *user)
+
+	for {
+		nc, err := ln.Accept()
+		if err != nil {
+			log.Printf("cisshd: accept: %v", err)
+			continue
+		}
+		go handleConn(nc, cfg)
+	}
+}
+
+func loadOrCreateHostKey(path string) (ssh.Signer, error) {
+	if path != "" {
+		if raw, err := os.ReadFile(path); err == nil {
+			if signer, err := ssh.ParsePrivateKey(raw); err == nil {
+				return signer, nil
+			}
+		}
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if path != "" {
+		if blk, err := ssh.MarshalPrivateKey(priv, "ostopia-reactos"); err == nil {
+			_ = os.MkdirAll(filepath.Dir(path), 0o755)
+			_ = os.WriteFile(path, pem.EncodeToMemory(blk), 0o600)
+		}
+	}
+	return ssh.NewSignerFromKey(priv)
+}
+
+func handleConn(nc net.Conn, cfg *ssh.ServerConfig) {
+	defer nc.Close()
+	sc, chans, reqs, err := ssh.NewServerConn(nc, cfg)
+	if err != nil {
+		return
+	}
+	defer sc.Close()
+	go ssh.DiscardRequests(reqs)
+
+	for newCh := range chans {
+		if newCh.ChannelType() != "session" {
+			_ = newCh.Reject(ssh.UnknownChannelType, "unknown channel type")
+			continue
+		}
+		ch, requests, err := newCh.Accept()
+		if err != nil {
+			continue
+		}
+		go handleSession(ch, requests)
+	}
+}
+
+func handleSession(ch ssh.Channel, requests <-chan *ssh.Request) {
+	defer ch.Close()
+
+	hasPTY := false
+	for req := range requests {
+		switch req.Type {
+		case "pty-req":
+			hasPTY = true
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+		case "window-change", "env":
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+		case "exec":
+			var payload struct{ Command string }
+			if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				return
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+			code := runCmd(ch, payload.Command, false)
+			sendExitStatus(ch, code)
+			return
+		case "shell":
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+			code := runCmd(ch, "", hasPTY)
+			sendExitStatus(ch, code)
+			return
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}
+
+func runCmd(ch ssh.Channel, command string, interactivePTY bool) uint32 {
+	proc, err := startChild(command)
+	if err != nil {
+		_, _ = fmt.Fprintf(ch.Stderr(), "cisshd: start cmd.exe: %v\r\n", err)
+		return 1
+	}
+	stdin := proc.Stdin()
+	stdout := proc.Stdout()
+	stderr := proc.Stderr()
+
+	var outMu sync.Mutex
+	writeCh := func(w io.Writer, p []byte) error {
+		outMu.Lock()
+		defer outMu.Unlock()
+		_, err := w.Write(p)
+		return err
+	}
+
+	var wg sync.WaitGroup
+	pumpOut := func(src io.Reader, dst io.Writer) {
+		defer wg.Done()
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := src.Read(buf)
+			if n > 0 {
+				if writeCh(dst, buf[:n]) != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}
+	wg.Add(2)
+	go pumpOut(stdout, ch)
+	if interactivePTY {
+		go pumpOut(stderr, ch)
+	} else {
+		go pumpOut(stderr, ch.Stderr())
+	}
+
+	go func() {
+		defer stdin.Close()
+		if !interactivePTY {
+			_, _ = io.Copy(stdin, ch)
+			return
+		}
+		// Interactive PTY mode: translate CR to CRLF, echo typed characters
+		// (since cmd.exe over pipes does not echo), and handle backspace/Ctrl-C.
+		var line []byte
+		buf := make([]byte, 256)
+		for {
+			n, err := ch.Read(buf)
+			for _, b := range buf[:n] {
+				switch b {
+				case '\r', '\n':
+					_ = writeCh(ch, []byte("\r\n"))
+					line = append(line, '\r', '\n')
+					if _, werr := stdin.Write(line); werr != nil {
+						return
+					}
+					line = line[:0]
+				case 0x7f, '\b':
+					if len(line) > 0 {
+						line = line[:len(line)-1]
+						_ = writeCh(ch, []byte("\b \b"))
+					}
+				case 0x03: // Ctrl-C
+					line = line[:0]
+					_ = writeCh(ch, []byte("^C\r\n"))
+				case 0x04: // Ctrl-D
+					return
+				default:
+					if b >= 0x20 || b == '\t' {
+						line = append(line, b)
+						_ = writeCh(ch, []byte{b})
+					}
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+	return proc.Wait()
+}
+
+func sendExitStatus(ch ssh.Channel, code uint32) {
+	var b [4]byte
+	binary.BigEndian.PutUint32(b[:], code)
+	_, _ = ch.SendRequest("exit-status", false, b[:])
+}

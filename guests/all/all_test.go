@@ -63,6 +63,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"openbsd-8.0-arm64",
 		"plan9-9front-amd64",
 		"plan9-9legacy-386",
+		"reactos-0.4.16-386",
 		"windows-server-2022-amd64",
 		"windows-server-2025-amd64",
 	}
@@ -110,6 +111,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"plan9":                    "plan9-9legacy-386",
 		"netbsd":                   "netbsd-11.1-amd64",
 		"hurd":                     "hurd-debian-2025-amd64",
+		"reactos":                  "reactos-0.4.16-386",
 		"aix":                      "aix-7.3-ppc64",
 	}
 	for alias, wantID := range aliasChecks {

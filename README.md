@@ -62,6 +62,7 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `plan9-9front-amd64` | `amd64` | `9front`, `plan9-9front` | Plan 9 (9front) |
 | `android-blissos-20.2-amd64` | `amd64` | `android`, `blissos` | Android (BlissOS 20.2) |
 | `haiku-r1beta6-amd64` | `amd64` | `haiku` | Haiku r1beta6 |
+| `reactos-0.4.16-386` | `386` | `reactos`, `reactos-0.4.16` | ReactOS 0.4.16 |
 | `hurd-debian-2025-amd64` | `amd64` | `hurd`, `hurd-amd64`, `debian-hurd` | Debian GNU/Hurd 2025 |
 | `aix-7.3-ppc64` | `ppc64` | `aix`, `aix-7.3` | IBM AIX 7.3 (caller-supplied base image, patched QEMU pseries) |
 
