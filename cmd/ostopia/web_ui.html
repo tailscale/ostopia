@@ -759,8 +759,11 @@ function attachVM(info) {
   const errBanner = document.createElement('div');
   errBanner.className = 'vm-error-banner hidden';
 
+  const hasSerial = info.hasSerial !== false;
+  const defaultLayout = info.gui ? (hasSerial ? 'split' : 'vnc') : 'serial';
+
   const body = document.createElement('div');
-  body.className = info.gui ? 'vm-body layout-split' : 'vm-body layout-serial';
+  body.className = `vm-body layout-${defaultLayout}`;
 
   // VNC Panel
   let vncScreen = null;
@@ -795,15 +798,20 @@ function attachVM(info) {
     vncOverlay = document.createElement('div');
     vncOverlay.className = 'vnc-overlay';
     vncOverlayMsg = document.createElement('div');
-    vncOverlayMsg.textContent = 'Waiting for VNC display...';
+    vncOverlayMsg.textContent = hasSerial
+      ? 'Waiting for VNC display...'
+      : 'Booting guest (waiting for VNC Screen Sharing)...';
     vncOverlay.appendChild(vncOverlayMsg);
     vncPanel.append(vncScreen, vncOverlay);
     body.appendChild(vncPanel);
 
-    for (const [mode, title] of [['split', 'Split'], ['vnc', 'VNC'], ['serial', 'Serial'], ['vnc-ssh', 'VNC+SSH'], ['ssh', 'SSH']]) {
+    const guiModes = hasSerial
+      ? [['split', 'Split'], ['vnc', 'VNC'], ['serial', 'Serial'], ['vnc-ssh', 'VNC+SSH'], ['ssh', 'SSH']]
+      : [['vnc', 'VNC'], ['vnc-ssh', 'VNC+SSH'], ['ssh', 'SSH']];
+    for (const [mode, title] of guiModes) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = mode === 'split' ? 'btn active' : 'btn';
+      b.className = mode === defaultLayout ? 'btn active' : 'btn';
       b.textContent = title;
       if (mode === 'ssh' || mode === 'vnc-ssh') {
         b.style.display = 'none';
@@ -885,7 +893,7 @@ function attachVM(info) {
   const view = {
     id: info.id,
     info,
-    layout: info.gui ? 'split' : 'serial',
+    layout: defaultLayout,
     layoutBtns,
     setLayout,
     tab,

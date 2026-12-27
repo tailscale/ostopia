@@ -128,6 +128,7 @@ type webCatalogItem struct {
 	OCIRef     string   `json:"ociRef,omitempty"`
 	Desktop    bool     `json:"desktop"`
 	HasDisplay bool     `json:"hasDisplay"`
+	HasSerial  bool     `json:"hasSerial"`
 }
 
 type webCatalogResponse struct {
@@ -143,6 +144,7 @@ type webVMInfo struct {
 	Emulated    bool   `json:"emulated"`
 	GUI         bool   `json:"gui"`
 	HasDisplay  bool   `json:"hasDisplay"`
+	HasSerial   bool   `json:"hasSerial"`
 	State       string `json:"state"` // "booting", "ready", "error", "stopping"
 	Phase       string `json:"phase"`
 	Error       string `json:"error,omitempty"`
@@ -168,6 +170,7 @@ type webVM struct {
 	emulated   bool
 	gui        bool
 	hasDisplay bool
+	hasSerial  bool
 	createdAt  int64
 
 	vncSockDir string
@@ -316,6 +319,7 @@ func buildWebCatalog(
 			OCIRef:     ociRef,
 			Desktop:    desktop,
 			HasDisplay: hasDisplay,
+			HasSerial:  !prof.NoSerial,
 		})
 	}
 
@@ -495,6 +499,7 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		arch       string
 		vncPass    string
 		hasDisplay = true
+		hasSerial  = true
 	)
 	if oci.IsRef(imageArg) {
 		target.OCIRef = imageArg
@@ -511,6 +516,7 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		hasDisplay = spec.Arch != "s390x" && spec.Arch != "ppc64" && spec.Arch != "riscv64"
 		if prof, ok := imgtest.ProfileFor(spec); ok {
 			vncPass = prof.VNCPassword
+			hasSerial = !prof.NoSerial
 		}
 
 		if !s.remoteOnly {
@@ -544,6 +550,7 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		emulated:   arch != "" && isArchEmulatedOnHost(arch),
 		gui:        enableGUI,
 		hasDisplay: hasDisplay,
+		hasSerial:  hasSerial,
 		createdAt:  time.Now().UnixMilli(),
 		vncSockDir: vncSockDir,
 		vncSock:    vncSock,
@@ -658,8 +665,11 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 			vm.imageID = spec.ID()
 			vm.arch = spec.Arch
 			vm.emulated = isArchEmulatedOnHost(spec.Arch)
-			if prof, ok := imgtest.ProfileFor(spec); ok && prof.VNCPassword != "" {
-				vm.vncPass = prof.VNCPassword
+			if prof, ok := imgtest.ProfileFor(spec); ok {
+				if prof.VNCPassword != "" {
+					vm.vncPass = prof.VNCPassword
+				}
+				vm.hasSerial = !prof.NoSerial
 			}
 			vm.mu.Unlock()
 			vm.broadcastState()
@@ -792,6 +802,7 @@ func (vm *webVM) infoLocked() webVMInfo {
 		Emulated:    vm.emulated,
 		GUI:         vm.gui,
 		HasDisplay:  vm.hasDisplay,
+		HasSerial:   vm.hasSerial,
 		State:       vm.state,
 		Phase:       vm.phase,
 		Error:       vm.errMsg,

@@ -67,6 +67,7 @@ type Profile struct {
 	THVHyperV   bool   // enable kvm_hyperv=on for Windows
 	NitroGPU    bool   // enable headless_gpu=on for Android under Nitro
 	Desktop     bool   // supports graphical desktop (always or on demand via --gui)
+	NoSerial    bool   // guest does not emit a serial console
 }
 
 // SupportsBackend reports whether p includes be.
@@ -261,6 +262,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			SmokeCmds:   []string{"sw_vers", "uname -a", "df -h /", "sudo true"},
 			Backends:    []Backend{BackendMantsana},
 			Desktop:     true,
+			NoSerial:    true,
 		}, true
 	case "aix":
 		return Profile{
