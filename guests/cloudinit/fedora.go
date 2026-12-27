@@ -52,7 +52,7 @@ func fedoraForArch(arch string) ostopia.Builder {
 			},
 			DefaultDisk: "20G",
 			DefaultRAM:  "4096",
-			DefaultCPUs: "2",
+			DefaultCPUs: "4",
 			User:        "fedora",
 			Password:    "admin",
 			MetaData:    "instance-id: fedora-ci-build\nlocal-hostname: fedora-ci\n",

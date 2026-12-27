@@ -288,11 +288,15 @@ rm -f /home/debian/.ssh/authorized_keys /root/.ssh/authorized_keys
 			},
 			DefaultDisk:    diskSize,
 			DefaultRAM:     ramMB,
-			DefaultCPUs:    "2",
+			DefaultCPUs:    "4",
 			BuildExtraArgs: buildExtraArgs,
 			User:           "debian",
 			Password:       "admin",
 			MetaData:       "instance-id: " + hostname + "-build\nlocal-hostname: " + hostname + "\n",
+			// Provide an explicit NoCloud network-config matching en*/eth* so
+			// cloud-init-local configures DHCP even when slow TCG delays
+			// virtio_net PCI probing past cloud-init-local.service.
+			NetworkConfig: "version: 2\nethernets:\n  all-en:\n    match:\n      name: \"en*\"\n    dhcp4: true\n  all-eth:\n    match:\n      name: \"eth*\"\n    dhcp4: true\n",
 			UserData: func(key string) string {
 				return qemubuild.StandardUserData("debian", "admin", "/bin/bash", key)
 			},

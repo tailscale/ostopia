@@ -36,6 +36,7 @@ type CloudInitSpec struct {
 	BuildPasswords []string
 	UserData       func(authorizedKey string) string
 	MetaData       string
+	NetworkConfig  string // optional NoCloud network-config YAML
 
 	CrossGOOS      string
 	CacherGuestTmp string
@@ -152,7 +153,7 @@ func (c *CloudInitBuilder) build(ctx context.Context, tc *buildy.TargetContext, 
 	}
 
 	tc.Logf("creating cloud-init seed ISO...")
-	ciISO, err := CreateNoCloudISO(ctx, tmpDir, spec.MetaData, spec.UserData(authorizedKey))
+	ciISO, err := CreateNoCloudISOWithNetwork(ctx, tmpDir, spec.MetaData, spec.UserData(authorizedKey), spec.NetworkConfig)
 	if err != nil {
 		return err
 	}

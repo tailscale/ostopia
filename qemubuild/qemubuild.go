@@ -364,6 +364,12 @@ func SSHFetch(sc *ssh.Client, src, dst string) error {
 // CreateNoCloudISO builds a NoCloud seed ISO labeled "cidata" containing
 // meta-data and user-data using xorriso.
 func CreateNoCloudISO(ctx context.Context, tmpDir, metaData, userData string) (string, error) {
+	return CreateNoCloudISOWithNetwork(ctx, tmpDir, metaData, userData, "")
+}
+
+// CreateNoCloudISOWithNetwork builds a NoCloud seed ISO labeled "cidata"
+// containing meta-data, user-data, and an optional network-config file.
+func CreateNoCloudISOWithNetwork(ctx context.Context, tmpDir, metaData, userData, networkConfig string) (string, error) {
 	ciDir := filepath.Join(tmpDir, "cidata")
 	if err := os.MkdirAll(ciDir, 0755); err != nil {
 		return "", err
@@ -373,6 +379,11 @@ func CreateNoCloudISO(ctx context.Context, tmpDir, metaData, userData string) (s
 	}
 	if err := os.WriteFile(filepath.Join(ciDir, "user-data"), []byte(userData), 0644); err != nil {
 		return "", err
+	}
+	if networkConfig != "" {
+		if err := os.WriteFile(filepath.Join(ciDir, "network-config"), []byte(networkConfig), 0644); err != nil {
+			return "", err
+		}
 	}
 	ciISO := filepath.Join(tmpDir, "cidata.iso")
 	cmd := exec.CommandContext(ctx, "xorriso", "-as", "mkisofs", "-quiet", "-o", ciISO, "-V", "cidata", "-J", "-r", ciDir)
