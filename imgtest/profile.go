@@ -148,6 +148,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVNitro:    BootUEFI,
 			DiskBus:     DiskVirtioBlk,
 			NICModel:    NICVirtioNet,
+			Desktop:     true,
 		}, true
 	case "illumos":
 		return Profile{

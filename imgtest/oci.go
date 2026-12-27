@@ -535,6 +535,23 @@ func buildQEMUArgs(
 				"-device", "usb-kbd",
 				"-device", "usb-tablet",
 			)
+		case "netbsd":
+			// NetBSD's viogpu lacks wsfb mmap and virtio-gpu-pci exposes
+			// PixelBltOnly GOP on arm64 UEFI; standard Bochs VGA / bochs-display
+			// (1234:1111) provides a real linear framebuffer for Xorg on both arches.
+			gpuDev := "VGA"
+			if spec.Arch == "arm64" {
+				gpuDev = "ramfb"
+			}
+			args = append(args, "-device", gpuDev)
+			if !hasRNG {
+				args = append(args, "-device", "virtio-rng-pci")
+			}
+			args = append(args,
+				"-device", "qemu-xhci",
+				"-device", "usb-kbd",
+				"-device", "usb-tablet",
+			)
 		default:
 			gpuDev := "virtio-gpu-pci"
 			if spec.Arch == "amd64" || spec.Arch == "386" {

@@ -283,9 +283,11 @@ printf 'BOOTSTRAP_%%s\n' OK
 
 	pkgPath := pkgPathAMD64
 	bootCfgHeader := "consdev=com0,115200\n"
+	enableTTY00 := "sed -i.bak -E 's/^(tty00[[:space:]]+.*)[[:space:]]+off([[:space:]]|$)/\\1 on\\2/' /etc/ttys || true\nrm -f /etc/ttys.bak\n"
 	if arch == "arm64" {
 		pkgPath = pkgPathARM64
 		bootCfgHeader = ""
+		enableTTY00 = ""
 	}
 
 	setupScript := `
@@ -305,9 +307,9 @@ rm -f /tmp/cigocacher
 printf 'export PATH="$PATH:/usr/pkg/bin:/usr/pkg/sbin:/usr/local/bin"\n' >> /etc/profile
 printf 'export GOCACHEPROG="/usr/local/bin/cigocacher --cigocached-url=http://169.254.169.254:31364"\n' >> /etc/profile
 
-# Install common dev tools and sudo from NetBSD pkgsrc binary packages.
+# Install common dev tools, sudo, and dmidecode (for SMBIOS --gui detection).
 export PKG_PATH="` + pkgPath + `"
-pkg_add sudo bash git-base curl
+pkg_add sudo bash git-base curl dmidecode
 
 # Create the CI user with passwordless sudo.
 if ! id ` + guestUser + ` >/dev/null 2>&1; then
@@ -329,11 +331,13 @@ BOOTEOF
 
 if [ -d /boot/EFI ]; then
 	mkdir -p /boot/EFI/NetBSD
+	cp /boot.cfg /boot/boot.cfg
 	cp /boot.cfg /boot/EFI/NetBSD/boot.cfg
 else
 	mkdir -p /mnt/esp
 	if mount -t msdos /dev/dk0 /mnt/esp 2>/dev/null || mount -t msdos "NAME=EFI system" /mnt/esp 2>/dev/null || mount -t msdos "NAME=EFI" /mnt/esp 2>/dev/null; then
 		mkdir -p /mnt/esp/EFI/NetBSD
+		cp /boot.cfg /mnt/esp/boot.cfg
 		cp /boot.cfg /mnt/esp/EFI/NetBSD/boot.cfg
 		umount /mnt/esp
 	fi
@@ -341,16 +345,46 @@ else
 fi
 
 # Enable serial console getty on tty00 (com0) on x86_64.
-sed -i.bak -E 's/^(tty00[[:space:]]+.*)[[:space:]]+off([[:space:]]|$)/\1 on\2/' /etc/ttys || true
-rm -f /etc/ttys.bak
+` + enableTTY00 + `
 
-# Configure rc.conf: enable dhcpcd and sshd, disable first-boot resize scripts,
-# and set predictable hostname.
+# Install on-demand X11 + CTWM rc.d service gated on SMBIOS Type 11
+# io.systemd.credential:ostopia.gui=1 so headless CI boots stay text-only.
+cat > /etc/rc.d/ostopia_gui << 'GUIEOF'
+#!/bin/sh
+#
+# PROVIDE: ostopia_gui
+# REQUIRE: LOGIN wscons
+
+. /etc/rc.subr
+
+name="ostopia_gui"
+rcvar=$name
+start_cmd="ostopia_gui_start"
+stop_cmd=":"
+
+ostopia_gui_start() {
+	if ! /usr/pkg/sbin/dmidecode -t 11 2>/dev/null | grep -q 'ostopia.gui=1'; then
+		return 0
+	fi
+	echo "Starting NetBSD X11 + CTWM session (ostopia.gui=1)."
+	/etc/rc.d/wscons onestart >/dev/null 2>&1 || true
+	/usr/sbin/wsconscfg 0 >/dev/null 2>&1 || true
+	/usr/bin/su -l ` + guestUser + ` -c 'HOME=/home/` + guestUser + ` PATH=/usr/X11R7/bin:/usr/pkg/bin:/usr/bin:/bin /usr/X11R7/bin/xinit /etc/X11/xinit/xinitrc -- /usr/X11R7/bin/Xorg :0 vt05 -nolisten tcp >/tmp/ostopia-xorg.log 2>&1 &'
+}
+
+load_rc_config $name
+run_rc_command "$1"
+GUIEOF
+chmod 0555 /etc/rc.d/ostopia_gui
+
+# Configure rc.conf: enable dhcpcd, sshd, and conditional ostopia_gui, disable
+# first-boot resize scripts, and set predictable hostname.
 sed -i.bak -E \
 	-e '/^resize_gpt=/d' \
 	-e '/^resize_root=/d' \
 	-e '/^dhcpcd=/d' \
 	-e '/^sshd=/d' \
+	-e '/^ostopia_gui=/d' \
 	-e '/^hostname=/d' \
 	/etc/rc.conf
 rm -f /etc/rc.conf.bak
@@ -359,6 +393,7 @@ hostname="netbsd-ci"
 dhcpcd=YES
 dhcpcd_flags="-qM"
 sshd=YES
+ostopia_gui=YES
 RCEOF
 
 # Configure sshd for password auth as the CI user, remove temporary root key.
