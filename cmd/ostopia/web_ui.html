@@ -581,6 +581,7 @@ function osIcon(osName, distro) {
     case 'reactos': return '⚛️';
     case 'illumos': return '☀️';
     case 'windows': return '🪟';
+    case 'macos': return '🍎';
     case 'aix': return '🧳';
     default: return '💻';
   }
@@ -794,7 +795,7 @@ function attachVM(info) {
     vncOverlay = document.createElement('div');
     vncOverlay.className = 'vnc-overlay';
     vncOverlayMsg = document.createElement('div');
-    vncOverlayMsg.textContent = 'Waiting for QEMU VNC display...';
+    vncOverlayMsg.textContent = 'Waiting for VNC display...';
     vncOverlay.appendChild(vncOverlayMsg);
     vncPanel.append(vncScreen, vncOverlay);
     body.appendChild(vncPanel);
@@ -1023,11 +1024,12 @@ function connectVNC(view) {
   if (view.closed || !view.vncScreen) return;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = `${proto}//${location.host}/api/vms/${encodeURIComponent(view.id)}/vnc`;
-  view.vncOverlayMsg.textContent = 'Connecting to QEMU VNC...';
+  view.vncOverlayMsg.textContent = 'Connecting to VNC...';
   view.vncOverlay.classList.remove('hidden');
 
   try {
-    const rfb = new RFB(view.vncScreen, url);
+    const rfbOpts = view.info.vncPassword ? { credentials: { password: view.info.vncPassword } } : {};
+    const rfb = new RFB(view.vncScreen, url, rfbOpts);
     rfb.scaleViewport = true;
     rfb.resizeSession = false;
     rfb.background = '#000';

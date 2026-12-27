@@ -34,6 +34,7 @@ const (
 	BackendFirecracker Backend = "firecracker"
 	BackendTHVKVM      Backend = "thv-kvm"
 	BackendTHVNitro    Backend = "thv-nitro"
+	BackendMantsana    Backend = "mantsana"
 )
 
 // AllBackends lists every supported test backend in display order.
@@ -42,16 +43,17 @@ var AllBackends = []Backend{
 	BackendFirecracker,
 	BackendTHVKVM,
 	BackendTHVNitro,
+	BackendMantsana,
 }
 
 // ParseBackend validates s as a known Backend.
 func ParseBackend(s string) (Backend, error) {
 	b := Backend(strings.TrimSpace(s))
 	switch b {
-	case BackendQEMU, BackendFirecracker, BackendTHVKVM, BackendTHVNitro:
+	case BackendQEMU, BackendFirecracker, BackendTHVKVM, BackendTHVNitro, BackendMantsana:
 		return b, nil
 	default:
-		return "", fmt.Errorf("unknown backend %q (want qemu, firecracker, thv-kvm, or thv-nitro)", s)
+		return "", fmt.Errorf("unknown backend %q (want qemu, firecracker, thv-kvm, thv-nitro, or mantsana)", s)
 	}
 }
 
@@ -175,6 +177,9 @@ func DetectBackends(opts Options) []Backend {
 			}
 		}
 	}
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		out = append(out, BackendMantsana)
+	}
 	return out
 }
 
@@ -288,6 +293,8 @@ func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDi
 		err = runTHV(runCtx, img, imgDir, diskSrc, prof, opts, false, &res, logf)
 	case BackendTHVNitro:
 		err = runTHV(runCtx, img, imgDir, diskSrc, prof, opts, true, &res, logf)
+	case BackendMantsana:
+		err = runMantsana(runCtx, img, imgDir, diskSrc, prof, opts, &res, logf)
 	default:
 		err = fmt.Errorf("unknown backend %q", be)
 	}
@@ -339,6 +346,13 @@ func hostPrereqSkip(spec image.Spec, be Backend, opts Options) string {
 		}
 		if opts.FirecrackerBin == "" {
 			return "firecracker binary not found"
+		}
+	case BackendMantsana:
+		if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+			return "mantsana requires macOS on Apple Silicon (darwin/arm64)"
+		}
+		if spec.Arch != "arm64" {
+			return fmt.Sprintf("mantsana only supports arm64 guests, not %s", spec.Arch)
 		}
 	case BackendQEMU:
 		bin, _, _ := qemu.BootDefaultsForArch(spec.Arch)

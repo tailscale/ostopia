@@ -56,6 +56,8 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `linux-openwrt-25.12-arm64` | `arm64` | `openwrt-arm64`, `openwrt-25.12-arm64` | OpenWrt 25.12 |
 | `windows-server-2022-amd64` | `amd64` | `windows`, `windows-2022` | Windows Server 2022 + migration snapshot |
 | `windows-server-2025-amd64` | `amd64` | `windows-2025` | Windows Server 2025 + migration snapshot |
+| `macos-15-arm64` | `arm64` | `macos-15`, `macos-sequoia`, `sequoia` | macOS 15 (Sequoia, Tart OCI + mantsana) |
+| `macos-26-arm64` | `arm64` | `macos`, `macos-26`, `macos-tahoe`, `tahoe` | macOS 26 (Tahoe, Tart OCI + mantsana) |
 | `freebsd-15.2-amd64` | `amd64` | `freebsd`, `freebsd-15.2` | FreeBSD 15.2-RELEASE |
 | `freebsd-15.2-arm64` | `arm64` | `freebsd-arm64`, `freebsd-15.2-arm64` | FreeBSD 15.2-RELEASE |
 | `netbsd-11.1-amd64` | `amd64` | `netbsd`, `netbsd-11.1` | NetBSD 11.1 |

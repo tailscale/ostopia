@@ -24,7 +24,7 @@ import (
 func runBoot(reg *ostopia.Registry, args []string) error {
 	fs := flag.NewFlagSet("ostopia boot", flag.ContinueOnError)
 	var (
-		backendFlag   = fs.String("backend", "", "VMM backend to use (qemu, thv-kvm, thv-nitro); empty auto-detects")
+		backendFlag   = fs.String("backend", "", "VMM backend to use (qemu, thv-kvm, thv-nitro, mantsana); empty auto-detects")
 		outputRoot    = fs.String("output-root", "", "output root directory for local built images (default ./output)")
 		imageDir      = fs.String("image-dir", "", "boot a specific local image version directory directly")
 		version       = fs.String("version", string(image.VersionStable), "image channel/version: stable, unstable, or exact local version dir")
@@ -207,7 +207,7 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 // isPublicGHCRImage reports whether spec is published by the public GitHub
 // Actions workflow to ghcr.io/tailscale/ostopia.
 func isPublicGHCRImage(spec image.Spec) bool {
-	return spec.OS != "windows" && spec.OS != "aix"
+	return spec.OS != "windows" && spec.OS != "aix" && spec.OS != "macos"
 }
 
 func hasExplicitArch(name string) bool {

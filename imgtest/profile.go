@@ -47,6 +47,7 @@ const (
 type Profile struct {
 	SSHUser     string
 	SSHPassword string
+	VNCPassword string // optional VNC password for guest Screen Sharing (RFB VncAuth)
 	PoweroffCmd string
 	RAMMB       int
 	CPUs        int
@@ -247,6 +248,18 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVKVMBoot:  BootBIOS,
 			DiskBus:     DiskIDE,
 			NICModel:    NICVirtioNet,
+			Desktop:     true,
+		}, true
+	case "macos":
+		return Profile{
+			SSHUser:     "admin",
+			SSHPassword: "admin",
+			VNCPassword: "admin",
+			PoweroffCmd: "sudo shutdown -h now",
+			RAMMB:       8192,
+			CPUs:        4,
+			SmokeCmds:   []string{"sw_vers", "uname -a", "df -h /", "sudo true"},
+			Backends:    []Backend{BackendMantsana},
 			Desktop:     true,
 		}, true
 	case "aix":

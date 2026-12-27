@@ -10,7 +10,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -513,27 +512,4 @@ func bootTHV(
 			return nil
 		},
 	}, nil
-}
-
-func serveTCPForward(ln net.Listener, dial func(context.Context) (net.Conn, error)) {
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		go func(src net.Conn) {
-			defer src.Close()
-			dctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			dst, err := dial(dctx)
-			cancel()
-			if err != nil {
-				return
-			}
-			defer dst.Close()
-			done := make(chan struct{}, 2)
-			go func() { _, _ = io.Copy(dst, src); done <- struct{}{} }()
-			go func() { _, _ = io.Copy(src, dst); done <- struct{}{} }()
-			<-done
-		}(c)
-	}
 }

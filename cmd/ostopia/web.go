@@ -150,6 +150,7 @@ type webVMInfo struct {
 	SSHPort     int    `json:"sshPort,omitempty"`
 	SSHUser     string `json:"sshUser,omitempty"`
 	SSHPassword string `json:"sshPassword,omitempty"`
+	VNCPassword string `json:"vncPassword,omitempty"`
 	BootToSSHMs int64  `json:"bootToSSHMs,omitempty"`
 	VNCReady    bool   `json:"vncReady"`
 	CreatedAt   int64  `json:"createdAt"`
@@ -184,6 +185,7 @@ type webVM struct {
 	sshPort  int
 	sshUser  string
 	sshPass  string
+	vncPass  string
 	bootMs   int64
 	vncReady bool
 	lazy     *oci.LazyDisk
@@ -291,6 +293,9 @@ func buildWebCatalog(
 			if refs, err := oci.RefsForSpec(repoPrefix, spec, "", ch); err == nil {
 				ociRef = refs.Arch.String()
 			}
+		}
+		if spec.OS == "macos" && (runtime.GOOS != "darwin" || runtime.GOARCH != "arm64") {
+			continue
 		}
 		if spec.Arch == hostArch {
 			hasNative[groupKey{spec.OS, spec.Distro, spec.Version}] = true
@@ -488,6 +493,7 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		hasSpec    bool
 		imageID    string
 		arch       string
+		vncPass    string
 		hasDisplay = true
 	)
 	if oci.IsRef(imageArg) {
@@ -502,7 +508,10 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		hasSpec = true
 		imageID = spec.ID()
 		arch = spec.Arch
-		hasDisplay = spec.Arch != "s390x" && spec.Arch != "ppc64"
+		hasDisplay = spec.Arch != "s390x" && spec.Arch != "ppc64" && spec.Arch != "riscv64"
+		if prof, ok := imgtest.ProfileFor(spec); ok {
+			vncPass = prof.VNCPassword
+		}
 
 		if !s.remoteOnly {
 			if img, err := image.ResolveVersion(s.outRoot, spec, s.version); err == nil {
@@ -538,6 +547,7 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		createdAt:  time.Now().UnixMilli(),
 		vncSockDir: vncSockDir,
 		vncSock:    vncSock,
+		vncPass:    vncPass,
 		bootCtx:    bootCtx,
 		cancelBoot: cancelBoot,
 		doneCh:     make(chan struct{}),
@@ -648,6 +658,9 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 			vm.imageID = spec.ID()
 			vm.arch = spec.Arch
 			vm.emulated = isArchEmulatedOnHost(spec.Arch)
+			if prof, ok := imgtest.ProfileFor(spec); ok && prof.VNCPassword != "" {
+				vm.vncPass = prof.VNCPassword
+			}
 			vm.mu.Unlock()
 			vm.broadcastState()
 		},
@@ -674,8 +687,12 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 		},
 	}
 
+	backends := []imgtest.Backend{imgtest.BackendQEMU}
+	if spec.OS == "macos" {
+		backends = []imgtest.Backend{imgtest.BackendMantsana}
+	}
 	opts := imgtest.Options{
-		Backends:    []imgtest.Backend{imgtest.BackendQEMU},
+		Backends:    backends,
 		Timeout:     s.timeout,
 		QEMUBin:     s.qemuBin,
 		OCICacheDir: s.ociCacheDir,
@@ -723,6 +740,7 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 	vm.sshPort = rvm.SSHPort
 	vm.sshUser = rvm.Profile.SSHUser
 	vm.sshPass = rvm.Profile.SSHPassword
+	vm.vncPass = rvm.Profile.VNCPassword
 	vm.bootMs = rvm.BootToSSH.Milliseconds()
 	if vm.gui {
 		vm.vncReady = true
@@ -781,6 +799,7 @@ func (vm *webVM) infoLocked() webVMInfo {
 		SSHPort:     vm.sshPort,
 		SSHUser:     vm.sshUser,
 		SSHPassword: vm.sshPass,
+		VNCPassword: vm.vncPass,
 		BootToSSHMs: vm.bootMs,
 		VNCReady:    vm.vncReady,
 		CreatedAt:   vm.createdAt,

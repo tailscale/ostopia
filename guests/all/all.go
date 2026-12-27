@@ -16,6 +16,7 @@ import (
 	"github.com/tailscale/ostopia/guests/cloudinit"
 	"github.com/tailscale/ostopia/guests/haiku"
 	"github.com/tailscale/ostopia/guests/hurd"
+	"github.com/tailscale/ostopia/guests/macos"
 	"github.com/tailscale/ostopia/guests/netbsd"
 	"github.com/tailscale/ostopia/guests/ninefront"
 	"github.com/tailscale/ostopia/guests/nixos"
@@ -71,6 +72,8 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 
 	r.Register(windows.New2022())
 	r.Register(windows.New2025())
+	r.Register(macos.NewSequoia())
+	r.Register(macos.NewTahoe())
 	cloudinit.RegisterAll(r)
 	r.Register(openbsd.New())
 	r.Register(openbsd.NewARM64())

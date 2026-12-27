@@ -261,6 +261,8 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 		rvm, err = bootTHV(bootCtx, spec, img, diskSrc, target.SSHPort, target.Hooks, prof, opts, false, logf)
 	case BackendTHVNitro:
 		rvm, err = bootTHV(bootCtx, spec, img, diskSrc, target.SSHPort, target.Hooks, prof, opts, true, logf)
+	case BackendMantsana:
+		rvm, err = bootMantsana(bootCtx, spec, img, diskSrc, target.SSHPort, target.Hooks, prof, opts, logf)
 	default:
 		err = fmt.Errorf("boot does not support backend %q", be)
 	}
