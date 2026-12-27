@@ -563,7 +563,7 @@ async function loadCatalog() {
   const res = await fetch('/api/catalog');
   const data = await res.json();
   catalog = data.items || [];
-  hostSub.textContent = `Host: ${data.hostOS}/${data.hostArch} · ${catalog.length} images (🐢 = QEMU TCG emulation)`;
+  hostSub.textContent = `Host: ${data.hostOS}/${data.hostArch} · ${catalog.length} images`;
   renderCatalog();
 }
 
@@ -660,10 +660,12 @@ function renderCatalog() {
       emuB.textContent = '🐢 emulated';
       badges.appendChild(emuB);
     }
-    const srcB = document.createElement('span');
-    srcB.className = item.local ? 'badge local' : 'badge';
-    srcB.textContent = item.local ? 'local' : 'ghcr.io';
-    badges.appendChild(srcB);
+    if (item.local) {
+      const srcB = document.createElement('span');
+      srcB.className = 'badge local';
+      srcB.textContent = 'local';
+      badges.appendChild(srcB);
+    }
 
     card.appendChild(badges);
     card.addEventListener('click', () => launchVM(item));
