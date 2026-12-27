@@ -503,7 +503,8 @@ const guiCheckbox = document.getElementById('guiCheckbox');
 const filterPills = document.getElementById('filterPills');
 
 let catalog = [];
-let activeFilter = 'all';
+let filterDesktop = false;
+let filterAccel = null; // null | 'native' | 'emulated'
 let activeTabID = null; // null means picker view
 const vmViews = new Map(); // id -> view object
 
@@ -529,14 +530,32 @@ addBtn.addEventListener('click', () => {
   searchInput.focus();
 });
 
+function syncFilterPills() {
+  for (const p of filterPills.querySelectorAll('.pill')) {
+    const f = p.dataset.filter;
+    const on =
+      (f === 'all' && !filterDesktop && filterAccel === null) ||
+      (f === 'desktop' && filterDesktop) ||
+      (f === 'native' && filterAccel === 'native') ||
+      (f === 'emulated' && filterAccel === 'emulated');
+    p.classList.toggle('active', on);
+  }
+}
+
 searchInput.addEventListener('input', renderCatalog);
 filterPills.addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-filter]');
   if (!btn) return;
-  activeFilter = btn.dataset.filter;
-  for (const p of filterPills.querySelectorAll('.pill')) {
-    p.classList.toggle('active', p === btn);
+  const f = btn.dataset.filter;
+  if (f === 'all') {
+    filterDesktop = false;
+    filterAccel = null;
+  } else if (f === 'desktop') {
+    filterDesktop = !filterDesktop;
+  } else if (f === 'native' || f === 'emulated') {
+    filterAccel = filterAccel === f ? null : f;
   }
+  syncFilterPills();
   renderCatalog();
 });
 
@@ -585,9 +604,9 @@ function renderCatalog() {
   catalogGrid.textContent = '';
 
   const filtered = catalog.filter((item) => {
-    if (activeFilter === 'desktop' && !item.desktop) return false;
-    if (activeFilter === 'native' && item.emulated) return false;
-    if (activeFilter === 'emulated' && !item.emulated) return false;
+    if (filterDesktop && !item.desktop) return false;
+    if (filterAccel === 'native' && item.emulated) return false;
+    if (filterAccel === 'emulated' && !item.emulated) return false;
     if (!q) return true;
     const hay = [item.id, item.desc, ...(item.aliases || [])].join(' ').toLowerCase();
     return hay.includes(q);
