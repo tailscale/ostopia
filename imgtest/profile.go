@@ -329,6 +329,8 @@ func linuxProfile(spec image.Spec) Profile {
 	switch spec.Distro {
 	case "alpine":
 		poweroff = "sudo poweroff"
+	case "chimera":
+		poweroff = "doas poweroff"
 	case "guix":
 		poweroff = "sudo halt"
 	case "amazonlinux":
