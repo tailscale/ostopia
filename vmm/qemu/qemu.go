@@ -50,13 +50,14 @@ const (
 
 	// ARM64Binary, ARM64MachineKVM, ARM64MachineHVF, ARM64MachineTCG, and
 	// ARM64CPU are the defaults for arm64 (aarch64) QEMU guests.
-	// cortex-a72 is fast under TCG and avoids SVE/SME kernel traps in guests
-	// such as OpenBSD 8.0.
+	// neoverse-n1 implements ARMv8.2-A (including LSE atomics required by Amazon
+	// Linux 2023 and 2027 arm64) without SVE or SME (avoiding kernel traps in
+	// guests such as OpenBSD 8.0).
 	ARM64Binary     = "qemu-system-aarch64"
 	ARM64MachineKVM = "type=virt,accel=kvm,gic-version=max"
 	ARM64MachineHVF = "type=virt,accel=hvf"
 	ARM64MachineTCG = "type=virt,accel=tcg"
-	ARM64CPU        = "cortex-a72"
+	ARM64CPU        = "neoverse-n1"
 
 	// RISCV64Binary, RISCV64MachineKVM, RISCV64MachineTCG, and RISCV64CPU are
 	// the defaults for riscv64 QEMU guests. Setting acpi=off passes QEMU's
@@ -250,7 +251,7 @@ func InstallHint(bin string) string {
 	case "darwin":
 		return fmt.Sprintf("%s not found on PATH; install QEMU on macOS with: brew install qemu", bin)
 	case "linux":
-		return fmt.Sprintf("%s not found on PATH; install QEMU (e.g. sudo apt-get install qemu-system-x86 qemu-system-arm qemu-system-misc qemu-system-s390x qemu-efi-aarch64 qemu-efi-riscv64 qemu-utils)", bin)
+		return fmt.Sprintf("%s not found on PATH; install QEMU (e.g. sudo apt-get install qemu-system-x86 qemu-system-arm qemu-system-riscv qemu-system-s390x qemu-efi-aarch64 qemu-efi-riscv64 qemu-utils)", bin)
 	default:
 		return fmt.Sprintf("%s not found on PATH; install QEMU and ensure it is on PATH", bin)
 	}
