@@ -244,6 +244,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			SmokeCmds:   []string{"ver", "ipconfig"},
 			Backends:    []Backend{BackendQEMU},
 			QEMUBoot:    BootBIOS,
+			THVKVMBoot:  BootBIOS,
 			DiskBus:     DiskIDE,
 			NICModel:    NICVirtioNet,
 			Desktop:     true,

@@ -230,8 +230,11 @@ func buildTHVArgs(
 	}
 
 	diskArg := "path=nbd+unix://" + nbdSock
-	if prof.DiskBus == DiskVirtioSCSI {
+	switch prof.DiskBus {
+	case DiskVirtioSCSI:
 		diskArg += ",scsi=on"
+	case DiskIDE:
+		diskArg += ",ide=on"
 	}
 	args = append(args,
 		"--disk", diskArg,

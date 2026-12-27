@@ -611,8 +611,13 @@ func buildQEMUArgs(
 			"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
 		)
 	default:
+		nicDev := "virtio-net-pci,netdev=net0"
+		if spec.OS == "reactos" {
+			// Match thv-kvm's VirtIO 1.0 Modern PCI device ID (1af4:1041).
+			nicDev = "virtio-net-pci,netdev=net0,disable-legacy=on"
+		}
 		args = append(args,
-			"-device", "virtio-net-pci,netdev=net0",
+			"-device", nicDev,
 			"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
 		)
 	}
