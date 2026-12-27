@@ -42,7 +42,7 @@ func rocky8ForArch(arch string) ostopia.Builder {
 		Cfg: qemubuild.CloudInitSpec{
 			Spec:    image.Spec{OS: "linux", Distro: "rocky", Version: "8", Arch: arch},
 			Aliases: aliases,
-			Desc:    "Rocky Linux " + rockyVersion + " (" + arch + ") QEMU guest image",
+			Desc:    "Rocky Linux " + rockyVersion,
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
 					Dest:   filepath.Join(cfg.CacheRoot, "rocky-8-image", rockyVersion, imgName),

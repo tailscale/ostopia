@@ -71,7 +71,7 @@ func LinuxS390x() ostopia.Builder { return linuxS390xBuilder{} }
 func (linuxS390xBuilder) Spec() image.Spec  { return s390xSpec }
 func (linuxS390xBuilder) Aliases() []string { return []string{"linux-s390x", "ubuntu-s390x"} }
 func (linuxS390xBuilder) Desc() string {
-	return "s390x (big-endian) Ubuntu " + s390xUbuntuRelease + " QEMU TCG guest image"
+	return "Ubuntu " + s390xUbuntuRelease + " (big-endian s390x)"
 }
 
 func (linuxS390xBuilder) Register(b *buildy.Build, cfg ostopia.Config) error {

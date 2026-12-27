@@ -70,7 +70,7 @@ func (b builder) Aliases() []string {
 }
 
 func (b builder) Desc() string {
-	return "Void Linux (glibc, " + voidBuild + ") QEMU guest image"
+	return "Void Linux (glibc, " + voidBuild + ")"
 }
 
 func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {

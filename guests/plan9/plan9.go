@@ -70,7 +70,7 @@ func New() ostopia.Builder { return builder{} }
 
 func (builder) Spec() image.Spec  { return spec }
 func (builder) Aliases() []string { return []string{"plan9", "9legacy"} }
-func (builder) Desc() string      { return "Plan 9 (9legacy 386) QEMU guest image" }
+func (builder) Desc() string      { return "Plan 9 (9legacy)" }
 
 func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	cacheDir := filepath.Join(cfg.CacheRoot, "plan9-iso")

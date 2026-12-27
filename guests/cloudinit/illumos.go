@@ -24,7 +24,7 @@ func Illumos() ostopia.Builder {
 		Cfg: qemubuild.CloudInitSpec{
 			Spec:    image.Spec{OS: "illumos", Distro: "omnios", Version: "r151060", Arch: "amd64"},
 			Aliases: []string{"illumos", "omnios"},
-			Desc:    "illumos (OmniOS " + omniosRelease + ") QEMU guest image",
+			Desc:    "illumos (OmniOS " + omniosRelease + ")",
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
 					Dest:   filepath.Join(cfg.CacheRoot, "illumos-image", omniosImage),

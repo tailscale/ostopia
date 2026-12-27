@@ -42,7 +42,7 @@ func alpineForArch(arch string) ostopia.Builder {
 		Cfg: qemubuild.CloudInitSpec{
 			Spec:    image.Spec{OS: "linux", Distro: "alpine", Version: "3.25", Arch: arch},
 			Aliases: aliases,
-			Desc:    "Alpine Linux " + alpineVersion + " (" + arch + ") QEMU guest image",
+			Desc:    "Alpine Linux " + alpineVersion,
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
 					Dest:   filepath.Join(cfg.CacheRoot, "alpine-image", alpineVersion, imgName),

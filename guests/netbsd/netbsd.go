@@ -59,7 +59,7 @@ func (b builder) Aliases() []string {
 }
 
 func (b builder) Desc() string {
-	return "NetBSD " + netbsdVersion + " (" + b.arch + ") QEMU guest image"
+	return "NetBSD " + netbsdVersion
 }
 
 func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {

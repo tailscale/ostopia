@@ -79,7 +79,7 @@ func New() ostopia.Builder { return builder{} }
 
 func (builder) Spec() image.Spec  { return spec }
 func (builder) Aliases() []string { return []string{"haiku"} }
-func (builder) Desc() string      { return "Haiku " + haikuVersion + " x86_64 QEMU guest image" }
+func (builder) Desc() string      { return "Haiku " + haikuVersion }
 
 func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	cacheDir := filepath.Join(cfg.CacheRoot, "haiku-iso", haikuVersion)

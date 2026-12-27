@@ -77,7 +77,7 @@ func (b builder) Aliases() []string {
 }
 
 func (b builder) Desc() string {
-	return "OpenWrt " + openwrtVersion + " (" + b.arch + ") QEMU guest image"
+	return "OpenWrt " + openwrtVersion
 }
 
 func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {

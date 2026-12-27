@@ -105,14 +105,14 @@ func debianBuilder(rel debianRelease, arch string, desktop bool) ostopia.Builder
 	distro := "debian"
 	aliasPrefix := "debian"
 	hostname := "debian-" + rel.version + "-ci"
-	desc := "Debian " + rel.version + " (" + rel.codename + ") QEMU guest image"
+	desc := "Debian " + rel.version + " (" + rel.codename + ")"
 	diskSize := "20G"
 	ramMB := "2048"
 	if desktop {
 		distro = "debian-desktop"
 		aliasPrefix = "debian-desktop"
 		hostname = "debian-desktop-" + rel.version + "-ci"
-		desc = "Debian " + rel.version + " (" + rel.codename + ") Desktop QEMU guest image"
+		desc = "Debian " + rel.version + " (" + rel.codename + ") Desktop"
 		diskSize = "30G"
 		ramMB = "4096"
 	}

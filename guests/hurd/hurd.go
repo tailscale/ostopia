@@ -61,7 +61,7 @@ func (builder) Spec() image.Spec {
 }
 
 func (builder) Aliases() []string { return []string{"hurd", "hurd-amd64", "debian-hurd"} }
-func (builder) Desc() string      { return "Debian GNU/Hurd " + hurdRelease + " (amd64) QEMU guest image" }
+func (builder) Desc() string      { return "Debian GNU/Hurd " + hurdRelease }
 
 func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	spec := (builder{}).Spec()

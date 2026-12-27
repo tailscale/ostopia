@@ -42,7 +42,7 @@ func fedoraForArch(arch string) ostopia.Builder {
 		Cfg: qemubuild.CloudInitSpec{
 			Spec:    image.Spec{OS: "linux", Distro: "fedora", Version: "45", Arch: arch},
 			Aliases: aliases,
-			Desc:    "Fedora " + fedoraVersion + " (" + arch + ") QEMU guest image",
+			Desc:    "Fedora " + fedoraVersion,
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
 					Dest:   filepath.Join(cfg.CacheRoot, "fedora-image", fedoraVersion, imgName),

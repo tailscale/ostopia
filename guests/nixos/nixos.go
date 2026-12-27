@@ -68,7 +68,7 @@ func (b builder) Aliases() []string {
 }
 
 func (b builder) Desc() string {
-	return "NixOS " + nixosVersion + " (" + b.arch + ") QEMU guest image"
+	return "NixOS " + nixosVersion
 }
 
 func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {

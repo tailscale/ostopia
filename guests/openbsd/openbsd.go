@@ -113,7 +113,7 @@ func (b builder) Aliases() []string {
 }
 
 func (b builder) Desc() string {
-	return "OpenBSD " + openbsdVersion + " (" + b.arch + ") QEMU guest image (unattended autoinstall)"
+	return "OpenBSD " + openbsdVersion
 }
 
 func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {

@@ -68,7 +68,7 @@ func freebsdForArch(arch string) ostopia.Builder {
 		Cfg: qemubuild.CloudInitSpec{
 			Spec:    image.Spec{OS: "freebsd", Version: "15.2", Arch: arch},
 			Aliases: aliases,
-			Desc:    "FreeBSD " + freebsdVersion + " (" + arch + ") QEMU guest image",
+			Desc:    "FreeBSD " + freebsdVersion,
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
 					Dest:         filepath.Join(cfg.CacheRoot, "freebsd-iso", imgName),

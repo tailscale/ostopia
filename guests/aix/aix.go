@@ -108,7 +108,7 @@ func (builder) Spec() image.Spec {
 
 func (builder) Aliases() []string { return []string{"aix", "aix-7.3"} }
 func (builder) Desc() string {
-	return "IBM AIX " + aixRelease + " (ppc64) QEMU pseries guest image (caller-supplied base image)"
+	return "IBM AIX " + aixRelease + " (caller-supplied base image)"
 }
 
 type resolvedSource struct {

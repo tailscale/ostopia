@@ -76,7 +76,7 @@ func New2025() ostopia.Builder {
 func (w *builder) Spec() image.Spec  { return w.spec }
 func (w *builder) Aliases() []string { return w.aliases }
 func (w *builder) Desc() string {
-	return "Windows Server " + w.winVersion + " QEMU guest image + fast-restore migration snapshot"
+	return "Windows Server " + w.winVersion + " + fast-restore migration snapshot"
 }
 
 func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {

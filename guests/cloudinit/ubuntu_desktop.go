@@ -93,7 +93,7 @@ func ubuntuDesktopBuilder(rel ubuntuDesktopRelease, arch string) ostopia.Builder
 		Cfg: qemubuild.CloudInitSpec{
 			Spec:    image.Spec{OS: "linux", Distro: "ubuntu-desktop", Version: rel.version, Arch: arch},
 			Aliases: aliases,
-			Desc:    "Ubuntu Desktop " + rel.version + " (" + rel.codename + ") QEMU guest image",
+			Desc:    "Ubuntu Desktop " + rel.version + " (" + rel.codename + ")",
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
 					Dest:   filepath.Join(cfg.CacheRoot, "ubuntu-desktop-image", rel.version, imgName),

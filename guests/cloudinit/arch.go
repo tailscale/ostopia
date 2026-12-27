@@ -24,7 +24,7 @@ func Arch() ostopia.Builder {
 		Cfg: qemubuild.CloudInitSpec{
 			Spec:    image.Spec{OS: "linux", Distro: "arch", Version: "rolling", Arch: "amd64"},
 			Aliases: []string{"arch"},
-			Desc:    "Arch Linux QEMU guest image",
+			Desc:    "Arch Linux",
 			Download: func(cfg ostopia.Config) ostopia.DownloadSpec {
 				return ostopia.DownloadSpec{
 					Dest:   filepath.Join(cfg.CacheRoot, "arch-image", archBuild, archImage),
