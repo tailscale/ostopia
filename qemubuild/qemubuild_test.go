@@ -4,8 +4,10 @@
 package qemubuild
 
 import (
+	"fmt"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
@@ -64,5 +66,28 @@ func TestFreeTCPPortAndEphemeralKey(t *testing.T) {
 	signer, pub, err := EphemeralSSHKey()
 	if err != nil || signer == nil || pub == "" {
 		t.Fatalf("EphemeralSSHKey = (%v, %q, %v)", signer, pub, err)
+	}
+}
+
+func TestLineLogWriter(t *testing.T) {
+	var got []string
+	lw := &lineLogWriter{
+		logf: func(format string, args ...any) {
+			got = append(got, fmt.Sprintf(format, args...))
+		},
+	}
+	_, _ = io.WriteString(lw, "first ")
+	if len(got) != 0 {
+		t.Fatalf("flushed partial line too early: %v", got)
+	}
+	_, _ = io.WriteString(lw, "line\r\nsecond\ntrailing")
+	wantBeforeFlush := []string{"    first line", "    second"}
+	if !slices.Equal(got, wantBeforeFlush) {
+		t.Fatalf("before flush = %q, want %q", got, wantBeforeFlush)
+	}
+	lw.Flush()
+	wantAfterFlush := []string{"    first line", "    second", "    trailing"}
+	if !slices.Equal(got, wantAfterFlush) {
+		t.Fatalf("after flush = %q, want %q", got, wantAfterFlush)
 	}
 }

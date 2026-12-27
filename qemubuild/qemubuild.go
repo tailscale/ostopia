@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tailscale/ostopia"
@@ -256,7 +257,8 @@ func SSHRun(sc *ssh.Client, command string, logf func(string, ...any)) error {
 	return SSHRunStdin(sc, command, "", logf)
 }
 
-// SSHRunStdin runs command over sc with stdin and logs combined output via logf.
+// SSHRunStdin runs command over sc with stdin and streams combined stdout and
+// stderr line-by-line to logf as output arrives.
 func SSHRunStdin(sc *ssh.Client, command, stdin string, logf func(string, ...any)) error {
 	sess, err := sc.NewSession()
 	if err != nil {
@@ -266,13 +268,49 @@ func SSHRunStdin(sc *ssh.Client, command, stdin string, logf func(string, ...any
 	if stdin != "" {
 		sess.Stdin = strings.NewReader(stdin)
 	}
-	out, err := sess.CombinedOutput(command)
-	if len(out) > 0 && logf != nil {
-		for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-			logf("    %s", line)
+	if logf != nil {
+		lw := &lineLogWriter{logf: logf}
+		sess.Stdout = lw
+		sess.Stderr = lw
+		err = sess.Run(command)
+		lw.Flush()
+		return err
+	}
+	return sess.Run(command)
+}
+
+type lineLogWriter struct {
+	mu   sync.Mutex
+	logf func(string, ...any)
+	buf  []byte
+}
+
+func (w *lineLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		idx := bytes.IndexByte(w.buf, '\n')
+		if idx < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.buf[:idx]), "\r")
+		w.buf = w.buf[idx+1:]
+		w.logf("    %s", line)
+	}
+	return len(p), nil
+}
+
+func (w *lineLogWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 {
+		line := strings.TrimRight(string(w.buf), "\r")
+		w.buf = w.buf[:0]
+		if line != "" {
+			w.logf("    %s", line)
 		}
 	}
-	return err
 }
 
 // SSHCopy copies a local file to dst inside the guest over a single SSH session.
