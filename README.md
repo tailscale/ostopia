@@ -50,6 +50,8 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `linux-rocky-8-arm64` | `arm64` | `rocky-8-arm64`, `rocky-arm64` | Rocky Linux 8.10 |
 | `linux-nixos-26.11-amd64` | `amd64` | `nixos`, `nixos-26.11` | NixOS 26.11 |
 | `linux-nixos-26.11-arm64` | `arm64` | `nixos-arm64`, `nixos-26.11-arm64` | NixOS 26.11 |
+| `linux-guix-1.5.0-amd64` | `amd64` | `guix`, `guix-1.5.0` | GNU Guix 1.5.0 |
+| `linux-guix-1.5.0-arm64` | `arm64` | `guix-arm64`, `guix-1.5.0-arm64` | GNU Guix 1.5.0 |
 | `linux-void-rolling-amd64` | `amd64` | `void` | Void Linux (glibc) |
 | `linux-void-rolling-arm64` | `arm64` | `void-arm64` | Void Linux (glibc) |
 | `linux-openwrt-25.12-amd64` | `amd64` | `openwrt`, `openwrt-25.12` | OpenWrt 25.12 |

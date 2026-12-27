@@ -32,6 +32,8 @@ on:
           - linux-debian-desktop-14-arm64
           - linux-fedora-45-amd64
           - linux-fedora-45-arm64
+          - linux-guix-1.5.0-amd64
+          - linux-guix-1.5.0-arm64
           - linux-rocky-8-amd64
           - linux-rocky-8-arm64
           - linux-nixos-26.11-amd64
@@ -117,6 +119,8 @@ jobs:
               linux-debian-desktop-14-arm64
               linux-fedora-45-amd64
               linux-fedora-45-arm64
+              linux-guix-1.5.0-amd64
+              linux-guix-1.5.0-arm64
               linux-rocky-8-amd64
               linux-rocky-8-arm64
               linux-nixos-26.11-amd64

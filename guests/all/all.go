@@ -14,6 +14,7 @@ import (
 	"github.com/tailscale/ostopia/guests/aix"
 	"github.com/tailscale/ostopia/guests/android"
 	"github.com/tailscale/ostopia/guests/cloudinit"
+	"github.com/tailscale/ostopia/guests/guix"
 	"github.com/tailscale/ostopia/guests/haiku"
 	"github.com/tailscale/ostopia/guests/hurd"
 	"github.com/tailscale/ostopia/guests/macos"
@@ -81,6 +82,8 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(netbsd.NewARM64())
 	r.Register(nixos.New())
 	r.Register(nixos.NewARM64())
+	r.Register(guix.New())
+	r.Register(guix.NewARM64())
 	r.Register(void.New())
 	r.Register(void.NewARM64())
 	r.Register(openwrt.New())
