@@ -25,6 +25,9 @@ func TestBootDefaultsFor(t *testing.T) {
 		{"darwin-arm64-386-tcg", "darwin", "arm64", false, "386", "qemu-system-x86_64", "type=pc,accel=tcg", "max"},
 		{"darwin-amd64-hvf", "darwin", "amd64", false, "amd64", "qemu-system-x86_64", "type=pc,accel=hvf", "host"},
 		{"darwin-arm64-s390x-tcg", "darwin", "arm64", false, "s390x", S390xBinary, "type=s390-ccw-virtio,accel=tcg", S390xCPU},
+		{"linux-amd64-riscv64-tcg", "linux", "amd64", true, "riscv64", RISCV64Binary, RISCV64MachineTCG, RISCV64CPU},
+		{"linux-riscv64-kvm", "linux", "riscv64", true, "riscv64", RISCV64Binary, RISCV64MachineKVM, "host"},
+		{"darwin-arm64-riscv64-tcg", "darwin", "arm64", false, "riscv64", RISCV64Binary, RISCV64MachineTCG, RISCV64CPU},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

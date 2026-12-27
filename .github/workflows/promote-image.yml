@@ -21,6 +21,7 @@ on:
           - linux-debian-12-arm64
           - linux-debian-13-amd64
           - linux-debian-13-arm64
+          - linux-debian-13-riscv64
           - linux-debian-14-amd64
           - linux-debian-14-arm64
           - linux-debian-desktop-12-amd64
@@ -105,6 +106,7 @@ jobs:
               linux-debian-12-arm64
               linux-debian-13-amd64
               linux-debian-13-arm64
+              linux-debian-13-riscv64
               linux-debian-14-amd64
               linux-debian-14-arm64
               linux-debian-desktop-12-amd64

@@ -58,6 +58,14 @@ const (
 	ARM64MachineTCG = "type=virt,accel=tcg"
 	ARM64CPU        = "cortex-a72"
 
+	// RISCV64Binary, RISCV64MachineKVM, RISCV64MachineTCG, and RISCV64CPU are
+	// the defaults for riscv64 QEMU guests. Setting acpi=off passes QEMU's
+	// device tree to EDK2 and Linux instead of incomplete RISC-V ACPI tables.
+	RISCV64Binary     = "qemu-system-riscv64"
+	RISCV64MachineKVM = "type=virt,accel=kvm,acpi=off"
+	RISCV64MachineTCG = "type=virt,accel=tcg,acpi=off"
+	RISCV64CPU        = "rv64"
+
 	// S390xBinary, S390xMachine, and S390xCPU are the defaults for emulated
 	// s390x guests.
 	S390xBinary  = "qemu-system-s390x"
@@ -98,6 +106,11 @@ func DefaultsForArch(arch string) (binary, machine, cpu string) {
 			return ARM64Binary, ARM64MachineHVF, "host"
 		}
 		return ARM64Binary, ARM64MachineTCG, ARM64CPU
+	case "riscv64":
+		if runtime.GOOS == "linux" && runtime.GOARCH == "riscv64" && hasOpenableKVM() {
+			return RISCV64Binary, RISCV64MachineKVM, "host"
+		}
+		return RISCV64Binary, RISCV64MachineTCG, RISCV64CPU
 	case "s390x":
 		return S390xBinary, S390xMachine, S390xCPU
 	case "ppc64":
@@ -128,6 +141,11 @@ func bootDefaultsFor(hostOS, hostArch string, hasKVM bool, guestArch string) (bi
 			return ARM64Binary, ARM64MachineHVF, "host"
 		}
 		return ARM64Binary, ARM64MachineTCG, ARM64CPU
+	case "riscv64":
+		if hostOS == "linux" && hostArch == "riscv64" && hasKVM {
+			return RISCV64Binary, RISCV64MachineKVM, "host"
+		}
+		return RISCV64Binary, RISCV64MachineTCG, RISCV64CPU
 	case "s390x":
 		return S390xBinary, "type=s390-ccw-virtio,accel=tcg", S390xCPU
 	case "ppc64":
@@ -188,13 +206,51 @@ func FindARM64Firmware() string {
 	return ""
 }
 
+// FindRISCV64Firmware returns the paths to a RISC-V 64-bit EDK2 UEFI code and
+// variable-store firmware pair suitable for passing via qemu-system-riscv64
+// pflash drives, or ("", "") if none is installed.
+func FindRISCV64Firmware() (code, vars string) {
+	type pair struct{ code, vars string }
+	candidates := []pair{
+		{
+			filepath.Join(InstallDir, "share", "qemu", "edk2-riscv-code.fd"),
+			filepath.Join(InstallDir, "share", "qemu", "edk2-riscv-vars.fd"),
+		},
+	}
+	if binPath, err := exec.LookPath(ResolveBin(RISCV64Binary)); err == nil {
+		if realBin, err := filepath.EvalSymlinks(binPath); err == nil {
+			binPath = realBin
+		}
+		share := filepath.Join(filepath.Dir(binPath), "..", "share", "qemu")
+		candidates = append(candidates, pair{
+			filepath.Join(share, "edk2-riscv-code.fd"),
+			filepath.Join(share, "edk2-riscv-vars.fd"),
+		})
+	}
+	candidates = append(candidates,
+		pair{"/opt/homebrew/share/qemu/edk2-riscv-code.fd", "/opt/homebrew/share/qemu/edk2-riscv-vars.fd"},
+		pair{"/usr/local/share/qemu/edk2-riscv-code.fd", "/usr/local/share/qemu/edk2-riscv-vars.fd"},
+		pair{"/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd", "/usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd"},
+		pair{"/usr/share/edk2/riscv/RISCV_VIRT_CODE.fd", "/usr/share/edk2/riscv/RISCV_VIRT_VARS.fd"},
+		pair{"/usr/share/qemu/edk2-riscv-code.fd", "/usr/share/qemu/edk2-riscv-vars.fd"},
+	)
+	for _, c := range candidates {
+		st1, err1 := os.Stat(c.code)
+		st2, err2 := os.Stat(c.vars)
+		if err1 == nil && !st1.IsDir() && err2 == nil && !st2.IsDir() {
+			return c.code, c.vars
+		}
+	}
+	return "", ""
+}
+
 // InstallHint returns a human-readable, OS-specific command to install QEMU.
 func InstallHint(bin string) string {
 	switch runtime.GOOS {
 	case "darwin":
 		return fmt.Sprintf("%s not found on PATH; install QEMU on macOS with: brew install qemu", bin)
 	case "linux":
-		return fmt.Sprintf("%s not found on PATH; install QEMU (e.g. sudo apt-get install qemu-system-x86 qemu-system-arm qemu-system-s390x qemu-utils)", bin)
+		return fmt.Sprintf("%s not found on PATH; install QEMU (e.g. sudo apt-get install qemu-system-x86 qemu-system-arm qemu-system-misc qemu-system-s390x qemu-efi-aarch64 qemu-efi-riscv64 qemu-utils)", bin)
 	default:
 		return fmt.Sprintf("%s not found on PATH; install QEMU and ensure it is on PATH", bin)
 	}

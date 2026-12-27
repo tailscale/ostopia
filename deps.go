@@ -150,12 +150,12 @@ func EnsureQEMU(ctx context.Context, cfg Config, logf func(string, ...any)) erro
 }
 
 // EnsureQEMUForArch ensures that a usable QEMU for targetArch is installed.
-// Outside Buildkite, arm64 builds accept any system qemu-system-aarch64 >= 8.0
-// (since arm64 uses the unversioned virt machine type) along with qemu-img,
+// Outside Buildkite, arm64 and riscv64 builds accept any system QEMU >= 8.0
+// (since both use the unversioned virt machine type) along with qemu-img,
 // without requiring qemu-system-x86_64 or a source build.
 func EnsureQEMUForArch(ctx context.Context, cfg Config, targetArch string, logf func(string, ...any)) error {
 	minVer := qemu.MinSystemVersion
-	if targetArch == "arm64" {
+	if targetArch == "arm64" || targetArch == "riscv64" {
 		minVer = "8.0"
 	}
 	return ensureQEMU(ctx, cfg, targetArch, minVer, false, logf)
@@ -188,8 +188,11 @@ func ensureQEMU(ctx context.Context, cfg Config, targetArch, minSystemVersion st
 	}
 	if !localOK && !inBuildkite {
 		checkBin := "qemu-system-x86_64"
-		if targetArch == "arm64" {
+		switch targetArch {
+		case "arm64":
 			checkBin = qemu.ARM64Binary
+		case "riscv64":
+			checkBin = qemu.RISCV64Binary
 		}
 		if needAIXPPC64 {
 			if p, err := exec.LookPath(qemu.PPC64Binary); err == nil && hasAIXPatchedPPC64(p) {

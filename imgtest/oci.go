@@ -510,14 +510,14 @@ func buildQEMUArgs(
 		// ReactOS always needs VGA (Bochs VBE) even when running headless.
 		args = append(args, "-device", "VGA")
 	}
-	if spec.Arch == "arm64" && !hasRNG {
-		// Provide hardware entropy for arm64 UEFI and Linux under TCG cortex-a72.
+	if (spec.Arch == "arm64" || spec.Arch == "riscv64") && !hasRNG {
+		// Provide hardware entropy for UEFI and Linux under TCG emulation.
 		hasRNG = true
 		args = append(args, "-device", "virtio-rng-pci")
 	}
 
 	wantGUI := opts.GUI || opts.VNC != ""
-	if wantGUI && spec.Arch != "s390x" && spec.Arch != "ppc64" {
+	if wantGUI && spec.Arch != "s390x" && spec.Arch != "ppc64" && spec.Arch != "riscv64" {
 		if spec.OS != "plan9" {
 			args = append(args, "-smbios", "type=11,value=io.systemd.credential:ostopia.gui=1")
 		}
@@ -650,6 +650,13 @@ func buildQEMUArgs(
 	} else if spec.Arch == "arm64" {
 		if fw := qemu.FindARM64Firmware(); fw != "" {
 			args = append(args, "-bios", fw)
+		}
+	} else if spec.Arch == "riscv64" {
+		if code, vars := qemu.FindRISCV64Firmware(); code != "" && vars != "" {
+			args = append(args,
+				"-drive", fmt.Sprintf("if=pflash,format=raw,unit=0,readonly=on,file=%s", code),
+				"-drive", fmt.Sprintf("if=pflash,format=raw,unit=1,snapshot=on,file=%s", vars),
+			)
 		}
 	}
 

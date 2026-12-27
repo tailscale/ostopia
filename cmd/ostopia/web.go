@@ -297,7 +297,7 @@ func buildWebCatalog(
 		}
 		prof, _ := imgtest.ProfileFor(spec)
 		desktop := prof.Desktop
-		hasDisplay := spec.Arch != "s390x" && spec.Arch != "ppc64"
+		hasDisplay := spec.Arch != "s390x" && spec.Arch != "ppc64" && spec.Arch != "riscv64"
 		candidates = append(candidates, webCatalogItem{
 			ID:         spec.ID(),
 			OS:         spec.OS,

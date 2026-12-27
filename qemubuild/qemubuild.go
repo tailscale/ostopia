@@ -128,9 +128,9 @@ func StartVM(ctx context.Context, cfg VMConfig) (*VM, error) {
 		)
 	}
 	if cfg.SeedISO != "" {
-		if cfg.Arch == "arm64" {
-			// QEMU's arm64 virt machine has no IDE bus, so attach the seed ISO
-			// over virtio-scsi instead of -cdrom.
+		if cfg.Arch == "arm64" || cfg.Arch == "riscv64" {
+			// QEMU's arm64 and riscv64 virt machines have no IDE bus, so attach
+			// the seed ISO over virtio-scsi instead of -cdrom.
 			args = append(args,
 				"-device", "virtio-scsi-pci,id=scsi-seed",
 				"-drive", fmt.Sprintf("file=%s,format=raw,media=cdrom,readonly=on,if=none,id=cd0", cfg.SeedISO),
@@ -140,9 +140,9 @@ func StartVM(ctx context.Context, cfg VMConfig) (*VM, error) {
 			args = append(args, "-cdrom", cfg.SeedISO)
 		}
 	}
-	if cfg.Arch == "arm64" {
-		// Provide hardware entropy for arm64 UEFI (EFI_RNG_PROTOCOL) and Linux
-		// (virtio-rng), especially under TCG cortex-a72 which lacks RNDR.
+	if cfg.Arch == "arm64" || cfg.Arch == "riscv64" {
+		// Provide hardware entropy for UEFI (EFI_RNG_PROTOCOL) and Linux
+		// (virtio-rng), especially under TCG emulation.
 		args = append(args, "-device", "virtio-rng-pci")
 	}
 	if cfg.Arch == "arm64" && !hasArgFlag(cfg.ExtraArgs, "-bios") && !hasArgFlag(cfg.ExtraArgs, "-kernel") {
@@ -151,6 +151,16 @@ func StartVM(ctx context.Context, cfg VMConfig) (*VM, error) {
 			return nil, fmt.Errorf("arm64 UEFI firmware not found (install qemu-efi-aarch64 on Debian/Ubuntu or brew install qemu on macOS)")
 		}
 		args = append(args, "-bios", fw)
+	}
+	if cfg.Arch == "riscv64" && !hasArgFlag(cfg.ExtraArgs, "-bios") && !hasArgFlag(cfg.ExtraArgs, "-kernel") {
+		code, vars := qemu.FindRISCV64Firmware()
+		if code == "" || vars == "" {
+			return nil, fmt.Errorf("riscv64 UEFI firmware not found (install qemu-efi-riscv64 on Debian/Ubuntu or brew install qemu on macOS)")
+		}
+		args = append(args,
+			"-drive", fmt.Sprintf("if=pflash,format=raw,unit=0,readonly=on,file=%s", code),
+			"-drive", fmt.Sprintf("if=pflash,format=raw,unit=1,snapshot=on,file=%s", vars),
+		)
 	}
 	if cfg.SerialLog != "" {
 		args = append(args, "-serial", "file:"+cfg.SerialLog)

@@ -19,6 +19,7 @@ on:
           - linux-debian-12-arm64
           - linux-debian-13-amd64
           - linux-debian-13-arm64
+          - linux-debian-13-riscv64
           - linux-debian-14-amd64
           - linux-debian-14-arm64
           - linux-debian-desktop-12-amd64
@@ -109,7 +110,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            qemu-utils qemu-system-x86 qemu-system-arm qemu-system-s390x qemu-efi-aarch64 \
+            qemu-utils qemu-system-x86 qemu-system-arm qemu-system-misc qemu-system-s390x \
+            qemu-efi-aarch64 qemu-efi-riscv64 \
             xorriso e2fsprogs mtools dosfstools parted socat unzip xz-utils zstd
 
       - name: Cache pinned QEMU build if needed
@@ -134,7 +136,7 @@ jobs:
           TEST_TIMEOUT="5m"
           case "${{ inputs.image }}" in
             *-arm64) TEST_TIMEOUT="10m" ;;
-            *-s390x) TEST_TIMEOUT="15m" ;;
+            *-s390x|*-riscv64) TEST_TIMEOUT="15m" ;;
           esac
           ./ostopia-cli test \
             --version="${{ inputs.channel }}" \

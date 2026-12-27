@@ -12,15 +12,17 @@ import (
 )
 
 type debianRelease struct {
-	version     string // "12", "13", "14"
-	codename    string // "bookworm", "trixie", "forky"
-	track       string // "oldstable", "stable", "testing"
-	isDefault   bool
-	urlPath     string // path under https://cloud.debian.org/images/cloud/
-	imageAMD64  string
-	sha512AMD64 string
-	imageARM64  string
-	sha512ARM64 string
+	version       string // "12", "13", "14"
+	codename      string // "bookworm", "trixie", "forky"
+	track         string // "oldstable", "stable", "testing"
+	isDefault     bool
+	urlPath       string // path under https://cloud.debian.org/images/cloud/
+	imageAMD64    string
+	sha512AMD64   string
+	imageARM64    string
+	sha512ARM64   string
+	imageRISCV64  string
+	sha512RISCV64 string
 }
 
 var (
@@ -35,15 +37,17 @@ var (
 		sha512ARM64: "b8b49b5b4aff738e0909652086de4d17c6f4018ea936e6ad415136a490315bf40a7b2e6b70dab81fc28f1dac462a88335d1334de02868a28ced292aa66308fa4",
 	}
 	debian13Rel = debianRelease{
-		version:     "13",
-		codename:    "trixie",
-		track:       "stable",
-		isDefault:   true,
-		urlPath:     "trixie/20261217-2695",
-		imageAMD64:  "debian-13-generic-amd64-20261217-2695.qcow2",
-		sha512AMD64: "9f1a8c1fbca490070086a4c815400a9e6da6815aabe14cc855f295177feb51b4d24eb88beeafcd8979231f7b0571b03cea264aa4a1c4eb8e18fcbcf8fb953c96",
-		imageARM64:  "debian-13-generic-arm64-20261217-2695.qcow2",
-		sha512ARM64: "659b0c994ed75fc74aeeb1b199b25c584caac2128726546343165e9b5bf5598f838cd6ed72c0a8114498722b796bb5cb3b39fce2a7c435f7f431b3ba03b10a9d",
+		version:       "13",
+		codename:      "trixie",
+		track:         "stable",
+		isDefault:     true,
+		urlPath:       "trixie/20261217-2695",
+		imageAMD64:    "debian-13-generic-amd64-20261217-2695.qcow2",
+		sha512AMD64:   "9f1a8c1fbca490070086a4c815400a9e6da6815aabe14cc855f295177feb51b4d24eb88beeafcd8979231f7b0571b03cea264aa4a1c4eb8e18fcbcf8fb953c96",
+		imageARM64:    "debian-13-generic-arm64-20261217-2695.qcow2",
+		sha512ARM64:   "659b0c994ed75fc74aeeb1b199b25c584caac2128726546343165e9b5bf5598f838cd6ed72c0a8114498722b796bb5cb3b39fce2a7c435f7f431b3ba03b10a9d",
+		imageRISCV64:  "debian-13-generic-riscv64-20261217-2695.qcow2",
+		sha512RISCV64: "e1fb0b97c00f83f0f1a593ae262d142cffa334a7b8cd6a6745956f261ca3d4028978e6e57bbe880401346ca03452835d7c4fd12bcb1a025952cf56ad7f6f75a1",
 	}
 	debian14Rel = debianRelease{
 		version:     "14",
@@ -68,6 +72,9 @@ func Debian13() ostopia.Builder { return debianBuilder(debian13Rel, "amd64", fal
 
 // Debian13ARM64 returns the builder for the Debian 13 (trixie) arm64 server image.
 func Debian13ARM64() ostopia.Builder { return debianBuilder(debian13Rel, "arm64", false) }
+
+// Debian13RISCV64 returns the builder for the Debian 13 (trixie) riscv64 server image.
+func Debian13RISCV64() ostopia.Builder { return debianBuilder(debian13Rel, "riscv64", false) }
 
 // Debian14 returns the builder for the Debian 14 (forky) amd64 server image.
 func Debian14() ostopia.Builder { return debianBuilder(debian14Rel, "amd64", false) }
@@ -96,9 +103,13 @@ func DebianDesktop14ARM64() ostopia.Builder { return debianBuilder(debian14Rel, 
 func debianBuilder(rel debianRelease, arch string, desktop bool) ostopia.Builder {
 	imgName := rel.imageAMD64
 	sha512 := rel.sha512AMD64
-	if arch == "arm64" {
+	switch arch {
+	case "arm64":
 		imgName = rel.imageARM64
 		sha512 = rel.sha512ARM64
+	case "riscv64":
+		imgName = rel.imageRISCV64
+		sha512 = rel.sha512RISCV64
 	}
 	dlURL := "https://cloud.debian.org/images/cloud/" + rel.urlPath + "/" + imgName
 
@@ -119,8 +130,8 @@ func debianBuilder(rel debianRelease, arch string, desktop bool) ostopia.Builder
 
 	var aliases []string
 	suffix := ""
-	if arch == "arm64" {
-		suffix = "-arm64"
+	if arch != "amd64" {
+		suffix = "-" + arch
 	}
 	if rel.isDefault {
 		aliases = append(aliases, aliasPrefix+suffix)
@@ -185,6 +196,8 @@ EOF
 fi
 
 touch /etc/cloud/cloud-init.disabled
+mkdir -p /etc/systemd/system.conf.d
+printf '[Manager]\nDefaultDeviceTimeoutSec=300\n' > /etc/systemd/system.conf.d/10-device-timeout.conf
 ` + grubHeadlessSetupSnippet + `
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication yes\nUseDNS no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/10-ci.conf
@@ -249,6 +262,8 @@ systemctl enable NetworkManager avahi-daemon gdm3
 ` + onDemandGUISetupSnippet + `
 
 touch /etc/cloud/cloud-init.disabled
+mkdir -p /etc/systemd/system.conf.d
+printf '[Manager]\nDefaultDeviceTimeoutSec=300\n' > /etc/systemd/system.conf.d/10-device-timeout.conf
 ` + grubHeadlessSetupSnippet + `
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication yes\nUseDNS no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/10-ci.conf

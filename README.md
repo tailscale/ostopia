@@ -28,6 +28,7 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `linux-debian-12-arm64` | `arm64` | `debian-12-arm64`, `debian-bookworm-arm64`, `debian-oldstable-arm64` | Debian 12 (bookworm) |
 | `linux-debian-13-amd64` | `amd64` | `debian`, `debian-13`, `debian-trixie`, `debian-stable` | Debian 13 (trixie) |
 | `linux-debian-13-arm64` | `arm64` | `debian-arm64`, `debian-13-arm64`, `debian-trixie-arm64`, `debian-stable-arm64` | Debian 13 (trixie) |
+| `linux-debian-13-riscv64` | `riscv64` | `debian-riscv64`, `debian-13-riscv64`, `debian-trixie-riscv64`, `debian-stable-riscv64` | Debian 13 (trixie) |
 | `linux-debian-14-amd64` | `amd64` | `debian-14`, `debian-forky`, `debian-testing` | Debian 14 (forky) |
 | `linux-debian-14-arm64` | `arm64` | `debian-14-arm64`, `debian-forky-arm64`, `debian-testing-arm64` | Debian 14 (forky) |
 | `linux-debian-desktop-12-amd64` | `amd64` | `debian-desktop-12`, `debian-desktop-bookworm`, `debian-desktop-oldstable` | Debian 12 Desktop (NetworkManager + GNOME, on-demand `--gui`) |

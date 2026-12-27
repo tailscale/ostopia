@@ -332,15 +332,25 @@ func linuxProfile(spec image.Spec) Profile {
 		ramMB = 4096
 		desktop = true
 	}
+	backends := []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro}
+	qemuBoot := BootBIOS
+	cpus := 2
+	smokeCmds := []string{"uname -a", "df -h /"}
+	if spec.Arch == "riscv64" {
+		backends = []Backend{BackendQEMU}
+		qemuBoot = BootUEFI
+		cpus = 4
+		smokeCmds = append(smokeCmds, "uname -m | grep -x riscv64")
+	}
 	return Profile{
 		SSHUser:     user,
 		SSHPassword: "admin",
 		PoweroffCmd: poweroff,
 		RAMMB:       ramMB,
-		CPUs:        2,
-		SmokeCmds:   []string{"uname -a", "df -h /"},
-		Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-		QEMUBoot:    BootBIOS,
+		CPUs:        cpus,
+		SmokeCmds:   smokeCmds,
+		Backends:    backends,
+		QEMUBoot:    qemuBoot,
 		THVKVMBoot:  thvKVM,
 		THVNitro:    BootUEFI,
 		DiskBus:     DiskVirtioBlk,
