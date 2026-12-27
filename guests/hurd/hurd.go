@@ -248,7 +248,7 @@ sync
 	}
 
 	tc.Logf("converting raw image -> %s...", outQCOW2)
-	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-f", "raw", "-O", "qcow2", workRaw, outQCOW2); err != nil {
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-c", "-f", "raw", "-O", "qcow2", "-o", "compression_type=zstd", workRaw, outQCOW2); err != nil {
 		return err
 	}
 	fi, err := os.Stat(outQCOW2)

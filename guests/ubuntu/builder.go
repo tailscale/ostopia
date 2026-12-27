@@ -331,7 +331,7 @@ func (ub *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 			if err := copyFileSimple(kernelEFIPath, filepath.Join(vd.Dir, "kernel.efi")); err != nil {
 				return err
 			}
-			if err := tc.Command(ctx, "qemu-img", "convert", "-f", "raw", "-O", "qcow2", rootfsPath, filepath.Join(vd.Dir, "disk.qcow2")); err != nil {
+			if err := tc.Command(ctx, "qemu-img", "convert", "-c", "-f", "raw", "-O", "qcow2", "-o", "compression_type=zstd", rootfsPath, filepath.Join(vd.Dir, "disk.qcow2")); err != nil {
 				return err
 			}
 			_, err = ostopia.WriteManifest(vd, ostopia.ManifestSpec{

@@ -34,6 +34,7 @@ RUN apk add --no-cache \
         openssl-dev openssl-libs-static \
         libjpeg-turbo-dev libjpeg-turbo-static \
         lz4-dev lz4-static \
+        zstd-dev zstd-static \
         libpng-dev libpng-static
 # NB: dtc-dev is *not* installed — Alpine ships only libfdt.so, so we
 # build libfdt from source below to get a libfdt.a.
@@ -120,7 +121,7 @@ RUN patch -p1 < /build/aix73-pseries.patch && \
         --static \
         --target-list=x86_64-softmmu,s390x-softmmu,ppc64-softmmu \
         --prefix="${QEMU_PREFIX}" \
-        --enable-kvm --enable-slirp --enable-png \
+        --enable-kvm --enable-slirp --enable-png --enable-zstd \
         --disable-docs --disable-gtk --disable-sdl \
         --disable-opengl --disable-virglrenderer --disable-xen \
         --enable-spice --disable-vnc-jpeg --disable-vnc-sasl \

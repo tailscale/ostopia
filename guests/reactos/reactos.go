@@ -269,7 +269,7 @@ func buildReactOS(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Con
 	}
 
 	tc.Logf("converting raw disk to compacted QCOW2 -> %s...", outQCOW2)
-	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-f", "raw", "-O", "qcow2", "-o", "cluster_size=65536", rawDisk, outQCOW2); err != nil {
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-c", "-f", "raw", "-O", "qcow2", "-o", "cluster_size=65536,compression_type=zstd", rawDisk, outQCOW2); err != nil {
 		return fmt.Errorf("converting disk to qcow2: %w", err)
 	}
 	if fi, err := os.Stat(outQCOW2); err == nil {

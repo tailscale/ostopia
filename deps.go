@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	qemuCacheFormatVersion = "5"
+	qemuCacheFormatVersion = "6"
 	qemuCacheMarker        = ".installdep-cache-version"
 	maxFirecrackerBinSize  = 64 << 20
 )
@@ -140,6 +140,19 @@ func hasBin(name string) bool {
 	return err == nil
 }
 
+// hasQEMUImgZstd reports whether qemuImgBin supports zstd-compressed qcow2
+// images.
+func hasQEMUImgZstd(qemuImgBin string) bool {
+	tmp, err := os.CreateTemp("", "ostopia-zstd-check-*.qcow2")
+	if err != nil {
+		return false
+	}
+	p := tmp.Name()
+	_ = tmp.Close()
+	defer os.Remove(p)
+	return exec.Command(qemuImgBin, "create", "-q", "-f", "qcow2", "-o", "compression_type=zstd", p, "64K").Run() == nil
+}
+
 // EnsureQEMU ensures that a usable QEMU is installed.
 // On Buildkite hosts (BUILDKITE=true), it installs the pinned release in
 // vmm/qemu at qemu.InstallDir. Elsewhere (local dev and GitHub Actions), any
@@ -183,6 +196,9 @@ func ensureQEMU(ctx context.Context, cfg Config, targetArch, minSystemVersion st
 	if err != nil {
 		return err
 	}
+	if localOK && !hasQEMUImgZstd(filepath.Join(qemu.InstallDir, "bin", "qemu-img")) {
+		localOK = false
+	}
 	if localOK && needAIXPPC64 && !hasAIXPatchedPPC64(filepath.Join(qemu.InstallDir, "bin", qemu.PPC64Binary)) {
 		localOK = false
 	}
@@ -195,11 +211,11 @@ func ensureQEMU(ctx context.Context, cfg Config, targetArch, minSystemVersion st
 			checkBin = qemu.RISCV64Binary
 		}
 		if needAIXPPC64 {
-			if p, err := exec.LookPath(qemu.PPC64Binary); err == nil && hasAIXPatchedPPC64(p) {
+			if p, err := exec.LookPath(qemu.PPC64Binary); err == nil && hasAIXPatchedPPC64(p) && hasQEMUImgZstd(qemu.ResolveBin("qemu-img")) {
 				logf("qemu: found system AIX-patched %s; skipping pinned install", p)
 				return nil
 			}
-		} else if ver, err := qemuBinVersion(checkBin); err == nil && compareDottedVersion(ver, minSystemVersion) >= 0 && hasBin("qemu-img") {
+		} else if ver, err := qemuBinVersion(checkBin); err == nil && compareDottedVersion(ver, minSystemVersion) >= 0 && hasBin("qemu-img") && hasQEMUImgZstd(qemu.ResolveBin("qemu-img")) {
 			logf("qemu: found system %s %s >= %s; skipping source build", checkBin, ver, minSystemVersion)
 			return nil
 		}

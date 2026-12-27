@@ -264,7 +264,7 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 
 	tc.Logf("converting settled disk to qcow2")
 	outDisk := filepath.Join(vd.Dir, "disk.qcow2")
-	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-O", "qcow2", raw, outDisk); err != nil {
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-c", "-O", "qcow2", "-o", "compression_type=zstd", raw, outDisk); err != nil {
 		return fmt.Errorf("qemu-img convert: %w", err)
 	}
 	if fi, err := os.Stat(outDisk); err == nil {

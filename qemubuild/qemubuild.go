@@ -445,9 +445,9 @@ func ResizeQCOW2(ctx context.Context, tc *buildy.TargetContext, path, size strin
 	return tc.Command(ctx, qemu.ResolveBin("qemu-img"), "resize", "-q", path, size)
 }
 
-// CompactQCOW2 converts src to a freshly compacted QCOW2 at dst.
+// CompactQCOW2 converts src to a freshly compacted zstd-compressed QCOW2 at dst.
 func CompactQCOW2(ctx context.Context, tc *buildy.TargetContext, src, dst string) error {
-	return tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-O", "qcow2", src, dst)
+	return tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-c", "-O", "qcow2", "-o", "compression_type=zstd", src, dst)
 }
 
 // FormatSize formats a byte count as a human-readable string (K, M, or G).
