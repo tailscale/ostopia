@@ -59,6 +59,7 @@ on:
           - netbsd-11.1-arm64
           - openbsd-8.0-amd64
           - openbsd-8.0-arm64
+          - dragonfly-6.4.2-amd64
           - illumos-omnios-r151060-amd64
           - plan9-9legacy-386
           - plan9-9front-amd64
@@ -148,6 +149,7 @@ jobs:
               netbsd-11.1-arm64
               openbsd-8.0-amd64
               openbsd-8.0-arm64
+              dragonfly-6.4.2-amd64
               illumos-omnios-r151060-amd64
               plan9-9legacy-386
               plan9-9front-amd64

@@ -136,6 +136,19 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			DiskBus:     DiskVirtioBlk,
 			NICModel:    NICVirtioNet,
 		}, true
+	case "dragonfly":
+		return Profile{
+			SSHUser:     "dragonfly",
+			SSHPassword: "admin",
+			PoweroffCmd: "sudo halt -p",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "df -h /", "git --version", "sudo true"},
+			Backends:    []Backend{BackendQEMU},
+			QEMUBoot:    BootBIOS,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICVirtioNet,
+		}, true
 	case "netbsd":
 		return Profile{
 			SSHUser:     "netbsd",

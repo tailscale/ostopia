@@ -18,6 +18,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 	wantIDs := []string{
 		"aix-7.3-ppc64",
 		"android-blissos-20.2-amd64",
+		"dragonfly-6.4.2-amd64",
 		"freebsd-15.2-amd64",
 		"freebsd-15.2-arm64",
 		"haiku-r1beta6-amd64",
@@ -126,6 +127,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"freebsd-arm64":            "freebsd-15.2-arm64",
 		"netbsd-arm64":             "netbsd-11.1-arm64",
 		"openbsd-arm64":            "openbsd-8.0-arm64",
+		"dragonfly":                "dragonfly-6.4.2-amd64",
 		"windows":                  "windows-server-2022-amd64",
 		"windows-2025":             "windows-server-2025-amd64",
 		"macos":                    "macos-26-arm64",

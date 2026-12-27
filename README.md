@@ -68,6 +68,7 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `netbsd-11.1-arm64` | `arm64` | `netbsd-arm64`, `netbsd-11.1-arm64` | NetBSD 11.1 |
 | `openbsd-8.0-amd64` | `amd64` | `openbsd`, `openbsd-8.0` | OpenBSD 8.0 |
 | `openbsd-8.0-arm64` | `arm64` | `openbsd-arm64`, `openbsd-8.0-arm64` | OpenBSD 8.0 |
+| `dragonfly-6.4.2-amd64` | `amd64` | `dragonfly`, `dragonfly-6.4.2`, `dragonflybsd` | DragonFly BSD 6.4.2 |
 | `illumos-omnios-r151060-amd64` | `amd64` | `illumos`, `omnios` | illumos (OmniOS r151060) |
 | `plan9-9legacy-386` | `386` | `plan9`, `9legacy` | Plan 9 (9legacy) |
 | `plan9-9front-amd64` | `amd64` | `9front`, `plan9-9front` | Plan 9 (9front) |
