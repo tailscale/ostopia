@@ -78,6 +78,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"plan9-9front-amd64",
 		"plan9-9legacy-386",
 		"reactos-0.4.16-386",
+		"serenity-rolling-amd64",
 		"windows-server-2022-amd64",
 		"windows-server-2025-amd64",
 	}
@@ -141,6 +142,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"netbsd":                   "netbsd-11.1-amd64",
 		"hurd":                     "hurd-debian-2025-amd64",
 		"reactos":                  "reactos-0.4.16-386",
+		"serenity":                 "serenity-rolling-amd64",
 		"fuchsia":                  "fuchsia-34-amd64",
 		"fuchsia-arm64":            "fuchsia-34-arm64",
 		"aix":                      "aix-7.3-ppc64",

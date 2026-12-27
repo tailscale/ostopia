@@ -28,6 +28,7 @@ import (
 	"github.com/tailscale/ostopia/guests/openwrt"
 	"github.com/tailscale/ostopia/guests/plan9"
 	"github.com/tailscale/ostopia/guests/reactos"
+	"github.com/tailscale/ostopia/guests/serenity"
 	"github.com/tailscale/ostopia/guests/ubuntu"
 	"github.com/tailscale/ostopia/guests/void"
 	"github.com/tailscale/ostopia/guests/windows"
@@ -103,6 +104,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(fuchsia.New())
 	r.Register(fuchsia.NewARM64())
 	r.Register(reactos.New())
+	r.Register(serenity.New())
 }
 
 // NewRegistry returns a new [*ostopia.Registry] populated with all built-in

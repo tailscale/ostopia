@@ -651,6 +651,12 @@ func buildQEMUArgs(
 		if wantGUI {
 			if spec.OS == "plan9" {
 				kargs = strings.TrimSpace(kargs + " ostopiagui=1 vgasize=1280x800x32 monitor=vesa mouseport=ps2")
+			} else if spec.OS == "serenity" {
+				// Adding qemu-xhci in GUI mode claims storage controller 1
+				// before virtio-blk-pci, shifting the root LUN from 1 to 2.
+				kargs = strings.ReplaceAll(kargs, "root=lun1:0:0", "root=lun2:0:0")
+				kargs = strings.ReplaceAll(kargs, "graphics_subsystem_mode=off ", "")
+				kargs = strings.ReplaceAll(kargs, "system_mode=text", "system_mode=graphical")
 			} else if kargs != "" {
 				kargs += " ostopia.gui=1"
 			}

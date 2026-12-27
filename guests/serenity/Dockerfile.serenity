@@ -1,0 +1,102 @@
+# Builds SerenityOS (x86_64) from a pinned upstream source tarball inside a
+# reproducible Ubuntu 24.04 container, including the Dropbear SSH server port
+# configured to autostart in both text (headless CI) and graphical (--gui)
+# system modes.
+
+FROM ubuntu:24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+RUN apt-get update -qq && apt-get install -y -qq \
+        build-essential gcc-14 g++-14 cmake ninja-build \
+        curl ca-certificates git patch gawk bzip2 xz-utils unzip rsync \
+        texinfo bison flex autoconf automake pkg-config \
+        libmpfr-dev libmpc-dev libgmp-dev libssl-dev zlib1g-dev \
+        e2fsprogs genext2fs mtools parted python3 openssl sudo qemu-utils && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -s /bin/bash builder && \
+    echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder && \
+    mkdir -p /src /out && \
+    chown -R builder:builder /src /out
+
+ARG SERENITY_COMMIT
+ARG SERENITY_SHA256
+RUN test -n "${SERENITY_COMMIT}" -a -n "${SERENITY_SHA256}"
+
+USER builder
+WORKDIR /src
+
+RUN curl -fSL -o /tmp/serenity.tar.gz \
+        "https://github.com/SerenityOS/serenity/archive/${SERENITY_COMMIT}.tar.gz" && \
+    echo "${SERENITY_SHA256}  /tmp/serenity.tar.gz" | sha256sum -c - && \
+    mkdir -p /src/serenity && \
+    tar xzf /tmp/serenity.tar.gz --strip-components=1 -C /src/serenity && \
+    rm -f /tmp/serenity.tar.gz
+
+WORKDIR /src/serenity
+
+# Build the x86_64-serenity GNU cross-toolchain (kept small by stripping
+# debug info in BuildGNU.sh and removing Toolchain/Build + Tarballs).
+RUN ARCH=x86_64 ./Toolchain/BuildGNU.sh && \
+    rm -rf Toolchain/Build Toolchain/Tarballs
+
+# Ubuntu 24.04 ships CMake 3.28 which lacks CXX26 dialect knowledge for GCC 14;
+# install pinned CMake 3.31.6 into /usr/local before configuring SerenityOS.
+RUN curl -fSL -o /tmp/cmake.tar.gz \
+        "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz" && \
+    echo "5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf  /tmp/cmake.tar.gz" | sha256sum -c - && \
+    sudo tar xzf /tmp/cmake.tar.gz --strip-components=1 -C /usr/local && \
+    rm -f /tmp/cmake.tar.gz && \
+    cmake --version
+
+# Build SerenityOS, install sysroot, build Dropbear SSH port, and assemble the
+# ext2 rootfs image rootlessly using genext2fs.
+RUN set -euo pipefail; \
+    cmake -S Meta/CMake/Superbuild -B Build/superbuild -GNinja \
+        -DSERENITY_ARCH=x86_64 \
+        -DSERENITY_TOOLCHAIN=GNU \
+        -DCMAKE_C_COMPILER=gcc-14 \
+        -DCMAKE_CXX_COMPILER=g++-14 \
+        -DENABLE_UNDEFINED_SANITIZER=OFF \
+        -DENABLE_PCI_IDS_DOWNLOAD=OFF \
+        -DENABLE_USB_IDS_DOWNLOAD=OFF; \
+    cmake --build Build/superbuild; \
+    ninja -C Build/x86_64 install; \
+    (cd Ports/dropbear && SERENITY_ARCH=x86_64 SERENITY_TOOLCHAIN=GNU ./package.sh); \
+    cp Build/x86_64/Kernel/Kernel.multiboot /out/kernel; \
+    rm -rf Build/superbuild Toolchain/Local/x86_64/share/doc
+
+USER root
+WORKDIR /src/serenity/Build/x86_64
+
+# Run build-image-qemu.sh as root without loop-mount privilege so it falls back
+# cleanly to genext2fs while preserving root-owned file permissions and setuid
+# bits inside the ext2 image.
+ARG SERENITY_SSH_PUBKEY
+RUN set -euo pipefail; \
+    test -n "${SERENITY_SSH_PUBKEY}"; \
+    printf '%s\n' \
+        '#!/bin/sh' \
+        'set -eu' \
+        'echo "/bin/Shell" >> mnt/etc/shells' \
+        'mkdir -p mnt/etc/dropbear mnt/home/anon/.ssh' \
+        "printf '%s\n' '${SERENITY_SSH_PUBKEY}' > mnt/home/anon/.ssh/authorized_keys" \
+        'chown -R 100:100 mnt/home/anon/.ssh' \
+        'chmod 700 mnt/home/anon/.ssh' \
+        'chmod 600 mnt/home/anon/.ssh/authorized_keys' \
+        'printf "\n[Dropbear]\nExecutable=/usr/local/bin/dropbear\nArguments=-F -E -R -p 22\nKeepAlive=true\nSystemModes=text,graphical\n" >> mnt/etc/SystemServer.ini' \
+        > /src/serenity/sync-local.sh; \
+    chmod +x /src/serenity/sync-local.sh; \
+    SERENITY_SOURCE_DIR=/src/serenity \
+    SERENITY_ARCH=x86_64 \
+    SERENITY_TOOLCHAIN=GNU \
+    /src/serenity/Meta/build-image-qemu.sh; \
+    mv _disk_image /out/disk.raw; \
+    rm -rf /src/serenity/Build
+
+FROM scratch
+COPY --from=builder /out/kernel /out/kernel
+COPY --from=builder /out/disk.raw /out/disk.raw

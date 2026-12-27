@@ -77,6 +77,7 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `fuchsia-34-arm64` | `arm64` | `fuchsia-arm64`, `fuchsia-34-arm64` | Google Fuchsia 34 (Zircon) |
 | `haiku-r1beta6-amd64` | `amd64` | `haiku` | Haiku r1beta6 |
 | `reactos-0.4.16-386` | `386` | `reactos`, `reactos-0.4.16` | ReactOS 0.4.16 |
+| `serenity-rolling-amd64` | `amd64` | `serenity`, `serenityos` | SerenityOS (on-demand `--gui`, Dropbear SSH) |
 | `hurd-debian-2025-amd64` | `amd64` | `hurd`, `hurd-amd64`, `debian-hurd` | Debian GNU/Hurd 2025 |
 | `aix-7.3-ppc64` | `ppc64` | `aix`, `aix-7.3` | IBM AIX 7.3 (caller-supplied base image, patched QEMU pseries) |
 

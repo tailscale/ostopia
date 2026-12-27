@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/tailscale/ostopia/guests/fuchsia"
+	"github.com/tailscale/ostopia/guests/serenity"
 	"github.com/tailscale/ostopia/image"
 	"golang.org/x/crypto/ssh"
 )
@@ -272,6 +273,22 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVKVMBoot:  BootBIOS,
 			DiskBus:     DiskIDE,
 			NICModel:    NICVirtioNet,
+			Desktop:     true,
+		}, true
+	case "serenity":
+		signer, _ := serenity.CISSHKeyPair()
+		return Profile{
+			SSHUser:     "anon",
+			SSHSigner:   signer,
+			PoweroffCmd: "shutdown -n",
+			RAMMB:       2048,
+			CPUs:        2,
+			SmokeCmds:   []string{"uname -a", "id", "ls /"},
+			Backends:    []Backend{BackendQEMU},
+			QEMUBoot:    BootMultiboot1,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICE1000,
+			KernelArgs:  "hello root=lun1:0:0 serial_debug graphics_subsystem_mode=off system_mode=text",
 			Desktop:     true,
 		}, true
 	case "macos":
