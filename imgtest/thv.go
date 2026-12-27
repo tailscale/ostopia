@@ -77,13 +77,25 @@ func runTHV(ctx context.Context, img *image.Image, imgDir string, diskSrc guestb
 	}
 	defer gn.Close()
 
+	wantGUI := opts.GUI || opts.DisplaySocket != ""
+	if nitro && wantGUI {
+		return fmt.Errorf("thv-nitro does not support --gui; use --backend=thv-kvm or --backend=qemu")
+	}
+	displaySock := ""
+	if wantGUI {
+		displaySock = opts.DisplaySocket
+		if displaySock == "" {
+			displaySock = filepath.Join(tmpDir, "thv-display.sock")
+		}
+	}
+
 	serialLog := filepath.Join(tmpDir, "serial.log")
 	bootMode := prof.THVKVMBoot
 	if nitro {
 		bootMode = prof.THVNitro
 	}
 
-	args := buildTHVArgs(res.Spec, img, prof, opts, nitro, bootMode, nbdSock, tapName, serialLog)
+	args := buildTHVArgs(res.Spec, img, prof, opts, nitro, bootMode, nbdSock, tapName, serialLog, displaySock)
 	if args == nil {
 		return fmt.Errorf("missing required firmware or kernel for %s (%s)", res.ImageID, bootMode)
 	}
@@ -159,8 +171,9 @@ func buildTHVArgs(
 	opts Options,
 	nitro bool,
 	bootMode BootMode,
-	nbdSock, tapName, serialLog string,
+	nbdSock, tapName, serialLog, displaySock string,
 ) []string {
+	wantGUI := !nitro && (opts.GUI || displaySock != "")
 	var args []string
 	if nitro {
 		nitroOpt := ""
@@ -191,8 +204,28 @@ func buildTHVArgs(
 	)
 	if !nitro {
 		args = append(args, "--guest-reset-action=exit-vmm")
-		if prof.THVPlatform != "" && spec.Arch == "amd64" {
-			args = append(args, "--platform", prof.THVPlatform)
+		var platformParts []string
+		// GUI mode requires PCI for bochs-display and virtio-input, so omit
+		// pci=off when starting a graphical session.
+		if !wantGUI && prof.THVPlatform != "" && spec.Arch == "amd64" {
+			platformParts = append(platformParts, prof.THVPlatform)
+		}
+		if wantGUI {
+			platformParts = append(platformParts, "oem_strings=[io.systemd.credential:ostopia.gui=1]")
+		}
+		if len(platformParts) > 0 {
+			args = append(args, "--platform", strings.Join(platformParts, ","))
+		}
+		if displaySock != "" {
+			w := opts.DisplayWidth
+			if w <= 0 {
+				w = 1280
+			}
+			h := opts.DisplayHeight
+			if h <= 0 {
+				h = 800
+			}
+			args = append(args, "--display", fmt.Sprintf("socket=%s,width=%d,height=%d", displaySock, w, h))
 		}
 	}
 
@@ -226,6 +259,9 @@ func buildTHVArgs(
 			cmdline = strings.ReplaceAll(cmdline, "console=ttyAMA0", "console=ttyS0")
 		}
 		if cmdline != "" {
+			if wantGUI {
+				cmdline += " ostopia.gui=1"
+			}
 			args = append(args, "--cmdline", cmdline)
 		}
 	case BootBIOS:
@@ -370,12 +406,25 @@ func bootTHV(
 	}
 	cleanups = append(cleanups, func() { _ = gn.Close() })
 
+	wantGUI := opts.GUI || opts.DisplaySocket != ""
+	if nitro && wantGUI {
+		runCleanups()
+		return nil, fmt.Errorf("thv-nitro does not support --gui; use --backend=thv-kvm or --backend=qemu")
+	}
+	displaySock := ""
+	if wantGUI {
+		displaySock = opts.DisplaySocket
+		if displaySock == "" {
+			displaySock = filepath.Join(tmpDir, "thv-display.sock")
+		}
+	}
+
 	serialLog := filepath.Join(tmpDir, "serial.log")
 	bootMode := prof.THVKVMBoot
 	if nitro {
 		bootMode = prof.THVNitro
 	}
-	args := buildTHVArgs(spec, img, prof, opts, nitro, bootMode, nbdSock, tapName, serialLog)
+	args := buildTHVArgs(spec, img, prof, opts, nitro, bootMode, nbdSock, tapName, serialLog, displaySock)
 	if args == nil {
 		runCleanups()
 		return nil, fmt.Errorf("missing required firmware or kernel for %s (%s)", spec.ID(), bootMode)
@@ -437,12 +486,13 @@ func bootTHV(
 		be = BackendTHVNitro
 	}
 	return &RunningVM{
-		Spec:      spec,
-		Profile:   prof,
-		Backend:   be,
-		BootToSSH: bootDur,
-		SSHPort:   sshPort,
-		SSHClient: sc,
+		Spec:          spec,
+		Profile:       prof,
+		Backend:       be,
+		BootToSSH:     bootDur,
+		SSHPort:       sshPort,
+		SSHClient:     sc,
+		DisplaySocket: displaySock,
 		closeFn: func() error {
 			gracefulPoweroff(sc, prof.PoweroffCmd)
 			_ = sc.Close()

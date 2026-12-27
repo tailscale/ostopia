@@ -134,14 +134,15 @@ func (*lazyBaseImage) BaseImageKey() any { return nil }
 // RunningVM is a booted VM ready for SSH commands, interactive shells, or
 // external TCP connections on 127.0.0.1:SSHPort.
 type RunningVM struct {
-	Spec      image.Spec
-	Profile   Profile
-	Backend   Backend
-	BootToSSH time.Duration
-	SSHPort   int
-	SSHClient *ssh.Client
-	LazyDisk  *oci.LazyDisk // non-nil when booted lazily from an OCI ref
-	OCIImage  *oci.Image    // non-nil when booted lazily from an OCI ref
+	Spec          image.Spec
+	Profile       Profile
+	Backend       Backend
+	BootToSSH     time.Duration
+	SSHPort       int
+	SSHClient     *ssh.Client
+	DisplaySocket string        // non-empty when thv --display yardparty deskipc server is active
+	LazyDisk      *oci.LazyDisk // non-nil when booted lazily from an OCI ref
+	OCIImage      *oci.Image    // non-nil when booted lazily from an OCI ref
 
 	closeFn func() error
 }

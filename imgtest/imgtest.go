@@ -96,14 +96,25 @@ type Options struct {
 	// OCIClient overrides the default [oci.Client] used for OCI refs.
 	OCIClient *oci.Client
 
-	// GUI, when true, attaches a virtio-gpu display and input devices and passes
-	// the SMBIOS Type 11 systemd credential (io.systemd.credential:ostopia.gui=1)
-	// so desktop guest images start graphical.target on demand.
+	// GUI, when true, attaches display and input devices and passes the SMBIOS
+	// Type 11 systemd credential (io.systemd.credential:ostopia.gui=1) so
+	// desktop guest images start graphical.target on demand.
 	GUI bool
 
 	// VNC optionally exposes a QEMU VNC display (for example "127.0.0.1:0") and
 	// implies GUI.
 	VNC string
+
+	// DisplaySocket optionally sets the Unix socket path for thv's yardparty
+	// deskipc display and input server (--display=socket=<path>,...) and
+	// implies GUI. When GUI is true on thv-kvm and DisplaySocket is empty,
+	// imgtest creates a temporary socket and exposes it on [RunningVM.DisplaySocket].
+	DisplaySocket string
+
+	// DisplayWidth and DisplayHeight optionally set the initial display
+	// dimensions in pixels for thv --display (default 1280x800).
+	DisplayWidth  int
+	DisplayHeight int
 
 	// Verbose streams detailed VMM and SSH check output to LogWriter.
 	Verbose bool
