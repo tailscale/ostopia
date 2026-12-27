@@ -242,7 +242,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			RAMMB:       1024,
 			CPUs:        2,
 			SmokeCmds:   []string{"ver", "ipconfig"},
-			Backends:    []Backend{BackendQEMU},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM},
 			QEMUBoot:    BootBIOS,
 			THVKVMBoot:  BootBIOS,
 			DiskBus:     DiskIDE,
