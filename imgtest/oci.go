@@ -388,7 +388,7 @@ func bootQEMU(
 		hooks.OnPhase("waiting for SSH (emulating " + spec.Arch + " via QEMU TCG)...")
 	}
 
-	args := buildQEMUArgs(spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog)
+	args := buildQEMUArgs(spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog, opts)
 	logf("running: %s %s", bin, strings.Join(args, " "))
 
 	start := time.Now()
@@ -456,6 +456,7 @@ func buildQEMUArgs(
 	overlay, diskDriveArg, ideDriveArg string,
 	sshPort int,
 	serialLog string,
+	opts Options,
 ) []string {
 	if spec.OS == "aix" && spec.Arch == "ppc64" {
 		if overlay != "" {
@@ -496,6 +497,20 @@ func buildQEMUArgs(
 			"-device", "VGA",
 			"-device", "virtio-rng-pci",
 		)
+	}
+
+	wantGUI := opts.GUI || opts.VNC != ""
+	if wantGUI {
+		args = append(args, "-smbios", "type=11,value=io.systemd.credential:ostopia.gui=1")
+		if spec.OS != "android" && spec.OS != "haiku" {
+			args = append(args,
+				"-device", "virtio-gpu-pci",
+				"-device", "virtio-rng-pci",
+				"-device", "qemu-xhci",
+				"-device", "usb-kbd",
+				"-device", "usb-tablet",
+			)
+		}
 	}
 
 	switch prof.DiskBus {
@@ -543,7 +558,11 @@ func buildQEMUArgs(
 			args = append(args, "-initrd", img.Initrd)
 		}
 		if prof.KernelArgs != "" {
-			args = append(args, "-append", prof.KernelArgs)
+			kargs := prof.KernelArgs
+			if wantGUI {
+				kargs += " ostopia.gui=1"
+			}
+			args = append(args, "-append", kargs)
 		}
 	} else if spec.Arch == "arm64" {
 		if fw := qemu.FindARM64Firmware(); fw != "" {
@@ -559,7 +578,11 @@ func buildQEMUArgs(
 	} else {
 		args = append(args, "-serial", "file:"+serialLog)
 	}
-	args = append(args, "-display", "none")
+	if opts.VNC != "" {
+		args = append(args, "-vnc", opts.VNC)
+	} else {
+		args = append(args, "-display", "none")
+	}
 	return args
 }
 

@@ -121,9 +121,12 @@ func (s Spec) Matches(f Filter) bool {
 // Version when the middle segment looks like a release version (starts with a
 // digit or "r" followed by a digit, or equals "rolling"), otherwise Distro.
 // Four-part labels ("<os>-<distro>-<version>-<arch>") populate all four fields.
+// Five-part labels with a hyphenated distro variant (such as
+// "linux-debian-desktop-13-amd64" or "linux-ubuntu-desktop-26.04-amd64") are
+// accepted when the penultimate segment looks like a release version.
 func ParseSpec(id string) (Spec, error) {
 	parts := strings.Split(id, "-")
-	if len(parts) < 2 || len(parts) > 4 {
+	if len(parts) < 2 || len(parts) > 5 {
 		return Spec{}, fmt.Errorf("invalid image spec %q (want <os>[-<distro>][-<version>]-<arch>)", id)
 	}
 	arch := parts[len(parts)-1]
@@ -147,6 +150,12 @@ func ParseSpec(id string) (Spec, error) {
 	case 4:
 		s.Distro = parts[1]
 		s.Version = parts[2]
+	case 5:
+		if !looksLikeVersion(parts[3]) {
+			return Spec{}, fmt.Errorf("invalid image spec %q (want <os>[-<distro>][-<version>]-<arch>)", id)
+		}
+		s.Distro = parts[1] + "-" + parts[2]
+		s.Version = parts[3]
 	}
 	return s, nil
 }

@@ -20,6 +20,22 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `linux-ubuntu-26.04-amd64` | `amd64` | `ubuntu`, `ubuntu-26.04`, `linux` | Ubuntu 26.04 (resolute) kernel + modular component rootfs |
 | `linux-ubuntu-26.04-arm64` | `arm64` | `ubuntu-26.04-arm64`, `ubuntu-arm64` | Ubuntu 26.04 (resolute) kernel + modular component rootfs |
 | `linux-ubuntu-26.04-s390x` | `s390x` | `linux-s390x`, `ubuntu-s390x` | Ubuntu 26.04 big-endian QEMU TCG image |
+| `linux-ubuntu-desktop-26.04-amd64` | `amd64` | `ubuntu-desktop`, `ubuntu-desktop-26.04`, `ubuntu-desktop-lts`, `ubuntu-desktop-resolute` | Ubuntu Desktop 26.04 LTS (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-ubuntu-desktop-26.04-arm64` | `arm64` | `ubuntu-desktop-arm64`, `ubuntu-desktop-26.04-arm64`, `ubuntu-desktop-lts-arm64`, `ubuntu-desktop-resolute-arm64` | Ubuntu Desktop 26.04 LTS (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-ubuntu-desktop-26.10-amd64` | `amd64` | `ubuntu-desktop-26.10`, `ubuntu-desktop-stonking` | Ubuntu Desktop 26.10 (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-ubuntu-desktop-26.10-arm64` | `arm64` | `ubuntu-desktop-26.10-arm64`, `ubuntu-desktop-stonking-arm64` | Ubuntu Desktop 26.10 (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-debian-12-amd64` | `amd64` | `debian-12`, `debian-bookworm`, `debian-oldstable` | Debian 12 (bookworm) |
+| `linux-debian-12-arm64` | `arm64` | `debian-12-arm64`, `debian-bookworm-arm64`, `debian-oldstable-arm64` | Debian 12 (bookworm) |
+| `linux-debian-13-amd64` | `amd64` | `debian`, `debian-13`, `debian-trixie`, `debian-stable` | Debian 13 (trixie) |
+| `linux-debian-13-arm64` | `arm64` | `debian-arm64`, `debian-13-arm64`, `debian-trixie-arm64`, `debian-stable-arm64` | Debian 13 (trixie) |
+| `linux-debian-14-amd64` | `amd64` | `debian-14`, `debian-forky`, `debian-testing` | Debian 14 (forky) |
+| `linux-debian-14-arm64` | `arm64` | `debian-14-arm64`, `debian-forky-arm64`, `debian-testing-arm64` | Debian 14 (forky) |
+| `linux-debian-desktop-12-amd64` | `amd64` | `debian-desktop-12`, `debian-desktop-bookworm`, `debian-desktop-oldstable` | Debian 12 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-debian-desktop-12-arm64` | `arm64` | `debian-desktop-12-arm64`, `debian-desktop-bookworm-arm64`, `debian-desktop-oldstable-arm64` | Debian 12 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-debian-desktop-13-amd64` | `amd64` | `debian-desktop`, `debian-desktop-13`, `debian-desktop-trixie`, `debian-desktop-stable` | Debian 13 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-debian-desktop-13-arm64` | `arm64` | `debian-desktop-arm64`, `debian-desktop-13-arm64`, `debian-desktop-trixie-arm64`, `debian-desktop-stable-arm64` | Debian 13 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-debian-desktop-14-amd64` | `amd64` | `debian-desktop-14`, `debian-desktop-forky`, `debian-desktop-testing` | Debian 14 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
+| `linux-debian-desktop-14-arm64` | `arm64` | `debian-desktop-14-arm64`, `debian-desktop-forky-arm64`, `debian-desktop-testing-arm64` | Debian 14 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
 | `linux-alpine-3.25-amd64` | `amd64` | `alpine`, `alpine-3.25` | Alpine Linux 3.25 |
 | `linux-alpine-3.25-arm64` | `arm64` | `alpine-arm64`, `alpine-3.25-arm64` | Alpine Linux 3.25 |
 | `linux-arch-rolling-amd64` | `amd64` | `arch` | Arch Linux |

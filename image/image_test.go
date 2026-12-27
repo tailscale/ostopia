@@ -25,6 +25,8 @@ func TestSpecIDAndParse(t *testing.T) {
 		{"plan9-9front-amd64", Spec{OS: "plan9", Distro: "9front", Arch: "amd64"}},
 		{"haiku-r1beta6-amd64", Spec{OS: "haiku", Version: "r1beta6", Arch: "amd64"}},
 		{"linux-arch-rolling-amd64", Spec{OS: "linux", Distro: "arch", Version: "rolling", Arch: "amd64"}},
+		{"linux-debian-desktop-13-amd64", Spec{OS: "linux", Distro: "debian-desktop", Version: "13", Arch: "amd64"}},
+		{"linux-ubuntu-desktop-26.04-arm64", Spec{OS: "linux", Distro: "ubuntu-desktop", Version: "26.04", Arch: "arm64"}},
 	}
 	for _, tc := range cases {
 		if got := tc.want.ID(); got != tc.id {

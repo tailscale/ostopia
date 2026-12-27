@@ -74,7 +74,7 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guest
 		return fmt.Errorf("%s", qemu.InstallHint(bin))
 	}
 
-	args := buildQEMUArgs(res.Spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog)
+	args := buildQEMUArgs(res.Spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog, opts)
 
 	start := time.Now()
 	var qemuOut bytes.Buffer

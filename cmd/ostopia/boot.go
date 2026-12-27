@@ -40,6 +40,8 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		username    = fs.String("username", "", "optional OCI registry username (for private repos)")
 		password    = fs.String("password", "", "optional OCI registry password/token (for private repos)")
 		cmdStr      = fs.String("cmd", "", "run a single command over SSH, print output, then shut down and exit")
+		gui         = fs.Bool("gui", false, "attach virtio-gpu and pass SMBIOS credential so desktop guests start graphical.target")
+		vnc         = fs.String("vnc", "", "expose QEMU VNC display (e.g. 127.0.0.1:0); implies --gui")
 		progress    = fs.Bool("progress", true, "show live inline download/boot status and guest console tail until SSH is ready")
 		verbose     = fs.Bool("verbose", false, "stream detailed VMM and SSH output")
 	)
@@ -128,6 +130,8 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		OCICacheDir: *ociCacheDir,
 		OCIArch:     *arch,
 		OCIClient:   ociClientFromFlags(*username, *password, false),
+		GUI:         *gui || *vnc != "",
+		VNC:         *vnc,
 		Verbose:     *verbose,
 		LogWriter:   os.Stderr,
 	}

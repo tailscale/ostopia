@@ -24,19 +24,20 @@ import (
 func runTest(reg *ostopia.Registry, args []string) error {
 	fs := flag.NewFlagSet("ostopia test", flag.ContinueOnError)
 	var (
-		outputRoot     = fs.String("output-root", "", "output root directory containing built images (default ./output)")
-		imageDir       = fs.String("image-dir", "", "test a specific image version directory directly (containing manifest.json)")
-		version        = fs.String("version", string(image.VersionStable), "image version to resolve: stable, unstable, or exact version dir")
-		backendsFlag   = fs.String("backends", "", "comma-separated backends to test (qemu,firecracker,thv-kvm,thv-nitro); empty auto-detects")
-		allBuilt       = fs.Bool("all", false, "test all built images found under --output-root")
-		timeout        = fs.Duration("timeout", 3*time.Minute, "per-backend boot and smoke test timeout")
-		qemuBin        = fs.String("qemu-bin", "", "override qemu-system-* binary path")
-		firecrackerBin = fs.String("firecracker-bin", "", "override firecracker binary path")
-		thvBin         = fs.String("thv-bin", "", "override thv binary path")
+		outputRoot        = fs.String("output-root", "", "output root directory containing built images (default ./output)")
+		imageDir          = fs.String("image-dir", "", "test a specific image version directory directly (containing manifest.json)")
+		version           = fs.String("version", string(image.VersionStable), "image version to resolve: stable, unstable, or exact version dir")
+		backendsFlag      = fs.String("backends", "", "comma-separated backends to test (qemu,firecracker,thv-kvm,thv-nitro); empty auto-detects")
+		allBuilt          = fs.Bool("all", false, "test all built images found under --output-root")
+		timeout           = fs.Duration("timeout", 3*time.Minute, "per-backend boot and smoke test timeout")
+		qemuBin           = fs.String("qemu-bin", "", "override qemu-system-* binary path")
+		firecrackerBin    = fs.String("firecracker-bin", "", "override firecracker binary path")
+		thvBin            = fs.String("thv-bin", "", "override thv binary path")
 		firmwareDir       = fs.String("firmware-dir", "", "directory containing VMM firmware blobs (CLOUDHV.fd, bios-256k.bin, NitroBoot.efi)")
 		recordBootExtents = fs.Bool("record-boot-extents", false, "record guest disk reads during boot into boot-extents.tar.zst and update manifest.json")
 		ociCacheDir       = fs.String("oci-cache", "", "local cache directory for lazy OCI disk blocks (default ~/.cache/ostopia-oci)")
 		arch              = fs.String("arch", "", "target architecture when testing a multi-arch OCI index ref")
+		gui               = fs.Bool("gui", false, "attach virtio-gpu and pass SMBIOS credential so desktop guests start graphical.target")
 		jsonOut           = fs.Bool("json", false, "emit JSON results to stdout")
 		verbose           = fs.Bool("verbose", false, "stream detailed VMM and SSH check output")
 	)
@@ -71,6 +72,7 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		RecordBootExtents: *recordBootExtents,
 		OCICacheDir:       *ociCacheDir,
 		OCIArch:           *arch,
+		GUI:               *gui,
 		Verbose:           *verbose,
 		LogWriter:         os.Stderr,
 	}

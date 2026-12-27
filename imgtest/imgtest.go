@@ -96,6 +96,15 @@ type Options struct {
 	// OCIClient overrides the default [oci.Client] used for OCI refs.
 	OCIClient *oci.Client
 
+	// GUI, when true, attaches a virtio-gpu display and input devices and passes
+	// the SMBIOS Type 11 systemd credential (io.systemd.credential:ostopia.gui=1)
+	// so desktop guest images start graphical.target on demand.
+	GUI bool
+
+	// VNC optionally exposes a QEMU VNC display (for example "127.0.0.1:0") and
+	// implies GUI.
+	VNC string
+
 	// Verbose streams detailed VMM and SSH check output to LogWriter.
 	Verbose bool
 

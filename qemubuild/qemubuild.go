@@ -440,7 +440,7 @@ func RegisterLifecycle(b *buildy.Build, cfg ostopia.Config, spec LifecycleSpec) 
 					return err
 				}
 			}
-			return ostopia.EnsureQEMU(ctx, cfg, tc.Logf)
+			return ostopia.EnsureQEMUForArch(ctx, cfg, spec.Spec.Arch, tc.Logf)
 		},
 	})
 

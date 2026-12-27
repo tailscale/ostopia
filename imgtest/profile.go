@@ -288,6 +288,7 @@ func linuxProfile(spec image.Spec) Profile {
 	user := spec.Distro
 	poweroff := "sudo systemctl poweroff"
 	thvKVM := BootUEFI
+	ramMB := 2048
 	switch spec.Distro {
 	case "alpine":
 		poweroff = "sudo poweroff"
@@ -298,12 +299,18 @@ func linuxProfile(spec image.Spec) Profile {
 		poweroff = "sudo poweroff"
 	case "rocky":
 		thvKVM = BootBIOS
+	case "debian-desktop":
+		user = "debian"
+		ramMB = 4096
+	case "ubuntu-desktop":
+		user = "ubuntu"
+		ramMB = 4096
 	}
 	return Profile{
 		SSHUser:     user,
 		SSHPassword: "admin",
 		PoweroffCmd: poweroff,
-		RAMMB:       2048,
+		RAMMB:       ramMB,
 		CPUs:        2,
 		SmokeCmds:   []string{"uname -a", "df -h /"},
 		Backends:    []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},

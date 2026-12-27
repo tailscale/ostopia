@@ -11,6 +11,18 @@ on:
           - linux-alpine-3.25-amd64
           - linux-alpine-3.25-arm64
           - linux-arch-rolling-amd64
+          - linux-debian-12-amd64
+          - linux-debian-12-arm64
+          - linux-debian-13-amd64
+          - linux-debian-13-arm64
+          - linux-debian-14-amd64
+          - linux-debian-14-arm64
+          - linux-debian-desktop-12-amd64
+          - linux-debian-desktop-12-arm64
+          - linux-debian-desktop-13-amd64
+          - linux-debian-desktop-13-arm64
+          - linux-debian-desktop-14-amd64
+          - linux-debian-desktop-14-arm64
           - linux-fedora-45-amd64
           - linux-fedora-45-arm64
           - linux-rocky-8-amd64
@@ -26,6 +38,10 @@ on:
           - linux-ubuntu-26.04-amd64
           - linux-ubuntu-26.04-arm64
           - linux-ubuntu-26.04-s390x
+          - linux-ubuntu-desktop-26.04-amd64
+          - linux-ubuntu-desktop-26.04-arm64
+          - linux-ubuntu-desktop-26.10-amd64
+          - linux-ubuntu-desktop-26.10-arm64
           - freebsd-15.2-amd64
           - freebsd-15.2-arm64
           - netbsd-11.1-amd64

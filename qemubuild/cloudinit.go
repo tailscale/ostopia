@@ -19,13 +19,14 @@ import (
 // CloudInitSpec declaratively describes a cloud-init-based QEMU guest image
 // build (Alpine, Arch, Fedora, Rocky Linux, illumos, FreeBSD).
 type CloudInitSpec struct {
-	Spec        image.Spec
-	Aliases     []string
-	Desc        string
-	Download    func(cfg ostopia.Config) ostopia.DownloadSpec
-	DefaultDisk string
-	DefaultRAM  string
-	DefaultCPUs string
+	Spec           image.Spec
+	Aliases        []string
+	Desc           string
+	Download       func(cfg ostopia.Config) ostopia.DownloadSpec
+	DefaultDisk    string
+	DefaultRAM     string
+	DefaultCPUs    string
+	BuildExtraArgs []string // extra QEMU args for the initial cloud-init boot only
 
 	User           string
 	Password       string
@@ -169,6 +170,7 @@ func (c *CloudInitBuilder) build(ctx context.Context, tc *buildy.TargetContext, 
 		SeedISO:   ciISO,
 		SSHPort:   sshPort,
 		SerialLog: filepath.Join(tmpDir, "serial.log"),
+		ExtraArgs: spec.BuildExtraArgs,
 		Out:       tc.Output(),
 		Logf:      tc.Logf,
 	})

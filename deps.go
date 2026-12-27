@@ -146,7 +146,19 @@ func hasBin(name string) bool {
 // system qemu-system-x86_64 >= qemu.MinSystemVersion (10.2) is accepted
 // without building QEMU from source.
 func EnsureQEMU(ctx context.Context, cfg Config, logf func(string, ...any)) error {
-	return ensureQEMU(ctx, cfg, qemu.MinSystemVersion, false, logf)
+	return ensureQEMU(ctx, cfg, "", qemu.MinSystemVersion, false, logf)
+}
+
+// EnsureQEMUForArch ensures that a usable QEMU for targetArch is installed.
+// Outside Buildkite, arm64 builds accept any system qemu-system-aarch64 >= 8.0
+// (since arm64 uses the unversioned virt machine type) along with qemu-img,
+// without requiring qemu-system-x86_64 or a source build.
+func EnsureQEMUForArch(ctx context.Context, cfg Config, targetArch string, logf func(string, ...any)) error {
+	minVer := qemu.MinSystemVersion
+	if targetArch == "arm64" {
+		minVer = "8.0"
+	}
+	return ensureQEMU(ctx, cfg, targetArch, minVer, false, logf)
 }
 
 // EnsureQEMUPinned ensures that at least the pinned qemu.Version (11.1.4) is
@@ -154,17 +166,17 @@ func EnsureQEMU(ctx context.Context, cfg Config, logf func(string, ...any)) erro
 // guests whose artifacts depend on exact QEMU version compatibility, such as
 // Windows migration snapshots.
 func EnsureQEMUPinned(ctx context.Context, cfg Config, logf func(string, ...any)) error {
-	return ensureQEMU(ctx, cfg, qemu.Version, false, logf)
+	return ensureQEMU(ctx, cfg, "", qemu.Version, false, logf)
 }
 
 // EnsureQEMUAIX ensures that a patched qemu-system-ppc64 supporting the
 // x-aix-vscsi-id property is installed at qemu.InstallDir (or on PATH during
 // local dev).
 func EnsureQEMUAIX(ctx context.Context, cfg Config, logf func(string, ...any)) error {
-	return ensureQEMU(ctx, cfg, qemu.Version, true, logf)
+	return ensureQEMU(ctx, cfg, "ppc64", qemu.Version, true, logf)
 }
 
-func ensureQEMU(ctx context.Context, cfg Config, minSystemVersion string, needAIXPPC64 bool, logf func(string, ...any)) error {
+func ensureQEMU(ctx context.Context, cfg Config, targetArch, minSystemVersion string, needAIXPPC64 bool, logf func(string, ...any)) error {
 	inBuildkite := os.Getenv("BUILDKITE") == "true"
 
 	localOK, err := hasLocalQEMUInstall(qemu.InstallDir, qemu.Version)
@@ -175,13 +187,17 @@ func ensureQEMU(ctx context.Context, cfg Config, minSystemVersion string, needAI
 		localOK = false
 	}
 	if !localOK && !inBuildkite {
+		checkBin := "qemu-system-x86_64"
+		if targetArch == "arm64" {
+			checkBin = qemu.ARM64Binary
+		}
 		if needAIXPPC64 {
 			if p, err := exec.LookPath(qemu.PPC64Binary); err == nil && hasAIXPatchedPPC64(p) {
 				logf("qemu: found system AIX-patched %s; skipping pinned install", p)
 				return nil
 			}
-		} else if ver, err := qemuBinVersion("qemu-system-x86_64"); err == nil && compareDottedVersion(ver, minSystemVersion) >= 0 {
-			logf("qemu: found system qemu %s >= %s; skipping source build", ver, minSystemVersion)
+		} else if ver, err := qemuBinVersion(checkBin); err == nil && compareDottedVersion(ver, minSystemVersion) >= 0 && hasBin("qemu-img") {
+			logf("qemu: found system %s %s >= %s; skipping source build", checkBin, ver, minSystemVersion)
 			return nil
 		}
 	}

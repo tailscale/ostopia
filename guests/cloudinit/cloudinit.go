@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package cloudinit defines the cloud-init-based QEMU guest OS builders
-// (Alpine, Arch, Fedora, Rocky Linux 8, illumos, FreeBSD, and s390x Linux).
+// (Alpine, Arch, Debian, Fedora, Rocky Linux 8, Ubuntu Desktop, illumos,
+// FreeBSD, and s390x Linux).
 package cloudinit
 
 import "github.com/tailscale/ostopia"
@@ -12,10 +13,26 @@ func RegisterAll(r *ostopia.Registry) {
 	r.Register(Alpine())
 	r.Register(AlpineARM64())
 	r.Register(Arch())
+	r.Register(Debian12())
+	r.Register(Debian12ARM64())
+	r.Register(Debian13())
+	r.Register(Debian13ARM64())
+	r.Register(Debian14())
+	r.Register(Debian14ARM64())
+	r.Register(DebianDesktop12())
+	r.Register(DebianDesktop12ARM64())
+	r.Register(DebianDesktop13())
+	r.Register(DebianDesktop13ARM64())
+	r.Register(DebianDesktop14())
+	r.Register(DebianDesktop14ARM64())
 	r.Register(Fedora())
 	r.Register(FedoraARM64())
 	r.Register(Rocky8())
 	r.Register(Rocky8ARM64())
+	r.Register(UbuntuDesktop2604())
+	r.Register(UbuntuDesktop2604ARM64())
+	r.Register(UbuntuDesktop2610())
+	r.Register(UbuntuDesktop2610ARM64())
 	r.Register(Illumos())
 	r.Register(FreeBSD())
 	r.Register(FreeBSDARM64())
