@@ -422,13 +422,14 @@ func phase2Configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, ramM
 		"echo '    @{rfork n; aux/realemu >/dev/null >[2=1]; aux/vga -l $vgasize}' >>/cfg/helix/cpustart",
 		"echo '    bind -a ''#i'' /dev' >>/cfg/helix/cpustart",
 		"echo '    aux/mouse $mouseport >/dev/null >[2=1]' >>/cfg/helix/cpustart",
+		"echo '    upas/fs >/dev/null >[2=1]' >>/cfg/helix/cpustart",
 		"echo '    plumber' >>/cfg/helix/cpustart",
 		"echo '    font=/lib/font/bit/pelm/euro.9.font' >>/cfg/helix/cpustart",
 		"echo '    rio -i /usr/glenda/bin/rc/riostart >/dev/null >[2=1]' >>/cfg/helix/cpustart",
 		"echo '  } &' >>/cfg/helix/cpustart",
 		"echo '}' >>/cfg/helix/cpustart",
 		// Populate the faces window with iconic Bell Labs faces on GUI boots.
-		"echo '@{sleep 2; vwhois pjw glenda rob ken dmr} &' >>/usr/glenda/bin/rc/riostart",
+		"echo '@{sleep 2; vwhois glenda pjw@plan9.bell-labs.com rob@plan9.bell-labs.com ken@plan9.bell-labs.com dmr@plan9.bell-labs.com} &' >>/usr/glenda/bin/rc/riostart",
 		// Disable aux/timesync because every boot is a cold boot with the RTC
 		// set from the host, and cpurc otherwise waits for the first NTP exchange.
 		"sed 's/aux\\/timesync -n/# aux\\/timesync -n/' /rc/bin/cpurc >/tmp/cpurc",

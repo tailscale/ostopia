@@ -229,7 +229,7 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 		"window 0,0,220,117 stats -lmisce",
 		"window 224,0,340,117 clock",
 		"window 344,0,636,117 faces -i",
-		"@{sleep 2; vwhois pjw glenda rob ken dmr} &",
+		"@{sleep 2; vwhois glenda pjw@plan9.bell-labs.com rob@plan9.bell-labs.com ken@plan9.bell-labs.com dmr@plan9.bell-labs.com} &",
 		"window 0,121,636,596 rc",
 		"window 640,0,1276,796 acme /usr/glenda/lib/profile /usr/glenda/bin/rc/riostart",
 		"~ $#console 0 || window 0,600,636,796 -scroll console",
