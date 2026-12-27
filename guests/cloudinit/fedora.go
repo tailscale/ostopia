@@ -4,6 +4,7 @@
 package cloudinit
 
 import (
+	"encoding/base64"
 	"path/filepath"
 
 	"github.com/tailscale/ostopia"
@@ -37,6 +38,25 @@ func fedoraForArch(arch string) ostopia.Builder {
 		sha = fedoraSHA256ARM64
 		aliases = []string{"fedora-arm64", "fedora-45-arm64"}
 	}
+	var buildExtraArgs []string
+	if arch == "arm64" {
+		// Fedora 45 defaults systemd device timeouts to 45s, which oversubscribed
+		// arm64 TCG CI runners can exceed during udev coldplug and drop into
+		// emergency mode. Pass SMBIOS Type 11 unit-dropin credentials so the
+		// pinned Fedora 45 arm64 image's fstab and console .device units wait up
+		// to 5 minutes during initial cloud-init boot.
+		dropinB64 := base64.StdEncoding.EncodeToString([]byte("[Unit]\nJobTimeoutSec=300\n"))
+		for _, unit := range []string{
+			`dev-disk-by\x2duuid-d751d330\x2d1a8f\x2d4e36\x2da511\x2dd727edf3dbca.device`,
+			`dev-disk-by\x2duuid-E9A8\x2d37B4.device`,
+			`dev-ttyAMA0.device`,
+		} {
+			buildExtraArgs = append(buildExtraArgs,
+				"-smbios", "type=11,value=io.systemd.credential.binary:systemd.unit-dropin."+unit+"~timeout="+dropinB64,
+			)
+		}
+	}
+
 	dlURL := "https://dl.fedoraproject.org/pub/fedora/linux/releases/" + fedoraVersion + "/Cloud/" + urlArch + "/images/" + imgName
 	return &qemubuild.CloudInitBuilder{
 		Cfg: qemubuild.CloudInitSpec{
@@ -50,12 +70,13 @@ func fedoraForArch(arch string) ostopia.Builder {
 					SHA256: sha,
 				}
 			},
-			DefaultDisk: "20G",
-			DefaultRAM:  "4096",
-			DefaultCPUs: "4",
-			User:        "fedora",
-			Password:    "admin",
-			MetaData:    "instance-id: fedora-ci-build\nlocal-hostname: fedora-ci\n",
+			DefaultDisk:    "20G",
+			DefaultRAM:     "4096",
+			DefaultCPUs:    "4",
+			BuildExtraArgs: buildExtraArgs,
+			User:           "fedora",
+			Password:       "admin",
+			MetaData:       "instance-id: fedora-ci-build\nlocal-hostname: fedora-ci\n",
 			UserData: func(key string) string {
 				return qemubuild.StandardUserData("fedora", "admin", "/bin/bash", key)
 			},
@@ -82,6 +103,11 @@ rm -f /etc/NetworkManager/system-connections/cloud-init-*.nmconnection
 rm -f /etc/systemd/network/10-cloud-init-*.network
 
 touch /etc/cloud/cloud-init.disabled
+
+# Give slow TCG boots (such as CI smoke tests) headroom past Fedora 45's 45s
+# default device timeout.
+mkdir -p /etc/systemd/system.conf.d
+printf '[Manager]\nDefaultDeviceTimeoutSec=300\n' > /etc/systemd/system.conf.d/10-device-timeout.conf
 
 if [ -f /etc/default/grub ]; then
 	sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' /etc/default/grub
