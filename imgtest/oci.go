@@ -488,7 +488,9 @@ func buildQEMUArgs(
 		"-m", strconv.Itoa(prof.RAMMB),
 		"-nodefaults",
 	}
+	hasRNG := false
 	if spec.OS == "android" {
+		hasRNG = true
 		args = append(args,
 			"-device", "virtio-vga",
 			"-device", "virtio-rng-pci",
@@ -498,10 +500,16 @@ func buildQEMUArgs(
 		)
 	}
 	if spec.OS == "haiku" {
+		hasRNG = true
 		args = append(args,
 			"-device", "VGA",
 			"-device", "virtio-rng-pci",
 		)
+	}
+	if spec.Arch == "arm64" && !hasRNG {
+		// Provide hardware entropy for arm64 UEFI and Linux under TCG cortex-a72.
+		hasRNG = true
+		args = append(args, "-device", "virtio-rng-pci")
 	}
 
 	wantGUI := opts.GUI || opts.VNC != ""
@@ -524,9 +532,11 @@ func buildQEMUArgs(
 				// DRM/KMS Wayland graphics in VNC.
 				gpuDev = "virtio-vga"
 			}
+			args = append(args, "-device", gpuDev)
+			if !hasRNG {
+				args = append(args, "-device", "virtio-rng-pci")
+			}
 			args = append(args,
-				"-device", gpuDev,
-				"-device", "virtio-rng-pci",
 				"-device", "qemu-xhci",
 				"-device", "usb-kbd",
 				"-device", "usb-tablet",

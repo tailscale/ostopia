@@ -139,6 +139,11 @@ func StartVM(ctx context.Context, cfg VMConfig) (*VM, error) {
 			args = append(args, "-cdrom", cfg.SeedISO)
 		}
 	}
+	if cfg.Arch == "arm64" {
+		// Provide hardware entropy for arm64 UEFI (EFI_RNG_PROTOCOL) and Linux
+		// (virtio-rng), especially under TCG cortex-a72 which lacks RNDR.
+		args = append(args, "-device", "virtio-rng-pci")
+	}
 	if cfg.Arch == "arm64" && !hasArgFlag(cfg.ExtraArgs, "-bios") && !hasArgFlag(cfg.ExtraArgs, "-kernel") {
 		fw := qemu.FindARM64Firmware()
 		if fw == "" {
@@ -226,7 +231,7 @@ func WaitForSSH(ctx context.Context, port int, login string, auths []ssh.AuthMet
 				User:            login,
 				Auth:            []ssh.AuthMethod{auth},
 				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-				Timeout:         20 * time.Second,
+				Timeout:         45 * time.Second,
 			}
 			sc, err := ssh.Dial("tcp", addr, cfg)
 			if err == nil {

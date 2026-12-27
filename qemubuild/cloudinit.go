@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tailscale/ostopia"
 	"github.com/tailscale/ostopia/buildy"
 	"github.com/tailscale/ostopia/image"
+	"github.com/tailscale/ostopia/vmm/qemu"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -178,11 +180,20 @@ func (c *CloudInitBuilder) build(ctx context.Context, tc *buildy.TargetContext, 
 		return err
 	}
 
+	_, defMachine, _ := qemu.DefaultsForArch(spec.Spec.Arch)
+	isTCG := strings.Contains(defMachine, "accel=tcg")
+	initSSHTimeout := 10 * time.Minute
+	verifySSHTimeout := 5 * time.Minute
+	if isTCG {
+		initSSHTimeout = 15 * time.Minute
+		verifySSHTimeout = 10 * time.Minute
+	}
+
 	login := spec.BuildLogin
 	if login == "" {
 		login = spec.User
 	}
-	sc, err := WaitForSSH(ctx, sshPort, login, authMethods, 10*time.Minute, tc.Logf)
+	sc, err := WaitForSSH(ctx, sshPort, login, authMethods, initSSHTimeout, tc.Logf)
 	if err != nil {
 		vm.Kill()
 		return err
@@ -270,7 +281,7 @@ func (c *CloudInitBuilder) build(ctx context.Context, tc *buildy.TargetContext, 
 		if err != nil {
 			return err
 		}
-		sc, err = WaitForSSH(ctx, verifyPort, spec.User, []ssh.AuthMethod{ssh.Password(spec.Password)}, 5*time.Minute, tc.Logf)
+		sc, err = WaitForSSH(ctx, verifyPort, spec.User, []ssh.AuthMethod{ssh.Password(spec.Password)}, verifySSHTimeout, tc.Logf)
 		if err != nil {
 			vm.Kill()
 			return fmt.Errorf("verify SSH: %w", err)

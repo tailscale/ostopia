@@ -70,7 +70,11 @@ permissions:
 jobs:
   build:
     name: Build ${{ inputs.image }} (${{ inputs.channel }})
-    runs-on: ${{ endsWith(inputs.image, '-arm64') && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    # Rocky 8 arm64 (Linux 4.18) hits an EFI Synchronous Exception under Ubuntu
+    # 26.04's qemu-efi-aarch64 (EDK2 2025.11), so pin only that image to
+    # ubuntu-24.04-arm (EDK2 2024.02) while keeping other arm64 builds on
+    # ubuntu-26.04-arm.
+    runs-on: ${{ inputs.image == 'linux-rocky-8-arm64' && 'ubuntu-24.04-arm' || (endsWith(inputs.image, '-arm64') && 'ubuntu-26.04-arm' || 'ubuntu-26.04') }}
     timeout-minutes: 120
 
     steps:
