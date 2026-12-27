@@ -38,6 +38,10 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `linux-debian-desktop-14-arm64` | `arm64` | `debian-desktop-14-arm64`, `debian-desktop-forky-arm64`, `debian-desktop-testing-arm64` | Debian 14 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
 | `linux-alpine-3.25-amd64` | `amd64` | `alpine`, `alpine-3.25` | Alpine Linux 3.25 |
 | `linux-alpine-3.25-arm64` | `arm64` | `alpine-arm64`, `alpine-3.25-arm64` | Alpine Linux 3.25 |
+| `linux-amazonlinux-2023-amd64` | `amd64` | `amazonlinux`, `amazonlinux-2023`, `al2023` | Amazon Linux 2023 |
+| `linux-amazonlinux-2023-arm64` | `arm64` | `amazonlinux-arm64`, `amazonlinux-2023-arm64`, `al2023-arm64` | Amazon Linux 2023 |
+| `linux-amazonlinux-2027-amd64` | `amd64` | `amazonlinux-2027`, `al2027` | Amazon Linux 2027 (Preview) |
+| `linux-amazonlinux-2027-arm64` | `arm64` | `amazonlinux-2027-arm64`, `al2027-arm64` | Amazon Linux 2027 (Preview) |
 | `linux-arch-rolling-amd64` | `amd64` | `arch` | Arch Linux |
 | `linux-fedora-45-amd64` | `amd64` | `fedora`, `fedora-45` | Fedora 45 |
 | `linux-fedora-45-arm64` | `arm64` | `fedora-arm64`, `fedora-45-arm64` | Fedora 45 |

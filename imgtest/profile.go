@@ -314,6 +314,8 @@ func linuxProfile(spec image.Spec) Profile {
 	switch spec.Distro {
 	case "alpine":
 		poweroff = "sudo poweroff"
+	case "amazonlinux":
+		user = "ec2-user"
 	case "openwrt":
 		user = "root"
 		poweroff = "poweroff"
