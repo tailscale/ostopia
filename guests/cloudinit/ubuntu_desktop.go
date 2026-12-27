@@ -126,7 +126,7 @@ apt-get install -y -qq --no-install-recommends \
 	git golang-go curl sudo \
 	ubuntu-desktop-minimal network-manager network-manager-config-connectivity-ubuntu \
 	avahi-daemon libnss-mdns dnsmasq-base nftables iptables ufw \
-	gdm3 gnome-shell gnome-shell-ubuntu-extensions xwayland dbus-x11 \
+	gdm3 gnome-shell gnome-shell-ubuntu-extensions xwayland dbus-x11 dbus-user-session \
 	xdg-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
 	xdg-user-dirs xdg-user-dirs-gtk gnome-keyring polkitd \
 	libayatana-appindicator3-1 epiphany-browser \

@@ -213,7 +213,7 @@ apt-get install -y -qq --no-install-recommends \
 	git golang-go curl sudo \
 	network-manager avahi-daemon libnss-mdns libnss-myhostname \
 	dnsmasq-base nftables \
-	gdm3 gnome-core xwayland dbus-x11 \
+	gdm3 gnome-core xwayland dbus-x11 dbus-user-session \
 	xdg-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
 	xdg-user-dirs xdg-user-dirs-gtk gnome-keyring polkitd \
 	gnome-shell-extension-appindicator firefox-esr \
