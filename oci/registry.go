@@ -200,6 +200,9 @@ func (c *repoClient) authenticate(ctx context.Context, challenge string) error {
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<10))
+		if res.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: token request %s: %s", errDenied, res.Status, strings.TrimSpace(string(b)))
+		}
 		return fmt.Errorf("oci: token request %s: %s", res.Status, strings.TrimSpace(string(b)))
 	}
 	var t struct {
@@ -297,6 +300,35 @@ func (c *repoClient) putManifestRaw(ctx context.Context, tagOrDigest, mediaType 
 		return fmt.Errorf("oci: PUT manifest %s: %s: %s", tagOrDigest, res.Status, strings.TrimSpace(string(b)))
 	}
 	return nil
+}
+
+var errDenied = errors.New("oci: access denied")
+
+func (c *repoClient) headManifest(ctx context.Context, tagOrDigest string) (bool, error) {
+	accept := mediaTypeOCIIndex + ", " + mediaTypeOCIManifest
+	res, err := c.do(ctx, c.hc, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "HEAD", c.base+"/manifests/"+tagOrDigest, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", accept)
+		return req, nil
+	})
+	if err != nil {
+		if errors.Is(err, errDenied) {
+			return false, nil
+		}
+		return false, err
+	}
+	res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound, http.StatusForbidden:
+		return false, nil
+	default:
+		return false, fmt.Errorf("oci: HEAD manifest %s: %s", tagOrDigest, res.Status)
+	}
 }
 
 func (c *repoClient) headBlob(ctx context.Context, digest string) (bool, error) {

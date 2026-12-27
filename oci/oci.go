@@ -674,6 +674,19 @@ type OpenOptions struct {
 	Arch string
 }
 
+// Exists reports whether the OCI manifest or index at refStr exists in the
+// registry. Registries such as GHCR return 403 Forbidden (DENIED) on anonymous
+// token requests for repositories that have never been published; Exists treats
+// both 404 Not Found and 403 Forbidden as absent (false, nil).
+func (c *Client) Exists(ctx context.Context, refStr string) (bool, error) {
+	ref, err := ParseRef(refStr)
+	if err != nil {
+		return false, err
+	}
+	rc := newRepoClient(c, ref)
+	return rc.headManifest(ctx, ref.TagOrDigest)
+}
+
 // Open fetches and validates an OStopia VM image manifest from refStr.
 // If refStr resolves to a multi-arch OCI Image Index, Open selects the
 // architecture matching opts.Arch (or host arch / sole entry).
