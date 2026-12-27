@@ -168,6 +168,7 @@ type BootHooks struct {
 	OnSpec      func(spec image.Spec)
 	OnBackend   func(be Backend)
 	OnPhase     func(status string)
+	OnProgress  func(pct int)
 	OnLazyDisk  func(d *oci.LazyDisk)
 	OnSerialLog func(path string)
 	OnVNCReady  func(vncAddr string)

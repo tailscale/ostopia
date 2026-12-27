@@ -409,6 +409,21 @@
     pointer-events: none;
   }
   .vnc-overlay.hidden { display: none; }
+  .vnc-progress {
+    width: min(360px, 75%);
+    height: 7px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .vnc-progress.hidden { display: none; }
+  .vnc-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width 200ms linear;
+  }
 
   .serial-panel {
     flex: 2;
@@ -769,6 +784,8 @@ function attachVM(info) {
   let vncScreen = null;
   let vncOverlay = null;
   let vncOverlayMsg = null;
+  let vncProgressBar = null;
+  let vncProgressFill = null;
   const layoutBtns = {};
 
   const setLayout = (mode) => {
@@ -801,7 +818,12 @@ function attachVM(info) {
     vncOverlayMsg.textContent = hasSerial
       ? 'Waiting for VNC display...'
       : 'Booting guest (waiting for VNC Screen Sharing)...';
-    vncOverlay.appendChild(vncOverlayMsg);
+    vncProgressBar = document.createElement('div');
+    vncProgressBar.className = 'vnc-progress hidden';
+    vncProgressFill = document.createElement('div');
+    vncProgressFill.className = 'vnc-progress-fill';
+    vncProgressBar.appendChild(vncProgressFill);
+    vncOverlay.append(vncOverlayMsg, vncProgressBar);
     vncPanel.append(vncScreen, vncOverlay);
     body.appendChild(vncPanel);
 
@@ -911,6 +933,8 @@ function attachVM(info) {
     vncScreen,
     vncOverlay,
     vncOverlayMsg,
+    vncProgressBar,
+    vncProgressFill,
     serialPre,
     autoScroll: true,
     es: null,
@@ -999,7 +1023,16 @@ function updateVMView(view, info) {
     } else if (info.state === 'booting' && info.phase) {
       view.vncOverlayMsg.textContent = info.phase;
     } else if (info.state === 'ready' && !info.vncReady) {
-      view.vncOverlayMsg.textContent = 'SSH ready; waiting for VNC Screen Sharing...';
+      view.vncOverlayMsg.textContent = 'SSH ready; starting Screen Sharing...';
+    }
+  }
+  if (view.vncProgressBar && view.vncProgressFill) {
+    const pct = info.bootProgress || 0;
+    if (info.state === 'booting' && pct > 0 && pct < 100 && !view.rfb) {
+      view.vncProgressBar.classList.remove('hidden');
+      view.vncProgressFill.style.width = `${pct}%`;
+    } else {
+      view.vncProgressBar.classList.add('hidden');
     }
   }
 

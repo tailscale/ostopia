@@ -145,9 +145,10 @@ type webVMInfo struct {
 	GUI         bool   `json:"gui"`
 	HasDisplay  bool   `json:"hasDisplay"`
 	HasSerial   bool   `json:"hasSerial"`
-	State       string `json:"state"` // "booting", "ready", "error", "stopping"
-	Phase       string `json:"phase"`
-	Error       string `json:"error,omitempty"`
+	State        string `json:"state"` // "booting", "ready", "error", "stopping"
+	Phase        string `json:"phase"`
+	BootProgress int    `json:"bootProgress,omitempty"`
+	Error        string `json:"error,omitempty"`
 	OCIStats    string `json:"ociStats,omitempty"`
 	SSHPort     int    `json:"sshPort,omitempty"`
 	SSHUser     string `json:"sshUser,omitempty"`
@@ -183,6 +184,7 @@ type webVM struct {
 	mu       sync.Mutex
 	state    string
 	phase    string
+	bootPct  int
 	errMsg   string
 	ociStats string
 	sshPort  int
@@ -680,6 +682,14 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 			vm.mu.Unlock()
 			vm.broadcastState()
 		},
+		OnProgress: func(pct int) {
+			vm.mu.Lock()
+			if pct > vm.bootPct {
+				vm.bootPct = pct
+			}
+			vm.mu.Unlock()
+			vm.broadcastState()
+		},
 		OnLazyDisk: func(d *oci.LazyDisk) {
 			vm.mu.Lock()
 			vm.lazy = d
@@ -747,6 +757,7 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 	vm.running = rvm
 	vm.state = "ready"
 	vm.phase = "ready"
+	vm.bootPct = 100
 	vm.sshPort = rvm.SSHPort
 	vm.sshUser = rvm.Profile.SSHUser
 	vm.sshPass = rvm.Profile.SSHPassword
@@ -803,9 +814,10 @@ func (vm *webVM) infoLocked() webVMInfo {
 		GUI:         vm.gui,
 		HasDisplay:  vm.hasDisplay,
 		HasSerial:   vm.hasSerial,
-		State:       vm.state,
-		Phase:       vm.phase,
-		Error:       vm.errMsg,
+		State:        vm.state,
+		Phase:        vm.phase,
+		BootProgress: vm.bootPct,
+		Error:        vm.errMsg,
 		OCIStats:    vm.ociStats,
 		SSHPort:     vm.sshPort,
 		SSHUser:     vm.sshUser,

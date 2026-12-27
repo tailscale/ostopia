@@ -8,9 +8,12 @@ package imgtest
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tailscale/ostopia/image"
@@ -18,6 +21,35 @@ import (
 	"github.com/tailscale/ostopia/vmm/mantsana/vzvm"
 	"github.com/tailscale/tb/guestbd"
 )
+
+// Default NBD read denominators used to report macOS boot progress before the
+// first completed boot calibrates the exact byte count for an image.
+const (
+	defaultMacOSBootSSHBytes = 700 << 20
+	defaultMacOSBootVNCBytes = 1820 << 20
+)
+
+// macOSBootBytesCache remembers the observed NBD bytes read during boot for
+// each (disk path, wantVNC) key so subsequent boots have an accurate progress
+// denominator across both kernel/SSH and WindowServer/Screen Sharing stages.
+var macOSBootBytesCache sync.Map // macOSBootCacheKey -> int64 (bytes)
+
+type macOSBootCacheKey struct {
+	disk    string
+	wantVNC bool
+}
+
+func expectedMacOSBootBytes(diskPath string, wantVNC bool) int64 {
+	if v, ok := macOSBootBytesCache.Load(macOSBootCacheKey{disk: diskPath, wantVNC: wantVNC}); ok {
+		if n, ok := v.(int64); ok && n > 64<<20 {
+			return n
+		}
+	}
+	if wantVNC {
+		return defaultMacOSBootVNCBytes
+	}
+	return defaultMacOSBootSSHBytes
+}
 
 func runMantsana(ctx context.Context, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof Profile, opts Options, res *Result, logf func(string, ...any)) error {
 	tmpDir, err := shortSocketTempDir("ost-m-")
@@ -156,11 +188,15 @@ func bootMantsana(
 		}
 	}()
 
-	// Stream host-side guestbd NBD read progress while macOS boots so the UI
-	// shows live activity even without an early kernel serial console.
-	if hooks != nil && hooks.OnPhase != nil {
+	// Stream calibrated boot progress driven by total guestbd NBD bytes read
+	// across both Stage 1 (kernel/launchd -> SSH) and Stage 2 (WindowServer /
+	// Screen Sharing -> RFB banner).
+	wantVNC := opts.VNC != ""
+	expectedBytes := expectedMacOSBootBytes(img.Disk, wantVNC)
+	var stage2 atomic.Bool
+	if hooks != nil && (hooks.OnPhase != nil || hooks.OnProgress != nil) {
 		go func() {
-			tick := time.NewTicker(250 * time.Millisecond)
+			tick := time.NewTicker(200 * time.Millisecond)
 			defer tick.Stop()
 			for {
 				select {
@@ -168,53 +204,33 @@ func bootMantsana(
 					return
 				case <-tick.C:
 					nb := readCounter.Bytes.Load()
-					nr := readCounter.Reads.Load()
 					elapsed := time.Since(start).Seconds()
-					if nb > 0 {
-						hooks.OnPhase(fmt.Sprintf("booting macOS... %.0f MiB read (%d ops, %.1fs)", float64(nb)/(1<<20), nr, elapsed))
-					} else {
-						hooks.OnPhase(fmt.Sprintf("starting macOS VM... (%.1fs)", elapsed))
+					pct := int((nb * 99) / expectedBytes)
+					if pct < 2 {
+						pct = 2
+					}
+					if pct > 99 {
+						pct = 99
+					}
+					if hooks.OnProgress != nil {
+						hooks.OnProgress(pct)
+					}
+					if hooks.OnPhase != nil {
+						if !stage2.Load() {
+							if nb > 0 {
+								hooks.OnPhase(fmt.Sprintf("Booting macOS... %.0f / %.0f MiB (%.1fs)",
+									float64(nb)/(1<<20), float64(expectedBytes)/(1<<20), elapsed))
+							} else {
+								hooks.OnPhase(fmt.Sprintf("Starting macOS VM... (%.1fs)", elapsed))
+							}
+						} else {
+							hooks.OnPhase(fmt.Sprintf("SSH ready; starting desktop & Screen Sharing... %.0f / %.0f MiB (%.1fs)",
+								float64(nb)/(1<<20), float64(expectedBytes)/(1<<20), elapsed))
+						}
 					}
 				}
 			}
 		}()
-	}
-
-	// Proxy VNC (guest Screen Sharing on :5900) over the requested Unix socket
-	// or TCP address so ostopia web's noVNC client can connect directly.
-	if opts.VNC != "" {
-		cleanupVNC, err := startVNCForward(opts.VNC, prof.VNCPassword, func(dctx context.Context) (net.Conn, error) {
-			return vm.Net().DialGuest(dctx, 5900)
-		})
-		if err != nil {
-			sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			vm.Stop(sctx)
-			cancel()
-			runCleanups()
-			return nil, err
-		}
-		cleanups = append(cleanups, cleanupVNC)
-		if hooks != nil && hooks.OnVNCReady != nil {
-			go func() {
-				tick := time.NewTicker(time.Second)
-				defer tick.Stop()
-				for {
-					dctx, cancel := context.WithTimeout(dialCtx, 2*time.Second)
-					c, derr := vm.Net().DialGuest(dctx, 5900)
-					cancel()
-					if derr == nil {
-						_ = c.Close()
-						hooks.OnVNCReady(opts.VNC)
-						return
-					}
-					select {
-					case <-dialCtx.Done():
-						return
-					case <-tick.C:
-					}
-				}
-			}()
-		}
 	}
 
 	sc, bootDur, err := dialSSHReady(dialCtx, start, func(dctx context.Context) (net.Conn, error) {
@@ -226,6 +242,47 @@ func bootMantsana(
 		cancel()
 		runCleanups()
 		return nil, err
+	}
+	if nb := readCounter.Bytes.Load(); nb > 64<<20 {
+		macOSBootBytesCache.Store(macOSBootCacheKey{disk: img.Disk, wantVNC: false}, nb)
+	}
+
+	// Proxy VNC (guest Screen Sharing on :5900) over the requested Unix socket
+	// or TCP address. Wait for screensharingd to actually emit an RFB banner
+	// before firing OnVNCReady; launchd socket-activates :5900 early, so letting
+	// noVNC connect before screensharingd is ready causes a 10s handshake stall.
+	if wantVNC {
+		stage2.Store(true)
+		cleanupVNC, err := startVNCForward(opts.VNC, prof.VNCPassword, func(dctx context.Context) (net.Conn, error) {
+			return vm.Net().DialGuest(dctx, 5900)
+		})
+		if err != nil {
+			_ = sc.Close()
+			sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			vm.Stop(sctx)
+			cancel()
+			runCleanups()
+			return nil, err
+		}
+		cleanups = append(cleanups, cleanupVNC)
+
+		vncCtx, cancelVNC := context.WithTimeout(dialCtx, 30*time.Second)
+		waitForGuestRFBBanner(vncCtx, vm, logf)
+		cancelVNC()
+		if nb := readCounter.Bytes.Load(); nb > 64<<20 {
+			macOSBootBytesCache.Store(macOSBootCacheKey{disk: img.Disk, wantVNC: true}, nb)
+		}
+
+		if hooks != nil {
+			if hooks.OnProgress != nil {
+				hooks.OnProgress(100)
+			}
+			if hooks.OnVNCReady != nil {
+				hooks.OnVNCReady(opts.VNC)
+			}
+		}
+	} else if hooks != nil && hooks.OnProgress != nil {
+		hooks.OnProgress(100)
 	}
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", wantSSHPort))
@@ -259,4 +316,31 @@ func bootMantsana(
 			return nil
 		},
 	}, nil
+}
+
+// waitForGuestRFBBanner polls guest port 5900 until screensharingd responds
+// with an "RFB " protocol banner or ctx expires.
+func waitForGuestRFBBanner(ctx context.Context, vm *mantsana.VM, logf func(string, ...any)) {
+	for ctx.Err() == nil {
+		dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		c, err := vm.Net().DialGuest(dctx, 5900)
+		cancel()
+		if err == nil {
+			_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
+			var hdr [4]byte
+			_, rerr := io.ReadFull(c, hdr[:])
+			_ = c.Close()
+			if rerr == nil && string(hdr[:]) == "RFB " {
+				if logf != nil {
+					logf("macOS Screen Sharing RFB banner ready")
+				}
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
