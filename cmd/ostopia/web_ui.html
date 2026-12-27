@@ -993,6 +993,16 @@ function updateVMView(view, info) {
     view.errBanner.classList.add('hidden');
   }
 
+  if (view.vncOverlayMsg && !view.rfb && !view.vncTimer) {
+    if (info.state === 'error') {
+      view.vncOverlayMsg.textContent = info.error || 'Boot failed';
+    } else if (info.state === 'booting' && info.phase) {
+      view.vncOverlayMsg.textContent = info.phase;
+    } else if (info.state === 'ready' && !info.vncReady) {
+      view.vncOverlayMsg.textContent = 'SSH ready; waiting for VNC Screen Sharing...';
+    }
+  }
+
   if (info.gui && info.vncReady && !view.rfb && !view.vncTimer && !view.closed) {
     connectVNC(view);
   }

@@ -119,11 +119,18 @@ func bootMantsana(
 	}
 	cleanups = append(cleanups, func() { _ = serialFile.Close() })
 
+	bdSrc := diskSrc
+	if bdSrc == nil {
+		bdSrc = guestbd.FileSource(img.Disk)
+	}
+	var readCounter diskReadCounter
+	bdSrc = readCounter.Wrap(bdSrc)
+
 	start := time.Now()
 	vm, err := mantsana.Start(bootCtx, mantsana.Config{
 		Name:        spec.ID(),
 		TartDir:     filepath.Dir(img.Disk),
-		DiskSource:  diskSrc,
+		DiskSource:  bdSrc,
 		CPUs:        prof.CPUs,
 		MemoryBytes: uint64(prof.RAMMB) << 20,
 		Dir:         filepath.Join(tmpDir, "vm"),
@@ -148,6 +155,30 @@ func bootMantsana(
 		case <-dialCtx.Done():
 		}
 	}()
+
+	// Stream host-side guestbd NBD read progress while macOS boots so the UI
+	// shows live activity even without an early kernel serial console.
+	if hooks != nil && hooks.OnPhase != nil {
+		go func() {
+			tick := time.NewTicker(250 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-dialCtx.Done():
+					return
+				case <-tick.C:
+					nb := readCounter.Bytes.Load()
+					nr := readCounter.Reads.Load()
+					elapsed := time.Since(start).Seconds()
+					if nb > 0 {
+						hooks.OnPhase(fmt.Sprintf("booting macOS... %.0f MiB read (%d ops, %.1fs)", float64(nb)/(1<<20), nr, elapsed))
+					} else {
+						hooks.OnPhase(fmt.Sprintf("starting macOS VM... (%.1fs)", elapsed))
+					}
+				}
+			}
+		}()
+	}
 
 	// Proxy VNC (guest Screen Sharing on :5900) over the requested Unix socket
 	// or TCP address so ostopia web's noVNC client can connect directly.

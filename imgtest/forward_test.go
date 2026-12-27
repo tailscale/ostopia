@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"testing"
+
+	"github.com/tailscale/tb/guestbd"
 )
 
 func TestBridgeRFBVncAuthToNone(t *testing.T) {
@@ -105,5 +107,32 @@ func TestBridgeRFBVncAuthToNone(t *testing.T) {
 	}
 	if err := <-srvErr; err != nil {
 		t.Fatalf("fake server: %v", err)
+	}
+}
+
+func TestDiskReadCounter(t *testing.T) {
+	data := bytes.Repeat([]byte("a"), 16<<10)
+	var counter diskReadCounter
+	src := counter.Wrap(func() (guestbd.BaseImage, error) {
+		return guestbd.NewBaseImage(bytes.NewReader(data), int64(len(data))), nil
+	})
+	base, err := src()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+
+	buf := make([]byte, 4096)
+	if _, err := base.ReadAt(buf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.ReadAt(buf, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if got := counter.Reads.Load(); got != 2 {
+		t.Fatalf("Reads = %d, want 2", got)
+	}
+	if got := counter.Bytes.Load(); got != 8192 {
+		t.Fatalf("Bytes = %d, want 8192", got)
 	}
 }

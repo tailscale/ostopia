@@ -14,7 +14,10 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/tailscale/tb/guestbd"
 )
 
 func serveTCPForward(ln net.Listener, dial func(context.Context) (net.Conn, error)) {
@@ -211,4 +214,35 @@ func encryptVncAuthChallenge(challenge [16]byte, password string) ([16]byte, err
 	blk.Encrypt(out[:8], challenge[:8])
 	blk.Encrypt(out[8:], challenge[8:])
 	return out, nil
+}
+
+// diskReadCounter wraps a guestbd.BaseImageSource to track cumulative guest
+// disk reads and bytes read over NBD during boot.
+type diskReadCounter struct {
+	Reads atomic.Int64
+	Bytes atomic.Int64
+}
+
+func (c *diskReadCounter) Wrap(src guestbd.BaseImageSource) guestbd.BaseImageSource {
+	return func() (guestbd.BaseImage, error) {
+		base, err := src()
+		if err != nil {
+			return nil, err
+		}
+		return &countingBaseImage{BaseImage: base, counter: c}, nil
+	}
+}
+
+type countingBaseImage struct {
+	guestbd.BaseImage
+	counter *diskReadCounter
+}
+
+func (c *countingBaseImage) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.BaseImage.ReadAt(p, off)
+	if n > 0 {
+		c.counter.Reads.Add(1)
+		c.counter.Bytes.Add(int64(n))
+	}
+	return n, err
 }
