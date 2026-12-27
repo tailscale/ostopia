@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,7 @@ import (
 	"github.com/tailscale/ostopia/imgtest"
 	"github.com/tailscale/ostopia/oci"
 	"github.com/tailscale/ostopia/vmm/qemu"
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/net/websocket"
 )
 
@@ -423,6 +425,8 @@ func (s *webServer) handleVMSubpath(w http.ResponseWriter, r *http.Request) {
 		s.serveVMEvents(w, r, vm)
 	case "vnc":
 		s.serveVMVNC(w, r, vm)
+	case "ssh":
+		s.serveVMSSH(w, r, vm)
 	default:
 		http.NotFound(w, r)
 	}
@@ -479,6 +483,8 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 
 	var (
 		target     imgtest.BootTarget
+		spec       image.Spec
+		hasSpec    bool
 		imageID    string
 		arch       string
 		hasDisplay = true
@@ -491,7 +497,8 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		if b == nil {
 			return nil, fmt.Errorf("unknown image %q", imageArg)
 		}
-		spec := b.Spec()
+		spec = b.Spec()
+		hasSpec = true
 		imageID = spec.ID()
 		arch = spec.Arch
 		hasDisplay = spec.Arch != "s390x" && spec.Arch != "ppc64"
@@ -501,19 +508,8 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 				target.ImageDir = filepath.Dir(img.Disk)
 			}
 		}
-		if target.ImageDir == "" {
-			if !isPublicGHCRImage(spec) {
-				return nil, fmt.Errorf("%s is not published on public GHCR and has no local build", spec.ID())
-			}
-			ch := image.ChannelStable
-			if s.version == image.VersionUnstable {
-				ch = image.ChannelUnstable
-			}
-			refs, err := oci.RefsForSpec(s.repoPrefix, spec, "", ch)
-			if err != nil {
-				return nil, err
-			}
-			target.OCIRef = refs.Arch.String()
+		if target.ImageDir == "" && !isPublicGHCRImage(spec) {
+			return nil, fmt.Errorf("%s is not published on public GHCR and has no local build", spec.ID())
 		}
 	}
 
@@ -554,12 +550,88 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 	s.order = append(s.order, id)
 	s.mu.Unlock()
 
-	go s.runVMLifecycle(vm, target)
+	go s.runVMLifecycle(vm, target, spec, hasSpec)
 	return vm, nil
 }
 
-func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget) {
+// resolveWebOCIRef selects the OCI ref to boot for spec. When ver is stable
+// (the default), it prefers the stable per-arch tag and automatically falls
+// back to the unstable per-arch tag if no stable build exists yet.
+func resolveWebOCIRef(
+	ctx context.Context,
+	repoPrefix string,
+	spec image.Spec,
+	ver image.Version,
+	existsFn func(ctx context.Context, refStr string) (bool, error),
+) (string, image.Channel, error) {
+	if ver == image.VersionUnstable {
+		refs, err := oci.RefsForSpec(repoPrefix, spec, "", image.ChannelUnstable)
+		if err != nil {
+			return "", "", err
+		}
+		return refs.Arch.String(), image.ChannelUnstable, nil
+	}
+
+	stableRefs, err := oci.RefsForSpec(repoPrefix, spec, "", image.ChannelStable)
+	if err != nil {
+		return "", "", err
+	}
+	unstableRefs, err := oci.RefsForSpec(repoPrefix, spec, "", image.ChannelUnstable)
+	if err != nil {
+		return "", "", err
+	}
+
+	ok, err := existsFn(ctx, stableRefs.Arch.String())
+	if err != nil {
+		return "", "", fmt.Errorf("checking %s: %w", stableRefs.Arch.String(), err)
+	}
+	if ok {
+		return stableRefs.Arch.String(), image.ChannelStable, nil
+	}
+
+	ok, err = existsFn(ctx, unstableRefs.Arch.String())
+	if err != nil {
+		return "", "", fmt.Errorf("checking %s: %w", unstableRefs.Arch.String(), err)
+	}
+	if ok {
+		return unstableRefs.Arch.String(), image.ChannelUnstable, nil
+	}
+	return "", "", fmt.Errorf("no stable or unstable image published yet at %s (or %s); run 'ostopia gh build --new' to build missing images",
+		stableRefs.Arch.String(), unstableRefs.Arch.String())
+}
+
+func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec image.Spec, hasSpec bool) {
 	defer close(vm.doneCh)
+
+	if target.ImageDir == "" && target.OCIRef == "" && hasSpec {
+		vm.mu.Lock()
+		vm.phase = "checking ghcr.io..."
+		vm.mu.Unlock()
+		vm.broadcastState()
+
+		refStr, ch, err := resolveWebOCIRef(vm.bootCtx, s.repoPrefix, spec, s.version, s.ociClient.Exists)
+		if err != nil {
+			vm.mu.Lock()
+			if !vm.closed {
+				vm.state = "error"
+				vm.phase = "image unavailable"
+				vm.errMsg = err.Error()
+			}
+			vm.mu.Unlock()
+			vm.broadcastState()
+			if vm.vncSockDir != "" {
+				_ = os.RemoveAll(vm.vncSockDir)
+			}
+			return
+		}
+		target.OCIRef = refStr
+		if ch == image.ChannelUnstable && s.version != image.VersionUnstable {
+			vm.mu.Lock()
+			vm.phase = "using unstable tag from ghcr.io..."
+			vm.mu.Unlock()
+			vm.broadcastState()
+		}
+	}
 
 	stopTail := make(chan struct{})
 	var tailOnce sync.Once
@@ -950,6 +1022,160 @@ func (s *webServer) serveVMVNC(w http.ResponseWriter, r *http.Request, vm *webVM
 		},
 	}
 	wsSrv.ServeHTTP(w, r)
+}
+
+const (
+	sshFrameStdin  byte = 0x00
+	sshFrameResize byte = 0x01
+)
+
+func (s *webServer) serveVMSSH(w http.ResponseWriter, r *http.Request, vm *webVM) {
+	vm.mu.Lock()
+	rvm := vm.running
+	vm.mu.Unlock()
+	if rvm == nil || rvm.SSHClient == nil {
+		http.Error(w, "SSH is not ready yet for this VM", http.StatusServiceUnavailable)
+		return
+	}
+
+	cols := parseTermDim(r.URL.Query().Get("cols"), 100, 20, 400)
+	rows := parseTermDim(r.URL.Query().Get("rows"), 30, 5, 200)
+
+	wsSrv := websocket.Server{
+		Handler: func(ws *websocket.Conn) {
+			defer ws.Close()
+			ws.PayloadType = websocket.BinaryFrame
+
+			// Open a multiplexed SSH session on the already-authenticated client
+			// (auto-authenticated with the VM profile's username and password).
+			sess, err := rvm.SSHClient.NewSession()
+			if err != nil {
+				_, _ = ws.Write([]byte(fmt.Sprintf("\r\n[ostopia ssh error: %v]\r\n", err)))
+				return
+			}
+			defer sess.Close()
+
+			modes := ssh.TerminalModes{
+				ssh.ECHO:          1,
+				ssh.TTY_OP_ISPEED: 14400,
+				ssh.TTY_OP_OSPEED: 14400,
+			}
+			hasPTY := true
+			if err := sess.RequestPty("xterm-256color", rows, cols, modes); err != nil {
+				// Some minimal SSH daemons (e.g. Plan 9 cisshd) run without PTY.
+				hasPTY = false
+			}
+
+			stdinPipe, err := sess.StdinPipe()
+			if err != nil {
+				_, _ = ws.Write([]byte(fmt.Sprintf("\r\n[ostopia ssh stdin error: %v]\r\n", err)))
+				return
+			}
+			stdoutPipe, err := sess.StdoutPipe()
+			if err != nil {
+				_, _ = ws.Write([]byte(fmt.Sprintf("\r\n[ostopia ssh stdout error: %v]\r\n", err)))
+				return
+			}
+			stderrPipe, err := sess.StderrPipe()
+			if err != nil {
+				_, _ = ws.Write([]byte(fmt.Sprintf("\r\n[ostopia ssh stderr error: %v]\r\n", err)))
+				return
+			}
+
+			if err := sess.Shell(); err != nil {
+				_, _ = ws.Write([]byte(fmt.Sprintf("\r\n[ostopia ssh shell error: %v]\r\n", err)))
+				return
+			}
+
+			var wsMu sync.Mutex
+			writeWS := func(p []byte) error {
+				wsMu.Lock()
+				defer wsMu.Unlock()
+				return websocket.Message.Send(ws, p)
+			}
+
+			var wg sync.WaitGroup
+			pump := func(src io.Reader) {
+				defer wg.Done()
+				buf := make([]byte, 16<<10)
+				for {
+					n, rerr := src.Read(buf)
+					if n > 0 {
+						chunk := make([]byte, n)
+						copy(chunk, buf[:n])
+						if werr := writeWS(chunk); werr != nil {
+							return
+						}
+					}
+					if rerr != nil {
+						return
+					}
+				}
+			}
+			wg.Add(2)
+			go pump(stdoutPipe)
+			go pump(stderrPipe)
+
+			// Close the session when the VM shuts down or browser disconnects.
+			stopRead := make(chan struct{})
+			go func() {
+				select {
+				case <-vm.bootCtx.Done():
+					_ = stdinPipe.Close()
+					_ = sess.Close()
+					_ = ws.Close()
+				case <-stopRead:
+				}
+			}()
+
+			// Read client frames: 0x00 = raw stdin bytes, 0x01 = JSON resize.
+			go func() {
+				defer stdinPipe.Close()
+				for {
+					var frame []byte
+					if err := websocket.Message.Receive(ws, &frame); err != nil {
+						_ = sess.Close()
+						return
+					}
+					if len(frame) == 0 {
+						continue
+					}
+					switch frame[0] {
+					case sshFrameStdin:
+						if len(frame) > 1 {
+							if _, err := stdinPipe.Write(frame[1:]); err != nil {
+								return
+							}
+						}
+					case sshFrameResize:
+						if !hasPTY {
+							continue
+						}
+						var sz struct {
+							Cols int `json:"cols"`
+							Rows int `json:"rows"`
+						}
+						if json.Unmarshal(frame[1:], &sz) == nil && sz.Cols > 0 && sz.Rows > 0 {
+							_ = sess.WindowChange(sz.Rows, sz.Cols)
+						}
+					}
+				}
+			}()
+
+			_ = sess.Wait()
+			wg.Wait()
+			close(stopRead)
+		},
+	}
+	wsSrv.ServeHTTP(w, r)
+}
+
+func parseTermDim(s string, def, minVal, maxVal int) int {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < minVal || n > maxVal {
+		return def
+	}
+	return n
 }
 
 func shortWebTempDir(prefix string) (string, error) {

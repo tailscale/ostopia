@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	"github.com/tailscale/ostopia/guests/all"
@@ -74,5 +75,34 @@ func TestBuildWebCatalogFilteringAndEmulation(t *testing.T) {
 	}
 	if _, ok := amdByID["linux-ubuntu-26.04-arm64"]; ok {
 		t.Errorf("expected foreign paired linux-ubuntu-26.04-arm64 to be filtered out on amd64 host")
+	}
+}
+
+func TestResolveWebOCIRefFallbackToUnstable(t *testing.T) {
+	spec := image.Spec{OS: "linux", Distro: "ubuntu-desktop", Version: "26.10", Arch: "arm64"}
+	stableRef := "ghcr.io/tailscale/ostopia/ubuntu-desktop:26.10-arm64"
+	unstableRef := "ghcr.io/tailscale/ostopia/ubuntu-desktop:26.10-unstable-arm64"
+
+	// Prefers stable when present.
+	got, ch, err := resolveWebOCIRef(context.Background(), oci.DefaultRepoPrefix, spec, image.VersionStable, func(_ context.Context, ref string) (bool, error) {
+		return ref == stableRef || ref == unstableRef, nil
+	})
+	if err != nil || got != stableRef || ch != image.ChannelStable {
+		t.Fatalf("stable present: got (%q, %q, %v), want (%q, stable, nil)", got, ch, err, stableRef)
+	}
+
+	// Falls back to unstable when stable is missing.
+	got, ch, err = resolveWebOCIRef(context.Background(), oci.DefaultRepoPrefix, spec, image.VersionStable, func(_ context.Context, ref string) (bool, error) {
+		return ref == unstableRef, nil
+	})
+	if err != nil || got != unstableRef || ch != image.ChannelUnstable {
+		t.Fatalf("unstable fallback: got (%q, %q, %v), want (%q, unstable, nil)", got, ch, err, unstableRef)
+	}
+
+	// Returns an error when neither exists.
+	if _, _, err := resolveWebOCIRef(context.Background(), oci.DefaultRepoPrefix, spec, image.VersionStable, func(_ context.Context, _ string) (bool, error) {
+		return false, nil
+	}); err == nil {
+		t.Fatalf("expected error when neither stable nor unstable exists")
 	}
 }

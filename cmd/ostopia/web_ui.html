@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OStopia Playground</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
 <style>
   :root {
     --bg: #0f1117;
@@ -342,6 +345,8 @@
   }
   .btn:hover { border-color: var(--accent); }
   .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.ssh-open { background: #1d5c45; border-color: #2f8f6b; color: #eafff5; font-weight: 600; }
+  .btn.ssh-open:hover { background: #26785a; border-color: var(--green); }
   .btn.danger:hover { border-color: var(--red); color: var(--red); }
 
   .vm-body {
@@ -350,8 +355,29 @@
     display: flex;
     flex-direction: row;
   }
-  .vm-body.layout-vnc .serial-panel { display: none; }
-  .vm-body.layout-serial .vnc-panel { display: none; }
+  .vm-body.layout-split .ssh-panel { display: none; }
+  .vm-body.layout-vnc .serial-panel,
+  .vm-body.layout-vnc .ssh-panel { display: none; }
+  .vm-body.layout-serial .vnc-panel,
+  .vm-body.layout-serial .ssh-panel { display: none; }
+  .vm-body.layout-ssh .vnc-panel,
+  .vm-body.layout-ssh .serial-panel { display: none; }
+  .vm-body.layout-vnc-ssh .serial-panel { display: none; }
+
+  .ssh-panel {
+    flex: 2;
+    min-width: 320px;
+    display: flex;
+    flex-direction: column;
+    background: #0b0d13;
+  }
+  .ssh-term-wrap {
+    flex: 1;
+    min-height: 0;
+    padding: 6px 8px;
+    overflow: hidden;
+    background: #0b0d13;
+  }
 
   .vnc-panel {
     flex: 3;
@@ -489,7 +515,10 @@ function setActiveTab(id) {
     const isAct = vid === id;
     view.pane.classList.toggle('hidden', !isAct);
     view.tab.classList.toggle('active', isAct);
-    if (isAct && view.rfb) {
+    if (isAct && view.layout === 'ssh' && view.term) {
+      fitSSHTerm(view);
+      view.term.focus();
+    } else if (isAct && view.rfb) {
       view.rfb.focus();
     }
   }
@@ -662,7 +691,12 @@ function attachVM(info) {
   copyBtn.type = 'button';
   copyBtn.className = 'btn';
   copyBtn.textContent = 'Copy';
-  sshWrap.append(sshCmdSpan, copyBtn);
+  const openSSHBtn = document.createElement('button');
+  openSSHBtn.type = 'button';
+  openSSHBtn.className = 'btn ssh-open';
+  openSSHBtn.textContent = 'SSH Terminal';
+  openSSHBtn.title = 'Open an interactive auto-logged-in SSH terminal in the browser';
+  sshWrap.append(sshCmdSpan, copyBtn, openSSHBtn);
 
   const actions = document.createElement('div');
   actions.className = 'vm-actions';
@@ -673,13 +707,32 @@ function attachVM(info) {
   errBanner.className = 'vm-error-banner hidden';
 
   const body = document.createElement('div');
-  body.className = 'vm-body';
+  body.className = info.gui ? 'vm-body layout-split' : 'vm-body layout-serial';
 
   // VNC Panel
   let vncScreen = null;
   let vncOverlay = null;
   let vncOverlayMsg = null;
-  let layoutBtns = {};
+  const layoutBtns = {};
+
+  const setLayout = (mode) => {
+    const view = vmViews.get(info.id);
+    body.classList.remove('layout-split', 'layout-vnc', 'layout-serial', 'layout-ssh', 'layout-vnc-ssh');
+    body.classList.add(`layout-${mode}`);
+    for (const [k, btn] of Object.entries(layoutBtns)) {
+      btn.classList.toggle('active', k === mode);
+    }
+    if (view) {
+      view.layout = mode;
+      if (mode === 'ssh' || mode === 'vnc-ssh') {
+        ensureSSHTerminal(view);
+        requestAnimationFrame(() => {
+          fitSSHTerm(view);
+          if (view.term) view.term.focus();
+        });
+      }
+    }
+  };
 
   if (info.gui) {
     const vncPanel = document.createElement('div');
@@ -694,19 +747,15 @@ function attachVM(info) {
     vncPanel.append(vncScreen, vncOverlay);
     body.appendChild(vncPanel);
 
-    for (const [mode, title] of [['split', 'Split'], ['vnc', 'VNC'], ['serial', 'Serial']]) {
+    for (const [mode, title] of [['split', 'Split'], ['vnc', 'VNC'], ['serial', 'Serial'], ['vnc-ssh', 'VNC+SSH'], ['ssh', 'SSH']]) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = mode === 'split' ? 'btn active' : 'btn';
       b.textContent = title;
-      b.addEventListener('click', () => {
-        body.classList.remove('layout-vnc', 'layout-serial');
-        if (mode === 'vnc') body.classList.add('layout-vnc');
-        if (mode === 'serial') body.classList.add('layout-serial');
-        for (const [k, btn] of Object.entries(layoutBtns)) {
-          btn.classList.toggle('active', k === mode);
-        }
-      });
+      if (mode === 'ssh' || mode === 'vnc-ssh') {
+        b.style.display = 'none';
+      }
+      b.addEventListener('click', () => setLayout(mode));
       layoutBtns[mode] = b;
       actions.appendChild(b);
     }
@@ -720,6 +769,19 @@ function attachVM(info) {
       if (v && v.rfb) v.rfb.sendCtrlAltDel();
     });
     actions.appendChild(cadBtn);
+  } else {
+    for (const [mode, title] of [['serial', 'Serial'], ['ssh', 'SSH']]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = mode === 'serial' ? 'btn active' : 'btn';
+      b.textContent = title;
+      if (mode === 'ssh') {
+        b.style.display = 'none';
+      }
+      b.addEventListener('click', () => setLayout(mode));
+      layoutBtns[mode] = b;
+      actions.appendChild(b);
+    }
   }
 
   const stopBtn = document.createElement('button');
@@ -746,12 +808,33 @@ function attachVM(info) {
   serialPanel.append(serialHeader, serialPre);
   body.appendChild(serialPanel);
 
+  // Interactive SSH Terminal Panel
+  const sshPanel = document.createElement('div');
+  sshPanel.className = 'ssh-panel';
+  const sshHeader = document.createElement('div');
+  sshHeader.className = 'serial-header';
+  const sshTitle = document.createElement('span');
+  sshTitle.textContent = 'SSH Terminal';
+  const sshReconnectBtn = document.createElement('button');
+  sshReconnectBtn.type = 'button';
+  sshReconnectBtn.className = 'btn';
+  sshReconnectBtn.textContent = 'Reconnect';
+  sshHeader.append(sshTitle, sshReconnectBtn);
+
+  const sshTermWrap = document.createElement('div');
+  sshTermWrap.className = 'ssh-term-wrap';
+  sshPanel.append(sshHeader, sshTermWrap);
+  body.appendChild(sshPanel);
+
   pane.append(toolbar, errBanner, body);
   workspaceEl.appendChild(pane);
 
   const view = {
     id: info.id,
     info,
+    layout: info.gui ? 'split' : 'serial',
+    layoutBtns,
+    setLayout,
     tab,
     dot,
     label,
@@ -761,6 +844,8 @@ function attachVM(info) {
     ociSpan,
     sshWrap,
     sshCmdSpan,
+    sshTitle,
+    sshTermWrap,
     errBanner,
     vncScreen,
     vncOverlay,
@@ -770,9 +855,20 @@ function attachVM(info) {
     es: null,
     rfb: null,
     vncTimer: null,
+    term: null,
+    fitAddon: null,
+    termResizeObs: null,
+    sshWS: null,
     closed: false,
   };
   vmViews.set(info.id, view);
+
+  openSSHBtn.addEventListener('click', () => {
+    setLayout(info.gui ? 'vnc-ssh' : 'ssh');
+  });
+  sshReconnectBtn.addEventListener('click', () => {
+    connectSSHWebSocket(view);
+  });
 
   serialPre.addEventListener('scroll', () => {
     const gap = serialPre.scrollHeight - serialPre.scrollTop - serialPre.clientHeight;
@@ -825,6 +921,8 @@ function updateVMView(view, info) {
     const pw = info.sshPassword ? `pw: ${info.sshPassword}` : 'empty pw';
     view.sshCmdSpan.textContent = `ssh -p ${info.sshPort} ${info.sshUser}@127.0.0.1 (${pw})`;
     view.sshWrap.style.display = 'inline-flex';
+    if (view.layoutBtns.ssh) view.layoutBtns.ssh.style.display = '';
+    if (view.layoutBtns['vnc-ssh']) view.layoutBtns['vnc-ssh'].style.display = '';
   }
 
   if (info.error) {
@@ -903,12 +1001,128 @@ function connectVNC(view) {
   }
 }
 
+const textEncoder = new TextEncoder();
+
+function encodeSSHFrame(tag, payloadBytes) {
+  const out = new Uint8Array(1 + payloadBytes.length);
+  out[0] = tag;
+  out.set(payloadBytes, 1);
+  return out;
+}
+
+function sendSSHResize(view) {
+  if (!view.term || !view.sshWS || view.sshWS.readyState !== WebSocket.OPEN) return;
+  const payload = textEncoder.encode(JSON.stringify({
+    cols: view.term.cols,
+    rows: view.term.rows,
+  }));
+  view.sshWS.send(encodeSSHFrame(0x01, payload));
+}
+
+function fitSSHTerm(view) {
+  if (!view.fitAddon || !view.term) return;
+  try {
+    view.fitAddon.fit();
+    sendSSHResize(view);
+  } catch {}
+}
+
+function ensureSSHTerminal(view) {
+  if (!view.term) {
+    const term = new window.Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      theme: {
+        background: '#0b0d13',
+        foreground: '#e6eaf2',
+        cursor: '#4c8dff',
+      },
+    });
+    const fitAddon = new window.FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(view.sshTermWrap);
+    fitAddon.fit();
+
+    term.onData((data) => {
+      if (view.sshWS && view.sshWS.readyState === WebSocket.OPEN) {
+        view.sshWS.send(encodeSSHFrame(0x00, textEncoder.encode(data)));
+      }
+    });
+
+    const ro = new ResizeObserver(() => {
+      if (!view.pane.classList.contains('hidden') && (view.layout === 'ssh' || view.layout === 'vnc-ssh')) {
+        fitSSHTerm(view);
+      }
+    });
+    ro.observe(view.sshTermWrap);
+
+    view.term = term;
+    view.fitAddon = fitAddon;
+    view.termResizeObs = ro;
+  }
+
+  if (!view.sshWS || view.sshWS.readyState === WebSocket.CLOSED || view.sshWS.readyState === WebSocket.CLOSING) {
+    connectSSHWebSocket(view);
+  }
+}
+
+function connectSSHWebSocket(view) {
+  if (view.closed || !view.term) return;
+  if (view.sshWS) {
+    try { view.sshWS.close(); } catch {}
+    view.sshWS = null;
+  }
+  fitSSHTerm(view);
+  const cols = view.term.cols || 100;
+  const rows = view.term.rows || 30;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = `${proto}//${location.host}/api/vms/${encodeURIComponent(view.id)}/ssh?cols=${cols}&rows=${rows}`;
+
+  view.sshTitle.textContent = `SSH: ${view.info.sshUser}@127.0.0.1:${view.info.sshPort} (connecting...)`;
+  const ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+  view.sshWS = ws;
+
+  ws.addEventListener('open', () => {
+    view.sshTitle.textContent = `SSH: ${view.info.sshUser}@127.0.0.1:${view.info.sshPort} (connected)`;
+    sendSSHResize(view);
+    view.term.focus();
+  });
+  ws.addEventListener('message', (ev) => {
+    if (ev.data instanceof ArrayBuffer) {
+      view.term.write(new Uint8Array(ev.data));
+    } else if (typeof ev.data === 'string') {
+      view.term.write(ev.data);
+    }
+  });
+  ws.addEventListener('close', () => {
+    if (view.sshWS === ws) view.sshWS = null;
+    if (!view.closed) {
+      view.sshTitle.textContent = `SSH: ${view.info.sshUser}@127.0.0.1:${view.info.sshPort} (disconnected)`;
+      view.term.write('\r\n\x1b[90m[SSH session closed. Click Reconnect to open a new shell.]\x1b[0m\r\n');
+    }
+  });
+  ws.addEventListener('error', () => {
+    if (!view.closed) {
+      view.sshTitle.textContent = `SSH: ${view.info.sshUser}@127.0.0.1:${view.info.sshPort} (error)`;
+    }
+  });
+}
+
 function removeVMViewLocally(id) {
   const view = vmViews.get(id);
   if (!view) return;
   view.closed = true;
   if (view.vncTimer) clearTimeout(view.vncTimer);
   if (view.es) view.es.close();
+  if (view.sshWS) {
+    try { view.sshWS.close(); } catch {}
+  }
+  if (view.termResizeObs) view.termResizeObs.disconnect();
+  if (view.term) {
+    try { view.term.dispose(); } catch {}
+  }
   if (view.rfb) {
     try { view.rfb.disconnect(); } catch {}
   }
