@@ -6,7 +6,9 @@ package imgtest
 import (
 	"slices"
 
+	"github.com/tailscale/ostopia/guests/fuchsia"
 	"github.com/tailscale/ostopia/image"
+	"golang.org/x/crypto/ssh"
 )
 
 // BootMode describes how a VMM boots a guest OS image.
@@ -47,7 +49,8 @@ const (
 type Profile struct {
 	SSHUser     string
 	SSHPassword string
-	VNCPassword string // optional VNC password for guest Screen Sharing (RFB VncAuth)
+	SSHSigner   ssh.Signer // optional SSH key auth (used by guests such as Fuchsia that require publickey)
+	VNCPassword string     // optional VNC password for guest Screen Sharing (RFB VncAuth)
 	PoweroffCmd string
 	RAMMB       int
 	CPUs        int
@@ -73,6 +76,13 @@ type Profile struct {
 // SupportsBackend reports whether p includes be.
 func (p Profile) SupportsBackend(be Backend) bool {
 	return slices.Contains(p.Backends, be)
+}
+
+func (p Profile) sshAuthMethods() []ssh.AuthMethod {
+	if p.SSHSigner != nil {
+		return []ssh.AuthMethod{ssh.PublicKeys(p.SSHSigner)}
+	}
+	return []ssh.AuthMethod{ssh.Password(p.SSHPassword)}
 }
 
 // ProfileFor returns the boot and smoke-test profile for spec.
@@ -276,6 +286,26 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			Backends:    []Backend{BackendMantsana},
 			Desktop:     true,
 			NoSerial:    true,
+		}, true
+	case "fuchsia":
+		signer, _ := fuchsia.CISSHKeyPair()
+		kargs := "TERM=xterm-256color kernel.serial=legacy kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
+		if spec.Arch == "arm64" {
+			kargs = "TERM=xterm-256color kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
+		}
+		return Profile{
+			SSHUser:     "fuchsia",
+			SSHSigner:   signer,
+			PoweroffCmd: "dm poweroff",
+			RAMMB:       4096,
+			CPUs:        4,
+			SmokeCmds:   []string{"ls /", "ps"},
+			Backends:    []Backend{BackendQEMU, BackendTHVKVM},
+			QEMUBoot:    BootDirectKernel,
+			THVKVMBoot:  BootDirectKernel,
+			DiskBus:     DiskVirtioBlk,
+			NICModel:    NICVirtioNet,
+			KernelArgs:  kargs,
 		}, true
 	case "aix":
 		return Profile{

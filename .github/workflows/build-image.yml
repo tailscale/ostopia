@@ -65,6 +65,8 @@ on:
           - reactos-0.4.16-386
           - hurd-debian-2025-amd64
           - android-blissos-20.2-amd64
+          - fuchsia-34-amd64
+          - fuchsia-34-arm64
       channel:
         description: Release channel
         required: true

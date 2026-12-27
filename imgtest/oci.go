@@ -483,6 +483,14 @@ func buildQEMUArgs(
 	if spec.OS == "android" {
 		machine += ",vmport=off"
 	}
+	if spec.OS == "fuchsia" && spec.Arch == "arm64" {
+		// Zircon arm64 requires GICv3 and a low-memory PCIe ECAM window
+		// (matching Fuchsia's ffx emulator_flags.json.template).
+		if !strings.Contains(machine, "gic-version=") {
+			machine += ",gic-version=3"
+		}
+		machine += ",highmem-ecam=off"
+	}
 	args := []string{
 		"-name", "ostopia-" + spec.ID(),
 		"-machine", machine,
@@ -688,7 +696,7 @@ func dialSSHReady(
 ) (*ssh.Client, time.Duration, error) {
 	sshCfg := &ssh.ClientConfig{
 		User:            prof.SSHUser,
-		Auth:            []ssh.AuthMethod{ssh.Password(prof.SSHPassword)},
+		Auth:            prof.sshAuthMethods(),
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         30 * time.Second,
 	}

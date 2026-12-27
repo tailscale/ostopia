@@ -21,6 +21,8 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"dragonfly-6.4.2-amd64",
 		"freebsd-15.2-amd64",
 		"freebsd-15.2-arm64",
+		"fuchsia-34-amd64",
+		"fuchsia-34-arm64",
 		"haiku-r1beta6-amd64",
 		"hurd-debian-2025-amd64",
 		"illumos-omnios-r151060-amd64",
@@ -139,6 +141,8 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"netbsd":                   "netbsd-11.1-amd64",
 		"hurd":                     "hurd-debian-2025-amd64",
 		"reactos":                  "reactos-0.4.16-386",
+		"fuchsia":                  "fuchsia-34-amd64",
+		"fuchsia-arm64":            "fuchsia-34-arm64",
 		"aix":                      "aix-7.3-ppc64",
 	}
 	for alias, wantID := range aliasChecks {

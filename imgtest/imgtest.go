@@ -420,7 +420,7 @@ func dialAndRunChecks(
 
 	sshCfg := &ssh.ClientConfig{
 		User:            prof.SSHUser,
-		Auth:            []ssh.AuthMethod{ssh.Password(prof.SSHPassword)},
+		Auth:            prof.sshAuthMethods(),
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         handshakeTimeout,
 	}
