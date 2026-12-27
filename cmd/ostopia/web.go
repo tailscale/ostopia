@@ -295,7 +295,8 @@ func buildWebCatalog(
 		if spec.Arch == hostArch {
 			hasNative[groupKey{spec.OS, spec.Distro, spec.Version}] = true
 		}
-		desktop := strings.HasSuffix(spec.Distro, "-desktop") || spec.OS == "android" || spec.OS == "haiku"
+		prof, _ := imgtest.ProfileFor(spec)
+		desktop := prof.Desktop
 		hasDisplay := spec.Arch != "s390x" && spec.Arch != "ppc64"
 		candidates = append(candidates, webCatalogItem{
 			ID:         spec.ID(),

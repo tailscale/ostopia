@@ -65,6 +65,7 @@ type Profile struct {
 	THVPlatform string // e.g. "pci=off" for fast Linux microVMs on KVM
 	THVHyperV   bool   // enable kvm_hyperv=on for Windows
 	NitroGPU    bool   // enable headless_gpu=on for Android under Nitro
+	Desktop     bool   // supports graphical desktop (always or on demand via --gui)
 }
 
 // SupportsBackend reports whether p includes be.
@@ -92,6 +93,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			DiskBus:     DiskVirtioSCSI,
 			NICModel:    NICVirtioNet,
 			THVHyperV:   true,
+			Desktop:     true,
 		}, true
 	case "freebsd":
 		qemuBoot := BootBIOS
@@ -182,6 +184,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVNitro:    BootMultiboot1,
 			DiskBus:     bus,
 			NICModel:    NICVirtioNet,
+			Desktop:     true,
 		}, true
 	case "android":
 		return Profile{
@@ -199,6 +202,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NICModel:    NICVirtioNet,
 			KernelArgs:  "ROOT=/dev/vda MESA_LLVMPIPE=1 VULKAN=pastel SETUPWIZARD=0 console=ttyS0,115200 androidboot.selinux=permissive audit=0 edd=off",
 			NitroGPU:    true,
+			Desktop:     true,
 		}, true
 	case "haiku":
 		return Profile{
@@ -214,6 +218,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVNitro:    BootUEFI,
 			DiskBus:     DiskVirtioSCSI,
 			NICModel:    NICVirtioNet,
+			Desktop:     true,
 		}, true
 	case "hurd":
 		return Profile{
@@ -289,6 +294,7 @@ func linuxProfile(spec image.Spec) Profile {
 	poweroff := "sudo systemctl poweroff"
 	thvKVM := BootUEFI
 	ramMB := 2048
+	desktop := false
 	switch spec.Distro {
 	case "alpine":
 		poweroff = "sudo poweroff"
@@ -302,9 +308,11 @@ func linuxProfile(spec image.Spec) Profile {
 	case "debian-desktop":
 		user = "debian"
 		ramMB = 4096
+		desktop = true
 	case "ubuntu-desktop":
 		user = "ubuntu"
 		ramMB = 4096
+		desktop = true
 	}
 	return Profile{
 		SSHUser:     user,
@@ -319,5 +327,6 @@ func linuxProfile(spec image.Spec) Profile {
 		THVNitro:    BootUEFI,
 		DiskBus:     DiskVirtioBlk,
 		NICModel:    NICVirtioNet,
+		Desktop:     desktop,
 	}
 }

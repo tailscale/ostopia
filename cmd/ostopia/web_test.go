@@ -38,9 +38,12 @@ func TestBuildWebCatalogFilteringAndEmulation(t *testing.T) {
 	}
 
 	// Plan 9 386 and amd64-only OSes (like Haiku) have no arm64 variant, so
-	// they must be shown and marked emulated.
-	if it, ok := byID["plan9-9legacy-386"]; !ok || !it.Emulated {
-		t.Errorf("expected emulated plan9-9legacy-386, got %+v (ok=%v)", it, ok)
+	// they must be shown, marked emulated, and flagged as desktop.
+	if it, ok := byID["plan9-9legacy-386"]; !ok || !it.Emulated || !it.Desktop {
+		t.Errorf("expected emulated desktop plan9-9legacy-386, got %+v (ok=%v)", it, ok)
+	}
+	if it, ok := byID["plan9-9front-amd64"]; !ok || !it.Emulated || !it.Desktop {
+		t.Errorf("expected emulated desktop plan9-9front-amd64, got %+v (ok=%v)", it, ok)
 	}
 	if it, ok := byID["haiku-r1beta6-amd64"]; !ok || !it.Emulated || !it.Desktop {
 		t.Errorf("expected emulated desktop haiku-r1beta6-amd64, got %+v (ok=%v)", it, ok)
