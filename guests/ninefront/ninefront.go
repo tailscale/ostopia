@@ -221,6 +221,31 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 		return err
 	}
 
+	// Configure riostart so on-demand --gui boots open a classic Plan 9 desktop
+	// (stats, clock, faces with pjw/glenda/rob/ken/dmr, rc shell, acme, and the
+	// serial console). Headless boots omit vgasize/monitor and never start rio.
+	riostartLines := []string{
+		"#!/bin/rc",
+		"window 0,0,220,117 stats -lmisce",
+		"window 224,0,340,117 clock",
+		"window 344,0,636,117 faces -i",
+		"@{sleep 2; vwhois pjw glenda rob ken dmr} &",
+		"window 0,121,636,596 rc",
+		"window 640,0,1276,796 acme /usr/glenda/lib/profile /usr/glenda/bin/rc/riostart",
+		"~ $#console 0 || window 0,600,636,796 -scroll console",
+	}
+	if _, err := con.run("rm -f /usr/glenda/bin/rc/riostart"); err != nil {
+		return err
+	}
+	for _, line := range riostartLines {
+		if _, err := con.run("echo " + rcQuote(line) + " >>/usr/glenda/bin/rc/riostart"); err != nil {
+			return err
+		}
+	}
+	if _, err := con.run("chmod 775 /usr/glenda/bin/rc/riostart"); err != nil {
+		return err
+	}
+
 	// Configure the bootloader to boot without prompting for root and user.
 	if _, err := con.run("9fs 9fat"); err != nil {
 		return err

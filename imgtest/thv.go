@@ -258,10 +258,14 @@ func buildTHVArgs(
 			// ARM64 Nitro Sandboxes expose ttyS0 UART.
 			cmdline = strings.ReplaceAll(cmdline, "console=ttyAMA0", "console=ttyS0")
 		}
-		if cmdline != "" {
-			if wantGUI {
+		if wantGUI {
+			if spec.OS == "plan9" {
+				cmdline = strings.TrimSpace(cmdline + " ostopiagui=1 vgasize=1280x800x32 monitor=vesa mouseport=ps2")
+			} else if cmdline != "" {
 				cmdline += " ostopia.gui=1"
 			}
+		}
+		if cmdline != "" {
 			args = append(args, "--cmdline", cmdline)
 		}
 	case BootBIOS:

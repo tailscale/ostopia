@@ -88,20 +88,22 @@ checking for multibootmagic's initial value.
  enum {
  	/* space for syscall args, return PC, top-of-stack struct */
  	Ustkheadroom	= sizeof(Sargs) + sizeof(uintptr) + sizeof(Tos),
-@@ -39,6 +49,31 @@
+@@ -39,6 +49,42 @@
  int delaylink;
  int idle_spin, idle_if_nproc;
- 
+
 +/*
 + * multibootconf copies plan9.ini from the first multiboot module to
-+ * BOOTARGS, when a multiboot loader such as QEMU's -kernel loaded the
-+ * kernel instead of 9load.
++ * BOOTARGS, and appends any multiboot command line (-append) parameters,
++ * when a multiboot loader such as QEMU's -kernel loaded the kernel
++ * instead of 9load.
 + */
 +static void
 +multibootconf(void)
 +{
 +	ulong *mbi, *mod;
 +	long n;
++	char *s;
 +
 +	if(multibootmagic != 0x2BADB002)
 +		return;
@@ -114,13 +116,22 @@ checking for multibootmagic's initial value.
 +		n = BOOTARGSLEN-1;
 +	memset(BOOTLINE, 0, BOOTLINELEN);
 +	memmove(BOOTARGS, KADDR(mod[0]), n);
++	if((mbi[0] & (1<<2)) != 0 && mbi[4] != 0){
++		s = KADDR(mbi[4]);
++		if(n > 0 && n < BOOTARGSLEN-1 && BOOTARGS[n-1] != '\n')
++			BOOTARGS[n++] = '\n';
++		while(*s && n < BOOTARGSLEN-1){
++			BOOTARGS[n++] = (*s == ' ' || *s == '\t') ? '\n' : *s;
++			s++;
++		}
++	}
 +	BOOTARGS[n] = 0;
 +}
 +
  static void
  options(void)
  {
-@@ -115,6 +150,7 @@
+@@ -115,6 +161,7 @@
  {
  	cgapost(0);
  	mach0init();

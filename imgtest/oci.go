@@ -514,13 +514,23 @@ func buildQEMUArgs(
 
 	wantGUI := opts.GUI || opts.VNC != ""
 	if wantGUI && spec.Arch != "s390x" && spec.Arch != "ppc64" {
-		args = append(args, "-smbios", "type=11,value=io.systemd.credential:ostopia.gui=1")
+		if spec.OS != "plan9" {
+			args = append(args, "-smbios", "type=11,value=io.systemd.credential:ostopia.gui=1")
+		}
 		switch spec.OS {
 		case "android":
 			// Android already configures virtio-vga and USB tablet/keyboard above.
 		case "haiku":
 			// Haiku already configures VGA above; add USB tablet/keyboard for VNC.
 			args = append(args,
+				"-device", "qemu-xhci",
+				"-device", "usb-kbd",
+				"-device", "usb-tablet",
+			)
+		case "plan9":
+			// Plan 9's aux/vga vesa driver binds standard Bochs/VESA VGA (1234:1111).
+			args = append(args,
+				"-device", "VGA",
 				"-device", "qemu-xhci",
 				"-device", "usb-kbd",
 				"-device", "usb-tablet",
@@ -588,11 +598,15 @@ func buildQEMUArgs(
 		if img.Initrd != "" {
 			args = append(args, "-initrd", img.Initrd)
 		}
-		if prof.KernelArgs != "" {
-			kargs := prof.KernelArgs
-			if wantGUI {
+		kargs := prof.KernelArgs
+		if wantGUI {
+			if spec.OS == "plan9" {
+				kargs = strings.TrimSpace(kargs + " ostopiagui=1 vgasize=1280x800x32 monitor=vesa mouseport=ps2")
+			} else if kargs != "" {
 				kargs += " ostopia.gui=1"
 			}
+		}
+		if kargs != "" {
 			args = append(args, "-append", kargs)
 		}
 	} else if spec.Arch == "arm64" {

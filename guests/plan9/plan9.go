@@ -411,6 +411,24 @@ func phase2Configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, ramM
 		// Mount ramfs on /tmp.
 		"echo ramfs -su >>/cfg/helix/cpustart",
 		"echo 'mount -c /srv/ramfs /tmp' >>/cfg/helix/cpustart",
+		// Start rio on demand when booted with ostopiagui=1 on the multiboot
+		// command line (headless CI boots omit it and stay text-only).
+		"echo 'if(~ $\"ostopiagui 1){' >>/cfg/helix/cpustart",
+		"echo '  @{' >>/cfg/helix/cpustart",
+		"echo '    home=/usr/glenda' >>/cfg/helix/cpustart",
+		"echo '    cd $home' >>/cfg/helix/cpustart",
+		"echo '    bind -a ''#v'' /dev' >>/cfg/helix/cpustart",
+		"echo '    bind -a ''#m'' /dev' >>/cfg/helix/cpustart",
+		"echo '    @{rfork n; aux/realemu >/dev/null >[2=1]; aux/vga -l $vgasize}' >>/cfg/helix/cpustart",
+		"echo '    bind -a ''#i'' /dev' >>/cfg/helix/cpustart",
+		"echo '    aux/mouse $mouseport >/dev/null >[2=1]' >>/cfg/helix/cpustart",
+		"echo '    plumber' >>/cfg/helix/cpustart",
+		"echo '    font=/lib/font/bit/pelm/euro.9.font' >>/cfg/helix/cpustart",
+		"echo '    rio -i /usr/glenda/bin/rc/riostart >/dev/null >[2=1]' >>/cfg/helix/cpustart",
+		"echo '  } &' >>/cfg/helix/cpustart",
+		"echo '}' >>/cfg/helix/cpustart",
+		// Populate the faces window with iconic Bell Labs faces on GUI boots.
+		"echo '@{sleep 2; vwhois pjw glenda rob ken dmr} &' >>/usr/glenda/bin/rc/riostart",
 		// Disable aux/timesync because every boot is a cold boot with the RTC
 		// set from the host, and cpurc otherwise waits for the first NTP exchange.
 		"sed 's/aux\\/timesync -n/# aux\\/timesync -n/' /rc/bin/cpurc >/tmp/cpurc",
