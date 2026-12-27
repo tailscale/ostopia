@@ -1,0 +1,949 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OStopia Playground</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: #161922;
+    --panel-2: #1d2230;
+    --border: #2a3142;
+    --text: #e6eaf2;
+    --muted: #8c96ab;
+    --accent: #4c8dff;
+    --green: #3ddc97;
+    --amber: #f5b942;
+    --red: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+
+  /* Top Tab Strip */
+  .tabbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px 0;
+    background: #0b0d12;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    flex-shrink: 0;
+  }
+  .brand {
+    font-weight: 800;
+    font-size: 0.92rem;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    padding: 0 10px 6px 4px;
+    user-select: none;
+    white-space: nowrap;
+  }
+  .tabs {
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 10px 8px 12px;
+    border-radius: 8px 8px 0 0;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-bottom: none;
+    color: var(--muted);
+    font-size: 0.84rem;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    max-width: 240px;
+  }
+  .tab:hover { color: var(--text); background: var(--panel-2); }
+  .tab.active {
+    background: var(--bg);
+    color: var(--text);
+    border-color: var(--accent);
+    position: relative;
+  }
+  .tab-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .dot.booting { background: var(--amber); animation: pulse 1.2s infinite; }
+  .dot.ready { background: var(--green); }
+  .dot.error { background: var(--red); }
+  .dot.stopping { background: var(--muted); }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+  .tab-close {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 1rem;
+    line-height: 1;
+    padding: 0 3px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .tab-close:hover {
+    background: rgba(255, 107, 107, 0.2);
+    color: var(--red);
+  }
+  .tab-add {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 1.05rem;
+    font-weight: 700;
+    width: 30px;
+    height: 28px;
+    margin-bottom: 5px;
+    margin-left: 2px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .tab-add:hover, .tab-add.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  /* Main Workspace */
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+  }
+  .pane {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .pane.hidden { display: none; }
+
+  /* Picker View */
+  .picker {
+    padding: 20px 24px 36px;
+    overflow-y: auto;
+    height: 100%;
+  }
+  .picker-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .picker-title h1 {
+    margin: 0;
+    font-size: 1.35rem;
+  }
+  .picker-sub {
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-top: 3px;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+    padding: 12px 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .search-input {
+    flex: 1;
+    min-width: 200px;
+    padding: 8px 12px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.9rem;
+  }
+  .search-input:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .gui-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+    padding: 6px 10px;
+    border-radius: 7px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+  }
+  .gui-toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
+  .filter-pills {
+    display: inline-flex;
+    gap: 6px;
+  }
+  .pill {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--muted);
+    padding: 6px 11px;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    cursor: pointer;
+  }
+  .pill.active, .pill:hover {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 12px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    cursor: pointer;
+    transition: border-color 0.12s, transform 0.08s;
+    text-align: left;
+    color: var(--text);
+  }
+  .card:hover {
+    border-color: var(--accent);
+    background: var(--panel-2);
+    transform: translateY(-1px);
+  }
+  .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.88rem;
+    font-weight: 700;
+    word-break: break-word;
+  }
+  .card-desc {
+    font-size: 0.82rem;
+    color: var(--muted);
+    line-height: 1.35;
+  }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: auto;
+    padding-top: 4px;
+  }
+  .badge {
+    font-size: 0.72rem;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .badge.desktop { border-color: #3d6399; color: #8ab8ff; }
+  .badge.local { border-color: #2c6e55; color: var(--green); }
+  .badge.emulated { border-color: #7c5c1f; color: var(--amber); }
+
+  /* Active VM View */
+  .vm-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    font-size: 0.82rem;
+    flex-shrink: 0;
+  }
+  .vm-status-text {
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .vm-oci {
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.76rem;
+  }
+  .vm-ssh {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78rem;
+  }
+  .vm-actions {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    padding: 4px 9px;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    cursor: pointer;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger:hover { border-color: var(--red); color: var(--red); }
+
+  .vm-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: row;
+  }
+  .vm-body.layout-vnc .serial-panel { display: none; }
+  .vm-body.layout-serial .vnc-panel { display: none; }
+
+  .vnc-panel {
+    flex: 3;
+    min-width: 0;
+    background: #000;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+  }
+  .vnc-screen {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+  }
+  .vnc-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: rgba(10, 12, 18, 0.86);
+    color: var(--muted);
+    font-size: 0.9rem;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .vnc-overlay.hidden { display: none; }
+
+  .serial-panel {
+    flex: 2;
+    min-width: 280px;
+    display: flex;
+    flex-direction: column;
+    background: #0b0d13;
+  }
+  .serial-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 10px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+  .serial-log {
+    flex: 1;
+    margin: 0;
+    padding: 10px 12px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #d3dae6;
+  }
+  .vm-error-banner {
+    background: rgba(255, 107, 107, 0.14);
+    border-bottom: 1px solid rgba(255, 107, 107, 0.4);
+    color: #ffb3b3;
+    padding: 8px 12px;
+    font-size: 0.84rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap;
+  }
+  .vm-error-banner.hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="tabbar">
+    <div class="brand">OStopia</div>
+    <div class="tabs" id="tabs"></div>
+    <button class="tab-add" id="addBtn" title="Launch another VM">+</button>
+  </div>
+
+  <div class="workspace" id="workspace">
+    <div class="pane" id="pickerPane">
+      <div class="picker">
+        <div class="picker-header">
+          <div class="picker-title">
+            <h1>Launch a VM</h1>
+            <div class="picker-sub" id="hostSub">Loading image catalog...</div>
+          </div>
+        </div>
+
+        <div class="controls">
+          <input class="search-input" id="searchInput" type="search" placeholder="Filter OS, distro, version, or alias...">
+          <label class="gui-toggle" title="Attach GPU/input and open an interactive noVNC display">
+            <input type="checkbox" id="guiCheckbox" checked>
+            <span>GUI mode (VNC)</span>
+          </label>
+          <div class="filter-pills" id="filterPills">
+            <button class="pill active" data-filter="all">All</button>
+            <button class="pill" data-filter="desktop">Desktop</button>
+            <button class="pill" data-filter="native">Native</button>
+            <button class="pill" data-filter="emulated">🐢 Emulated</button>
+          </div>
+        </div>
+
+        <div class="grid" id="catalogGrid"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import RFB from 'https://cdn.jsdelivr.net/gh/novnc/noVNC@v1.6.0/core/rfb.js';
+
+const tabsEl = document.getElementById('tabs');
+const addBtn = document.getElementById('addBtn');
+const workspaceEl = document.getElementById('workspace');
+const pickerPane = document.getElementById('pickerPane');
+const catalogGrid = document.getElementById('catalogGrid');
+const hostSub = document.getElementById('hostSub');
+const searchInput = document.getElementById('searchInput');
+const guiCheckbox = document.getElementById('guiCheckbox');
+const filterPills = document.getElementById('filterPills');
+
+let catalog = [];
+let activeFilter = 'all';
+let activeTabID = null; // null means picker view
+const vmViews = new Map(); // id -> view object
+
+function setActiveTab(id) {
+  activeTabID = id;
+  pickerPane.classList.toggle('hidden', id !== null);
+  addBtn.classList.toggle('active', id === null);
+  for (const [vid, view] of vmViews) {
+    const isAct = vid === id;
+    view.pane.classList.toggle('hidden', !isAct);
+    view.tab.classList.toggle('active', isAct);
+    if (isAct && view.rfb) {
+      view.rfb.focus();
+    }
+  }
+}
+
+addBtn.addEventListener('click', () => {
+  setActiveTab(null);
+  searchInput.focus();
+});
+
+searchInput.addEventListener('input', renderCatalog);
+filterPills.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-filter]');
+  if (!btn) return;
+  activeFilter = btn.dataset.filter;
+  for (const p of filterPills.querySelectorAll('.pill')) {
+    p.classList.toggle('active', p === btn);
+  }
+  renderCatalog();
+});
+
+async function loadCatalog() {
+  const res = await fetch('/api/catalog');
+  const data = await res.json();
+  catalog = data.items || [];
+  hostSub.textContent = `Host: ${data.hostOS}/${data.hostArch} · ${catalog.length} images (🐢 = QEMU TCG emulation)`;
+  renderCatalog();
+}
+
+function renderCatalog() {
+  const q = searchInput.value.trim().toLowerCase();
+  catalogGrid.textContent = '';
+
+  const filtered = catalog.filter((item) => {
+    if (activeFilter === 'desktop' && !item.desktop) return false;
+    if (activeFilter === 'native' && item.emulated) return false;
+    if (activeFilter === 'emulated' && !item.emulated) return false;
+    if (!q) return true;
+    const hay = [item.id, item.desc, ...(item.aliases || [])].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.color = 'var(--muted)';
+    empty.textContent = 'No matching images.';
+    catalogGrid.appendChild(empty);
+    return;
+  }
+
+  for (const item of filtered) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'card';
+
+    const top = document.createElement('div');
+    top.className = 'card-top';
+
+    const idSpan = document.createElement('span');
+    idSpan.className = 'card-id';
+    idSpan.textContent = item.emulated ? `${item.id} 🐢` : item.id;
+    if (item.emulated) {
+      idSpan.title = 'Requires QEMU TCG emulation on this host';
+    }
+    top.appendChild(idSpan);
+    card.appendChild(top);
+
+    const desc = document.createElement('div');
+    desc.className = 'card-desc';
+    desc.textContent = item.desc;
+    card.appendChild(desc);
+
+    const badges = document.createElement('div');
+    badges.className = 'badges';
+
+    const archB = document.createElement('span');
+    archB.className = 'badge';
+    archB.textContent = item.arch;
+    badges.appendChild(archB);
+
+    if (item.desktop) {
+      const deskB = document.createElement('span');
+      deskB.className = 'badge desktop';
+      deskB.textContent = 'desktop';
+      badges.appendChild(deskB);
+    }
+    if (item.emulated) {
+      const emuB = document.createElement('span');
+      emuB.className = 'badge emulated';
+      emuB.textContent = '🐢 emulated';
+      badges.appendChild(emuB);
+    }
+    const srcB = document.createElement('span');
+    srcB.className = item.local ? 'badge local' : 'badge';
+    srcB.textContent = item.local ? 'local' : 'ghcr.io';
+    badges.appendChild(srcB);
+
+    card.appendChild(badges);
+    card.addEventListener('click', () => launchVM(item));
+    catalogGrid.appendChild(card);
+  }
+}
+
+async function launchVM(item) {
+  const res = await fetch('/api/vms', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      image: item.id,
+      gui: guiCheckbox.checked,
+    }),
+  });
+  if (!res.ok) {
+    alert(`Failed to launch ${item.id}: ${await res.text()}`);
+    return;
+  }
+  const info = await res.json();
+  attachVM(info);
+  setActiveTab(info.id);
+}
+
+function shortTabName(imageID) {
+  return imageID.replace(/^linux-/, '');
+}
+
+function attachVM(info) {
+  if (vmViews.has(info.id)) return vmViews.get(info.id);
+
+  // Tab element
+  const tab = document.createElement('div');
+  tab.className = 'tab';
+  const dot = document.createElement('span');
+  dot.className = `dot ${info.state}`;
+  const label = document.createElement('span');
+  label.className = 'tab-label';
+  label.textContent = info.emulated ? `${shortTabName(info.imageID)} 🐢` : shortTabName(info.imageID);
+  label.title = info.imageID;
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'tab-close';
+  closeBtn.title = 'Shut down VM and close tab';
+  closeBtn.textContent = '×';
+
+  tab.append(dot, label, closeBtn);
+  tabsEl.appendChild(tab);
+
+  // VM Pane
+  const pane = document.createElement('div');
+  pane.className = 'pane hidden';
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'vm-toolbar';
+
+  const statusWrap = document.createElement('span');
+  statusWrap.className = 'vm-status-text';
+  const statusDot = document.createElement('span');
+  statusDot.className = `dot ${info.state}`;
+  const statusText = document.createElement('span');
+  statusText.textContent = info.phase || info.state;
+  statusWrap.append(statusDot, statusText);
+
+  const ociSpan = document.createElement('span');
+  ociSpan.className = 'vm-oci';
+
+  const sshWrap = document.createElement('span');
+  sshWrap.className = 'vm-ssh';
+  sshWrap.style.display = 'none';
+  const sshCmdSpan = document.createElement('span');
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'btn';
+  copyBtn.textContent = 'Copy';
+  sshWrap.append(sshCmdSpan, copyBtn);
+
+  const actions = document.createElement('div');
+  actions.className = 'vm-actions';
+
+  toolbar.append(statusWrap, ociSpan, sshWrap, actions);
+
+  const errBanner = document.createElement('div');
+  errBanner.className = 'vm-error-banner hidden';
+
+  const body = document.createElement('div');
+  body.className = 'vm-body';
+
+  // VNC Panel
+  let vncScreen = null;
+  let vncOverlay = null;
+  let vncOverlayMsg = null;
+  let layoutBtns = {};
+
+  if (info.gui) {
+    const vncPanel = document.createElement('div');
+    vncPanel.className = 'vnc-panel';
+    vncScreen = document.createElement('div');
+    vncScreen.className = 'vnc-screen';
+    vncOverlay = document.createElement('div');
+    vncOverlay.className = 'vnc-overlay';
+    vncOverlayMsg = document.createElement('div');
+    vncOverlayMsg.textContent = 'Waiting for QEMU VNC display...';
+    vncOverlay.appendChild(vncOverlayMsg);
+    vncPanel.append(vncScreen, vncOverlay);
+    body.appendChild(vncPanel);
+
+    for (const [mode, title] of [['split', 'Split'], ['vnc', 'VNC'], ['serial', 'Serial']]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = mode === 'split' ? 'btn active' : 'btn';
+      b.textContent = title;
+      b.addEventListener('click', () => {
+        body.classList.remove('layout-vnc', 'layout-serial');
+        if (mode === 'vnc') body.classList.add('layout-vnc');
+        if (mode === 'serial') body.classList.add('layout-serial');
+        for (const [k, btn] of Object.entries(layoutBtns)) {
+          btn.classList.toggle('active', k === mode);
+        }
+      });
+      layoutBtns[mode] = b;
+      actions.appendChild(b);
+    }
+
+    const cadBtn = document.createElement('button');
+    cadBtn.type = 'button';
+    cadBtn.className = 'btn';
+    cadBtn.textContent = 'Ctrl+Alt+Del';
+    cadBtn.addEventListener('click', () => {
+      const v = vmViews.get(info.id);
+      if (v && v.rfb) v.rfb.sendCtrlAltDel();
+    });
+    actions.appendChild(cadBtn);
+  }
+
+  const stopBtn = document.createElement('button');
+  stopBtn.type = 'button';
+  stopBtn.className = 'btn danger';
+  stopBtn.textContent = 'Shut down';
+  actions.appendChild(stopBtn);
+
+  // Serial Panel
+  const serialPanel = document.createElement('div');
+  serialPanel.className = 'serial-panel';
+  const serialHeader = document.createElement('div');
+  serialHeader.className = 'serial-header';
+  const serialTitle = document.createElement('span');
+  serialTitle.textContent = 'Serial Console';
+  const bottomBtn = document.createElement('button');
+  bottomBtn.type = 'button';
+  bottomBtn.className = 'btn';
+  bottomBtn.textContent = 'Bottom';
+  serialHeader.append(serialTitle, bottomBtn);
+
+  const serialPre = document.createElement('pre');
+  serialPre.className = 'serial-log';
+  serialPanel.append(serialHeader, serialPre);
+  body.appendChild(serialPanel);
+
+  pane.append(toolbar, errBanner, body);
+  workspaceEl.appendChild(pane);
+
+  const view = {
+    id: info.id,
+    info,
+    tab,
+    dot,
+    label,
+    pane,
+    statusDot,
+    statusText,
+    ociSpan,
+    sshWrap,
+    sshCmdSpan,
+    errBanner,
+    vncScreen,
+    vncOverlay,
+    vncOverlayMsg,
+    serialPre,
+    autoScroll: true,
+    es: null,
+    rfb: null,
+    vncTimer: null,
+    closed: false,
+  };
+  vmViews.set(info.id, view);
+
+  serialPre.addEventListener('scroll', () => {
+    const gap = serialPre.scrollHeight - serialPre.scrollTop - serialPre.clientHeight;
+    view.autoScroll = gap < 32;
+  });
+  bottomBtn.addEventListener('click', () => {
+    view.autoScroll = true;
+    serialPre.scrollTop = serialPre.scrollHeight;
+  });
+  copyBtn.addEventListener('click', async () => {
+    if (!view.sshCmd) return;
+    try {
+      await navigator.clipboard.writeText(view.sshCmd);
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+    } catch {}
+  });
+
+  tab.addEventListener('click', (e) => {
+    if (e.target === closeBtn) return;
+    setActiveTab(info.id);
+  });
+  const doClose = () => closeVM(info.id);
+  closeBtn.addEventListener('click', doClose);
+  stopBtn.addEventListener('click', doClose);
+
+  updateVMView(view, info);
+  connectSSE(view);
+  return view;
+}
+
+function updateVMView(view, info) {
+  view.info = info;
+  view.dot.className = `dot ${info.state}`;
+  view.statusDot.className = `dot ${info.state}`;
+  view.label.textContent = info.emulated ? `${shortTabName(info.imageID)} 🐢` : shortTabName(info.imageID);
+
+  if (info.state === 'ready' && info.bootToSSHMs > 0) {
+    const secs = (info.bootToSSHMs / 1000).toFixed(1);
+    view.statusText.textContent = `Ready in ${secs}s`;
+  } else {
+    view.statusText.textContent = info.phase || info.state;
+  }
+
+  view.ociSpan.textContent = info.ociStats || '';
+
+  if (info.sshPort > 0) {
+    const cmd = `ssh -p ${info.sshPort} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${info.sshUser}@127.0.0.1`;
+    view.sshCmd = cmd;
+    const pw = info.sshPassword ? `pw: ${info.sshPassword}` : 'empty pw';
+    view.sshCmdSpan.textContent = `ssh -p ${info.sshPort} ${info.sshUser}@127.0.0.1 (${pw})`;
+    view.sshWrap.style.display = 'inline-flex';
+  }
+
+  if (info.error) {
+    view.errBanner.textContent = info.error;
+    view.errBanner.classList.remove('hidden');
+  } else {
+    view.errBanner.classList.add('hidden');
+  }
+
+  if (info.gui && info.vncReady && !view.rfb && !view.vncTimer && !view.closed) {
+    connectVNC(view);
+  }
+}
+
+function appendSerialLines(view, lines) {
+  if (!lines || lines.length === 0) return;
+  const text = lines.join('\n') + '\n';
+  view.serialPre.appendChild(document.createTextNode(text));
+  if (view.autoScroll) {
+    view.serialPre.scrollTop = view.serialPre.scrollHeight;
+  }
+}
+
+function connectSSE(view) {
+  const es = new EventSource(`/api/vms/${encodeURIComponent(view.id)}/events`);
+  view.es = es;
+  es.addEventListener('snapshot', (e) => {
+    const data = JSON.parse(e.data);
+    if (data.vm) updateVMView(view, data.vm);
+    view.serialPre.textContent = '';
+    appendSerialLines(view, data.lines);
+  });
+  es.addEventListener('state', (e) => {
+    updateVMView(view, JSON.parse(e.data));
+  });
+  es.addEventListener('serial', (e) => {
+    const data = JSON.parse(e.data);
+    appendSerialLines(view, data.lines);
+  });
+  es.addEventListener('closed', () => {
+    removeVMViewLocally(view.id);
+  });
+}
+
+function connectVNC(view) {
+  if (view.closed || !view.vncScreen) return;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = `${proto}//${location.host}/api/vms/${encodeURIComponent(view.id)}/vnc`;
+  view.vncOverlayMsg.textContent = 'Connecting to QEMU VNC...';
+  view.vncOverlay.classList.remove('hidden');
+
+  try {
+    const rfb = new RFB(view.vncScreen, url);
+    rfb.scaleViewport = true;
+    rfb.resizeSession = false;
+    rfb.background = '#000';
+    view.rfb = rfb;
+
+    rfb.addEventListener('connect', () => {
+      view.vncOverlay.classList.add('hidden');
+    });
+    rfb.addEventListener('disconnect', () => {
+      view.rfb = null;
+      if (view.closed || view.info.state === 'error' || view.info.state === 'stopping') {
+        return;
+      }
+      view.vncOverlayMsg.textContent = 'VNC disconnected; retrying...';
+      view.vncOverlay.classList.remove('hidden');
+      view.vncTimer = setTimeout(() => {
+        view.vncTimer = null;
+        connectVNC(view);
+      }, 1000);
+    });
+  } catch (err) {
+    view.vncOverlayMsg.textContent = `VNC error: ${err}`;
+  }
+}
+
+function removeVMViewLocally(id) {
+  const view = vmViews.get(id);
+  if (!view) return;
+  view.closed = true;
+  if (view.vncTimer) clearTimeout(view.vncTimer);
+  if (view.es) view.es.close();
+  if (view.rfb) {
+    try { view.rfb.disconnect(); } catch {}
+  }
+  view.tab.remove();
+  view.pane.remove();
+  vmViews.delete(id);
+
+  if (activeTabID === id) {
+    const remaining = Array.from(vmViews.keys());
+    setActiveTab(remaining.length > 0 ? remaining[remaining.length - 1] : null);
+  }
+}
+
+async function closeVM(id) {
+  removeVMViewLocally(id);
+  try {
+    await fetch(`/api/vms/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch {}
+}
+
+async function restoreExistingVMs() {
+  const res = await fetch('/api/vms');
+  const list = await res.json();
+  for (const info of list) {
+    attachVM(info);
+  }
+  if (list.length > 0) {
+    setActiveTab(list[0].id);
+  } else {
+    setActiveTab(null);
+  }
+}
+
+await loadCatalog();
+await restoreExistingVMs();
+</script>
+</body>
+</html>

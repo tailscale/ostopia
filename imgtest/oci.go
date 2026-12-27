@@ -170,6 +170,7 @@ type BootHooks struct {
 	OnPhase     func(status string)
 	OnLazyDisk  func(d *oci.LazyDisk)
 	OnSerialLog func(path string)
+	OnVNCReady  func(vncAddr string)
 }
 
 // BootTarget identifies either a local image directory or an OCI image ref to
@@ -402,6 +403,9 @@ func bootQEMU(
 	if hooks != nil && hooks.OnSerialLog != nil {
 		hooks.OnSerialLog(serialLog)
 	}
+	if opts.VNC != "" && hooks != nil && hooks.OnVNCReady != nil {
+		hooks.OnVNCReady(opts.VNC)
+	}
 
 	exited := make(chan error, 1)
 	dialCtx, cancelDial := context.WithCancel(bootCtx)
@@ -501,11 +505,27 @@ func buildQEMUArgs(
 	}
 
 	wantGUI := opts.GUI || opts.VNC != ""
-	if wantGUI {
+	if wantGUI && spec.Arch != "s390x" && spec.Arch != "ppc64" {
 		args = append(args, "-smbios", "type=11,value=io.systemd.credential:ostopia.gui=1")
-		if spec.OS != "android" && spec.OS != "haiku" {
+		switch spec.OS {
+		case "android":
+			// Android already configures virtio-vga and USB tablet/keyboard above.
+		case "haiku":
+			// Haiku already configures VGA above; add USB tablet/keyboard for VNC.
 			args = append(args,
-				"-device", "virtio-gpu-pci",
+				"-device", "qemu-xhci",
+				"-device", "usb-kbd",
+				"-device", "usb-tablet",
+			)
+		default:
+			gpuDev := "virtio-gpu-pci"
+			if spec.Arch == "amd64" || spec.Arch == "386" {
+				// virtio-vga exposes both legacy BIOS/VGA text output and Linux
+				// DRM/KMS Wayland graphics in VNC.
+				gpuDev = "virtio-vga"
+			}
+			args = append(args,
+				"-device", gpuDev,
 				"-device", "virtio-rng-pci",
 				"-device", "qemu-xhci",
 				"-device", "usb-kbd",
