@@ -47,6 +47,7 @@ type CloudInitSpec struct {
 	ExtraGuestFiles map[string][]byte
 
 	ExtractKernelFrom string
+	ExtractInitrdFrom string
 	PoweroffCmd       string
 	VerifyCmds        []string
 	Compact           bool
@@ -78,6 +79,10 @@ func (c *CloudInitBuilder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	if c.Cfg.ExtractKernelFrom != "" {
 		manifest.KernelFile = "kernel"
 		uploadFiles = append(uploadFiles, "kernel")
+	}
+	if c.Cfg.ExtractInitrdFrom != "" {
+		manifest.InitrdFile = "initrd"
+		uploadFiles = append(uploadFiles, "initrd")
 	}
 
 	reqBins := []string{"xorriso"}
@@ -247,6 +252,15 @@ func (c *CloudInitBuilder) build(ctx context.Context, tc *buildy.TargetContext, 
 			sc.Close()
 			vm.Kill()
 			return fmt.Errorf("extracting kernel: %w", err)
+		}
+	}
+	if spec.ExtractInitrdFrom != "" {
+		initrdDst := filepath.Join(vd.Dir, "initrd")
+		tc.Logf("extracting %s -> %s", spec.ExtractInitrdFrom, initrdDst)
+		if err := SSHFetch(sc, spec.ExtractInitrdFrom, initrdDst); err != nil {
+			sc.Close()
+			vm.Kill()
+			return fmt.Errorf("extracting initrd: %w", err)
 		}
 	}
 

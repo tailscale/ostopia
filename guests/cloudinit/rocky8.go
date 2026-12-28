@@ -31,11 +31,29 @@ func rocky8ForArch(arch string) ostopia.Builder {
 	urlArch := "x86_64"
 	sha := rockySHA256AMD64
 	aliases := []string{"rocky-8", "rocky"}
+	var extractKernel, extractInitrd string
+	var arm64KernelStage string
 	if arch == "arm64" {
 		imgName = rockyImageARM64
 		urlArch = "aarch64"
 		sha = rockySHA256ARM64
 		aliases = []string{"rocky-8-arm64", "rocky-arm64"}
+		// Extract an uncompressed AArch64 PE/COFF EFI-stub Image and initramfs
+		// to tmpfs (/run) so runtime boots use direct-kernel boot and bypass
+		// Rocky 8's old shim/grubaa64.efi, which triggers a Synchronous
+		// Exception under strict-NX AArch64 EDK2 (2025.11+ / CLOUDHV_EFI.fd).
+		extractKernel = "/run/ostopia-kernel"
+		extractInitrd = "/run/ostopia-initrd"
+		arm64KernelStage = `
+kver=$(uname -r)
+if gzip -t "/boot/vmlinuz-${kver}" 2>/dev/null; then
+	gzip -dc "/boot/vmlinuz-${kver}" > /run/ostopia-kernel
+else
+	cp "/boot/vmlinuz-${kver}" /run/ostopia-kernel
+fi
+cp "/boot/initramfs-${kver}.img" /run/ostopia-initrd
+chmod 0644 /run/ostopia-kernel /run/ostopia-initrd
+`
 	}
 	dlURL := "https://dl.rockylinux.org/pub/rocky/" + rockyVersion + "/images/" + urlArch + "/" + imgName
 	return &qemubuild.CloudInitBuilder{
@@ -101,7 +119,9 @@ grep -q '^PasswordAuthentication yes' /etc/ssh/sshd_config || echo 'PasswordAuth
 grep -q '^UseDNS no' /etc/ssh/sshd_config || echo 'UseDNS no' >> /etc/ssh/sshd_config
 grep -q '^PermitRootLogin no' /etc/ssh/sshd_config || echo 'PermitRootLogin no' >> /etc/ssh/sshd_config
 rm -f /home/rocky/.ssh/authorized_keys /root/.ssh/authorized_keys
-`,
+` + arm64KernelStage,
+			ExtractKernelFrom: extractKernel,
+			ExtractInitrdFrom: extractInitrd,
 			VerifyCmds: []string{
 				"cat /etc/rocky-release",
 				"uname -r",

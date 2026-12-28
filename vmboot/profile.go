@@ -502,10 +502,21 @@ func linuxProfile(spec image.Spec) Profile {
 	}
 	backends := []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro}
 	qemuBoot := BootBIOS
+	thvNitro := BootUEFI
+	kargs := ""
 	cpus := 2
 	smokeCmds := []string{"uname -a", "df -h /"}
 	nitroOK := false
 	nitroErr := "unverified on Nitro Sandboxes"
+	if spec.Distro == "rocky" && spec.Arch == "arm64" {
+		// Rocky 8 arm64 ships an extracted uncompressed EFI-stub Image and
+		// initramfs to bypass its old shim/grub2-efi-aa64 NX crash on modern
+		// EDK2 firmware (CLOUDHV_EFI.fd and Fedora/Ubuntu 2025.11+ AAVMF).
+		qemuBoot = BootDirectKernel
+		thvKVM = BootDirectKernel
+		thvNitro = BootDirectKernel
+		kargs = "root=/dev/vda5 ro console=ttyAMA0,115200 net.ifnames=0"
+	}
 	switch spec.Arch {
 	case "riscv64":
 		backends = []Backend{BackendQEMU}
@@ -515,6 +526,9 @@ func linuxProfile(spec image.Spec) Profile {
 		nitroErr = "riscv64 architecture is not supported by AWS Nitro Sandboxes"
 	case "arm64":
 		nitroErr = "arm64 NitroBoot.efi not yet built/verified on brarmtro"
+		if spec.Distro == "rocky" {
+			nitroErr = "Linux 4.18 EFI stub predates Linux 5.7 LoadFile2 initrd protocol used by arm64 Nitro EifLoader (needs arm64 NitroBoot.efi)"
+		}
 	case "amd64":
 		// All amd64 UEFI Linux images have been verified on bradtro thv-nitro.
 		nitroOK = true
@@ -530,9 +544,10 @@ func linuxProfile(spec image.Spec) Profile {
 		Backends:          backends,
 		QEMUBoot:          qemuBoot,
 		THVKVMBoot:        thvKVM,
-		THVNitro:          BootUEFI,
+		THVNitro:          thvNitro,
 		DiskBus:           DiskVirtioBlk,
 		NICModel:          NICVirtioNet,
+		KernelArgs:        kargs,
 		Desktop:           desktop,
 		NitroSandbox:      nitroOK,
 		NitroSandboxError: nitroErr,
