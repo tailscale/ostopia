@@ -55,8 +55,8 @@ const (
 	desktopZSTSHA256 = "81fc1c5a02189acb0e7e66710e1d5ad5ec40414495f497c3547e017ef6e00c59"
 	desktopImageRef  = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-desktop-nightly-" + nightlyDate + "-" + nightlyBuild
 
-	cisshdRef      = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v2"
-	cisshdSHA256   = "cb24e6b1b70e8fdf11dffc704f31564f65cfeec8dc9d333d66aed8914f870513"
+	cisshdRef      = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v3"
+	cisshdSHA256   = "2268fcd3cab3f4dd1a380056b8a373149e7696c0c5ffe223f4a23627caf5510d"
 	poweroffRef    = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-poweroff-v1"
 	poweroffSHA256 = "19aae73fa60276529a219acfdb28bfa434b17d845a020f2e261896b553468cdc"
 )
@@ -78,6 +78,21 @@ var injectRS []byte
 // spaces with no quoting, so the flags must stay space-free. cisshd re-execs
 // itself with --worker so this line returns immediately.
 const initdSSHD = "/usr/bin/cisshd --listen=0.0.0.0:22 --user=root --password=admin --shell=/usr/bin/bash --host-key=/tmp/cisshd_host_ed25519"
+
+// shadowContent replaces /etc/shadow so root's password is "admin" (the
+// upstream nightly sets "password"), matching the SSH credentials. The
+// upstream file is exactly this with a different argon2id hash:
+//
+//	nobody;
+//	root;$argon2id$v=19$m=19456,t=2,p=1$<20-char salt>$<43-char hash>
+//	user;
+//
+// The hash must stay the same length so redoxfs-inject's --write can swap the
+// file in place. Regenerate it with argon2id v19, m=19456, t=2, p=1, a
+// 15-byte salt, and a 32-byte hash.
+const shadowContent = "nobody;\n" +
+	"root;$argon2id$v=19$m=19456,t=2,p=1$b3N0b3BpYS1zYWx0LTEh$Q//TwrWqoXeN5d0KiYn3Ffn27nkc9XHRchoYS+q3+EE\n" +
+	"user;\n"
 
 // variant describes one Redox image flavor (server or desktop).
 type variant struct {
@@ -236,6 +251,20 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, baseZST, cisshdPa
 		if err := tc.Command(ctx, "docker", args...); err != nil {
 			return fmt.Errorf("injecting %s: %w", inj.guestDir, err)
 		}
+	}
+
+	// Give root the standard OStopia CI password so the serial getty and the
+	// desktop greeter accept the same credentials as SSH. The shadow file is
+	// replaced same-length (see shadowContent).
+	shadowPath := filepath.Join(tmpDir, "shadow")
+	if err := os.WriteFile(shadowPath, []byte(shadowContent), 0o644); err != nil {
+		return err
+	}
+	tc.Logf("setting root password...")
+	args := []string{"run", "--rm", "-v", tmpDir + ":/work", tag,
+		"--write", "/work/" + filepath.Base(rawDisk), "/etc/shadow", "/work/" + filepath.Base(shadowPath)}
+	if err := tc.Command(ctx, "docker", args...); err != nil {
+		return fmt.Errorf("setting root password: %w", err)
 	}
 
 	tc.Logf("compacting zstd qcow2 -> %s", outQCOW2)

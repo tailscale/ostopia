@@ -587,10 +587,10 @@ func buildQEMUArgs(
 			if spec.OS == "redox" {
 				// Redox's consoles render in VGA text mode via vesad, which
 				// virtio-vga does not feed to the VNC display; a standard VGA
-				// adapter shows them. The bootloader bootsplash before the
-				// kernel also only reads keys through BIOS int16, so it needs
-				// the i8042 PS/2 keyboard that -nodefaults removed (VNC input
-				// reaches it; the USB keyboard stays for the running OS).
+				// adapter shows them. Input stays on the i8042's PS/2 keyboard
+				// and mouse (the bootloader bootsplash only reads keys through
+				// BIOS int16, and Redox's USB stack never delivered the
+				// usb-tablet pointer or keys reliably while pegging a CPU).
 				gpuDev = "VGA"
 				args = append(args,
 					"-device", gpuDev,
@@ -599,11 +599,6 @@ func buildQEMUArgs(
 				if !hasRNG {
 					args = append(args, "-device", "virtio-rng-pci")
 				}
-				args = append(args,
-					"-device", "qemu-xhci",
-					"-device", "usb-kbd",
-					"-device", "usb-tablet",
-				)
 			} else {
 				args = append(args, "-device", gpuDev)
 				if !hasRNG {

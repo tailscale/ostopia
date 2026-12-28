@@ -14,7 +14,7 @@
 // immediately. Use --foreground to skip that, e.g. when testing on Linux.
 //
 // The binary is published prebuilt to
-// ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v2 so image builds
+// ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v3 so image builds
 // do not need to compile a Go tree. It needs the GOOS=redox Go port at
 // https://github.com/bradfitz/go/tree/bradfitz/redox (commit 8bccdba6d6) and
 // builds as a standalone module (this package plus poweroff's main.go):
@@ -231,13 +231,25 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 	stdout := proc.Stdout()
 	stderr := proc.Stderr()
 
+	// One lock serializes every write to the client, whether it comes from
+	// the pumps, the line discipline's echo, or a log line. Terminals expect
+	// CRLF line endings and there is no tty to translate for us, so the
+	// program's output goes through crlfWriter (ONLCR).
 	var outMu sync.Mutex
-	writeCh := func(w io.Writer, p []byte) error {
+	writeCh := func(p []byte) error {
 		outMu.Lock()
 		defer outMu.Unlock()
-		_, err := w.Write(p)
+		_, err := ch.Write(p)
 		return err
 	}
+	writeErr := func(p []byte) error {
+		outMu.Lock()
+		defer outMu.Unlock()
+		_, err := ch.Stderr().Write(p)
+		return err
+	}
+	stdoutW := &crlfWriter{w: writeCh}
+	stderrW := &crlfWriter{w: writeErr}
 
 	var wg sync.WaitGroup
 	pumpOut := func(src io.Reader, dst io.Writer) {
@@ -246,7 +258,7 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 		for {
 			n, rerr := src.Read(buf)
 			if n > 0 {
-				if writeCh(dst, buf[:n]) != nil {
+				if _, werr := dst.Write(buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -256,13 +268,13 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 		}
 	}
 	wg.Add(2)
-	go pumpOut(stdout, ch)
+	go pumpOut(stdout, stdoutW)
 	if command == "" {
 		// Shell sessions are interactive, and bash prints its prompt to
 		// stderr, so stderr belongs in the same stream.
-		go pumpOut(stderr, ch)
+		go pumpOut(stderr, stdoutW)
 	} else {
-		go pumpOut(stderr, ch.Stderr())
+		go pumpOut(stderr, stderrW)
 	}
 
 	go func() {
@@ -291,7 +303,7 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 				lastCR = b == '\r'
 				switch b {
 				case '\r', '\n':
-					_ = writeCh(ch, []byte("\r\n"))
+					_ = writeCh([]byte("\r\n"))
 					line = append(line, '\n')
 					if _, werr := stdin.Write(line); werr != nil {
 						return
@@ -300,17 +312,17 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 				case 0x7f, '\b':
 					if len(line) > 0 {
 						line = line[:len(line)-1]
-						_ = writeCh(ch, []byte("\b \b"))
+						_ = writeCh([]byte("\b \b"))
 					}
 				case 0x03: // Ctrl-C
 					line = line[:0]
-					_ = writeCh(ch, []byte("^C\r\n"))
+					_ = writeCh([]byte("^C\r\n"))
 				case 0x04: // Ctrl-D
 					return
 				default:
 					if b >= 0x20 || b == '\t' {
 						line = append(line, b)
-						_ = writeCh(ch, []byte{b})
+						_ = writeCh([]byte{b})
 					}
 				}
 			}
@@ -339,6 +351,30 @@ func (s *crStripper) Read(p []byte) (int, error) {
 		}
 	}
 	return len(out), err
+}
+
+// crlfWriter translates LF to CRLF like a terminal's ONLCR, since there is no
+// tty between the program and the SSH client.
+type crlfWriter struct {
+	w func([]byte) error
+}
+
+func (w *crlfWriter) Write(p []byte) (int, error) {
+	for i, b := range p {
+		if b == '\n' && (i == 0 || p[i-1] != '\r') {
+			if err := w.w(p[:i]); err != nil {
+				return i, err
+			}
+			if err := w.w([]byte("\r\n")); err != nil {
+				return i, err
+			}
+			p = p[i+1:]
+			_, err := w.Write(p)
+			return i + 2 + len(p), err
+		}
+	}
+	err := w.w(p)
+	return len(p), err
 }
 
 func sendExitStatus(ch ssh.Channel, code uint32) {
