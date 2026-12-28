@@ -64,23 +64,33 @@ func printOCIUsage() {
 func ociClientFromFlags(username, password string, insecureHTTP bool) *oci.Client {
 	u := cmp.Or(username, os.Getenv("OCI_USERNAME"), os.Getenv("GITHUB_ACTOR"))
 	p := cmp.Or(password, os.Getenv("OCI_PASSWORD"), os.Getenv("GITHUB_TOKEN"))
-	if p == "" {
-		// Fall back to the GitHub CLI's stored token (the same credential gh
-		// itself uses), so pushing mirror files from a laptop needs no env
-		// var ceremony.
-		if tok, err := exec.Command("gh", "auth", "token").Output(); err == nil {
-			p = strings.TrimSpace(string(tok))
-			if u == "" {
-				if login, err := exec.Command("gh", "api", "user", "--jq", ".login").Output(); err == nil {
-					u = strings.TrimSpace(string(login))
-				}
-			}
-		}
-	}
 	return &oci.Client{
 		Auth:         oci.Auth{Username: u, Password: p},
 		InsecureHTTP: insecureHTTP,
 	}
+}
+
+// ociWriteClientFromFlags returns an OCI client for mutating operations (push,
+// push-file, promote). When no explicit password/token is provided via flags or
+// environment variables, it falls back to the GitHub CLI's stored token. Read
+// commands intentionally use ociClientFromFlags instead so public GHCR reads
+// stay anonymous and cannot be broken by an unprivileged or placeholder gh token.
+func ociWriteClientFromFlags(username, password string, insecureHTTP bool) *oci.Client {
+	cli := ociClientFromFlags(username, password, insecureHTTP)
+	if cli.Auth.Password == "" {
+		if tok, err := exec.Command("gh", "auth", "token").Output(); err == nil {
+			p := strings.TrimSpace(string(tok))
+			if p != "" && p != "unused" {
+				cli.Auth.Password = p
+				if cli.Auth.Username == "" {
+					if login, err := exec.Command("gh", "api", "user", "--jq", ".login").Output(); err == nil {
+						cli.Auth.Username = strings.TrimSpace(string(login))
+					}
+				}
+			}
+		}
+	}
+	return cli
 }
 
 func runOCIPush(ctx context.Context, reg *ostopia.Registry, args []string) error {
@@ -120,7 +130,7 @@ func runOCIPush(ctx context.Context, reg *ostopia.Registry, args []string) error
 		pushDir = staged
 	}
 
-	cli := ociClientFromFlags(*username, *password, *insecureHTTP)
+	cli := ociWriteClientFromFlags(*username, *password, *insecureHTTP)
 	res, err := cli.PushDir(ctx, pushDir, oci.PushOptions{
 		RepoPrefix: *repoPrefix,
 		SourceURL:  *sourceURL,
@@ -276,7 +286,7 @@ func runOCIPushFile(ctx context.Context, args []string) error {
 		return errors.New("usage: ostopia oci push-file [--chunk-size=67108864] [-j=6] <file> <ref>")
 	}
 
-	cli := ociClientFromFlags(*username, *password, *insecureHTTP)
+	cli := ociWriteClientFromFlags(*username, *password, *insecureHTTP)
 	res, err := cli.PushFile(ctx, fs.Arg(0), fs.Arg(1), oci.PushFileOptions{
 		SourceURL: *sourceURL,
 		ChunkSize: *chunkSize,
@@ -352,7 +362,7 @@ func runOCIPromote(ctx context.Context, reg *ostopia.Registry, args []string) er
 		specs = append(specs, b.Spec())
 	}
 
-	cli := ociClientFromFlags(*username, *password, *insecureHTTP)
+	cli := ociWriteClientFromFlags(*username, *password, *insecureHTTP)
 	var results []*oci.PromoteResult
 	for _, spec := range specs {
 		res, err := cli.Promote(ctx, spec, oci.PromoteOptions{
