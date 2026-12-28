@@ -205,8 +205,9 @@ func buildTHVArgs(
 		args = append(args, "--guest-reset-action=exit-vmm")
 		var platformParts []string
 		// GUI mode requires PCI for bochs-display and virtio-input, so omit
-		// pci=off when starting a graphical session.
-		if !wantGUI && prof.THVPlatform != "" && spec.Arch == "amd64" {
+		// pci=off when starting a graphical session, while preserving other
+		// platform flags such as virtio_transitional=on.
+		if prof.THVPlatform != "" && spec.Arch == "amd64" && (!wantGUI || prof.THVPlatform != "pci=off") {
 			platformParts = append(platformParts, prof.THVPlatform)
 		}
 		if wantGUI {
@@ -267,6 +268,10 @@ func buildTHVArgs(
 		if wantGUI {
 			if spec.OS == "plan9" {
 				cmdline = strings.TrimSpace(cmdline + " ostopiagui=1 vgasize=1280x800x32 monitor=vesa mouseport=ps2")
+			} else if spec.OS == "serenity" {
+				cmdline = strings.ReplaceAll(cmdline, "root=lun1:0:0", "root=lun2:0:0")
+				cmdline = strings.ReplaceAll(cmdline, "graphics_subsystem_mode=off ", "")
+				cmdline = strings.ReplaceAll(cmdline, "system_mode=text", "system_mode=graphical")
 			} else if cmdline != "" {
 				cmdline += " ostopia.gui=1"
 			}

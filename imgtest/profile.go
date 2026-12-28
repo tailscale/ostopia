@@ -185,10 +185,12 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			RAMMB:             2048,
 			CPUs:              2,
 			SmokeCmds:         []string{"uname -a", "df -h /", "git --version", "sudo true"},
-			Backends:          []Backend{BackendQEMU},
+			Backends:          []Backend{BackendQEMU, BackendTHVKVM},
 			QEMUBoot:          BootBIOS,
+			THVKVMBoot:        BootBIOS,
 			DiskBus:           DiskVirtioBlk,
 			NICModel:          NICVirtioNet,
+			THVPlatform:       "virtio_transitional=on",
 			NitroSandboxError: "DragonFly 6.4.2 vtblk only supports legacy VirtIO PCI (0x1001), not Nitro modern VirtIO 1.0 (0x1042)",
 		}, true
 	case "netbsd":
@@ -333,11 +335,13 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			RAMMB:             2048,
 			CPUs:              2,
 			SmokeCmds:         []string{"uname -a", "id", "ls /"},
-			Backends:          []Backend{BackendQEMU},
+			Backends:          []Backend{BackendQEMU, BackendTHVKVM},
 			QEMUBoot:          BootMultiboot1,
+			THVKVMBoot:        BootMultiboot1,
 			DiskBus:           DiskVirtioBlk,
 			NICModel:          NICE1000,
 			KernelArgs:        "hello root=lun1:0:0 serial_debug graphics_subsystem_mode=off system_mode=text",
+			THVPlatform:       "virtio_transitional=on",
 			Desktop:           true,
 			NitroSandboxError: "32-bit Multiboot1 ELF rejected by Nitro (needs 64-bit EFI loader) and Serenity VirtIO drivers match only transitional PCI IDs (0x1000/0x1001)",
 		}, true
@@ -400,7 +404,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVDiskBus:        DiskVirtioBlk,
 			NICModel:          NICE1000,
 			Desktop:           desktop,
-			NitroSandboxError: "NitroBoot.efi launches BOOTX64.EFI which prints 'U' and hangs (investigating with thv)",
+			NitroSandboxError: "Redox kernel disables COM1 (Nitro UART ignores MCR_LOOP) and does not yet handle Nitro's bus-1 PCI, 64-bit MMIO, and MSI-X vector 0 constraints",
 		}, true
 	case "aix":
 		return Profile{
