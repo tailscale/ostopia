@@ -484,10 +484,10 @@ func buildQEMUArgs(
 		// Redox's ided (PCI IDE) driver is broken on the 0.9.0 nightlies:
 		// the root filesystem mounts but the boot stalls before services
 		// start. It boots fine on q35, where the same -drive if=ide lands
-		// on the ich9 AHCI controller instead. Disabling vmport turns off
-		// QEMU's vmmouse so VNC pointer events flow through q35's built-in
-		// PS/2 mouse to Redox's ps2d driver.
-		machine = strings.Replace(machine, "type=pc,", "type=q35,", 1) + ",vmport=off"
+		// on the ich9 AHCI controller instead. Keep vmport enabled so q35's
+		// built-in vmmouse provides 1:1 absolute pointer coordinates to
+		// Redox's ps2d driver in VNC.
+		machine = strings.Replace(machine, "type=pc,", "type=q35,", 1)
 	}
 	if spec.OS == "android" {
 		machine += ",vmport=off"
