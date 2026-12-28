@@ -422,6 +422,18 @@ func install(ctx context.Context, tc *buildy.TargetContext, arch, setsDir, tmpDi
 	}
 	defer con.Close()
 
+	if arch == "amd64" {
+		// Pre-partition sd0 with an MBR containing both a 16 MiB FAT EFI System
+		// Partition (0xEF, mapped as sd0i) and an active OpenBSD partition (0xA6).
+		// This produces a dual BIOS+UEFI disk that boots under SeaBIOS (QEMU and
+		// thv-kvm) as well as UEFI (thv-nitro with NitroBoot.efi and thv-kvm UEFI).
+		if err := con.respond(ctx, "(A)utoinstall or (S)hell? ", "s"); err != nil {
+			return err
+		}
+		if err := con.respond(ctx, "# ", "(cd /dev && sh MAKEDEV sd0) && fdisk -iy -b 32768 sd0 && exit"); err != nil {
+			return err
+		}
+	}
 	if err := con.respond(ctx, "(A)utoinstall or (S)hell? ", "a"); err != nil {
 		return err
 	}
@@ -465,7 +477,10 @@ func installConf(arch, hostPort, disklabelURL string) string {
 	consoleLines := `Change the default console to com0 = yes
 Which speed should com0 use = 115200
 `
-	partLine := "Use (W)hole disk MBR, whole disk (G)PT or (E)dit = W"
+	// On amd64, install() pre-partitions sd0 with an MBR containing a 0xEF EFI
+	// System Partition and an active 0xA6 OpenBSD partition, so select the
+	// existing OpenBSD area instead of wiping the MBR.
+	partLine := "Use (W)hole disk MBR, whole disk (G)PT, (O)penBSD area or (E)dit = O"
 	if arch == "arm64" {
 		consoleLines = ""
 		partLine = "Use (W)hole disk or (E)dit the GPT = whole"
@@ -582,10 +597,15 @@ func configure(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, outD
 		"printf '#!/bin/sh\\n# Disabled for CI VMs.\\nexit 0\\n' > /usr/libexec/reorder_kernel",
 	}
 	if arch == "amd64" {
-		// Do not probe the i440fx's empty IDE channels (~12s), the floppy
-		// controller, or the PS/2 keyboard and mouse. Disks are virtio and the
-		// console is serial. This must follow the last kernel relink.
-		setupCmds = append(setupCmds, "printf 'disable pciide\\ndisable fdc\\ndisable pckbc\\nquit\\n' | config -ef /bsd")
+		// Populate the 0xEF MBR EFI System Partition (sd0i) with OpenBSD's
+		// UEFI bootloader so the image boots under both legacy BIOS and UEFI.
+		setupCmds = append(setupCmds,
+			"newfs_msdos -F 16 /dev/rsd0i && mount /dev/sd0i /mnt && mkdir -p /mnt/efi/boot && cp /usr/mdec/BOOTX64.EFI /mnt/efi/boot/bootx64.efi && umount /mnt",
+			// Do not probe the i440fx's empty IDE channels (~12s), the floppy
+			// controller, or the PS/2 keyboard and mouse. Disks are virtio and the
+			// console is serial. This must follow the last kernel relink.
+			"printf 'disable pciide\\ndisable fdc\\ndisable pckbc\\nquit\\n' | config -ef /bsd",
+		)
 	}
 	setupCmds = append(setupCmds,
 		// Boot right away instead of waiting 5s at the boot> prompt.

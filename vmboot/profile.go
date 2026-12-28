@@ -152,10 +152,12 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "openbsd":
 		qemuBoot := BootBIOS
 		thvKVM := BootBIOS
-		nitroErr := "NitroBoot reports nothing to boot (MBR-only image without ESP)"
+		nitroOK := true
+		nitroErr := ""
 		if spec.Arch == "arm64" {
 			qemuBoot = BootUEFI
 			thvKVM = BootUEFI
+			nitroOK = false
 			nitroErr = "upstream OpenBSD 8.0 arm64 acpipci_iort_map_msi() reads pci2 struct device as acpipci_softc under Nitro's 3-tier PCIe switch (ppb2) and crashes to ddb>"
 		}
 		return Profile{
@@ -171,6 +173,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			THVNitro:          BootUEFI,
 			DiskBus:           DiskVirtioBlk,
 			NICModel:          NICVirtioNet,
+			NitroSandbox:      nitroOK,
 			NitroSandboxError: nitroErr,
 		}, true
 	case "dragonfly":
