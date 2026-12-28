@@ -128,31 +128,26 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 		qemuBoot := BootBIOS
 		thvKVM := BootPVH
 		kargs := "vfs.root.mountfrom=ufs:/dev/gpt/rootfs hint.atkbdc.0.disabled=1 hint.atkbd.0.disabled=1 hint.psm.0.disabled=1 hint.fdc.0.disabled=1"
-		nitroOK := true
-		nitroErr := ""
 		if spec.Arch == "arm64" {
 			qemuBoot = BootUEFI
 			thvKVM = BootUEFI
 			kargs = ""
-			nitroOK = false
-			nitroErr = "arm64 NitroBoot.efi not yet built/verified on brarmtro"
 		}
 		return Profile{
-			SSHUser:           "freebsd",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "sudo shutdown -p now",
-			RAMMB:             2048,
-			CPUs:              2,
-			SmokeCmds:         []string{"uname -a", "df -h /", "sudo true"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:          qemuBoot,
-			THVKVMBoot:        thvKVM,
-			THVNitro:          BootUEFI,
-			DiskBus:           DiskVirtioBlk,
-			NICModel:          NICVirtioNet,
-			KernelArgs:        kargs,
-			NitroSandbox:      nitroOK,
-			NitroSandboxError: nitroErr,
+			SSHUser:      "freebsd",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "sudo shutdown -p now",
+			RAMMB:        2048,
+			CPUs:         2,
+			SmokeCmds:    []string{"uname -a", "df -h /", "sudo true"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     qemuBoot,
+			THVKVMBoot:   thvKVM,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			KernelArgs:   kargs,
+			NitroSandbox: true,
 		}, true
 	case "openbsd":
 		qemuBoot := BootBIOS
@@ -161,7 +156,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 		if spec.Arch == "arm64" {
 			qemuBoot = BootUEFI
 			thvKVM = BootUEFI
-			nitroErr = "arm64 NitroBoot.efi not yet built/verified on brarmtro"
+			nitroErr = "panics in pci_probe_device/pci_enumerate_bus during arm64 Nitro boot (ddb>)"
 		}
 		return Profile{
 			SSHUser:           "openbsd",
@@ -195,27 +190,21 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NitroSandboxError: "DragonFly 6.4.2 vtblk only supports legacy VirtIO PCI (0x1001), not Nitro modern VirtIO 1.0 (0x1042)",
 		}, true
 	case "netbsd":
-		nitroOK := spec.Arch == "amd64"
-		nitroErr := ""
-		if !nitroOK {
-			nitroErr = "arm64 NitroBoot.efi not yet built/verified on brarmtro"
-		}
 		return Profile{
-			SSHUser:           "netbsd",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "/usr/pkg/bin/sudo /sbin/shutdown -p now",
-			RAMMB:             2048,
-			CPUs:              2,
-			SmokeCmds:         []string{"uname -a", "df -h /", "/usr/pkg/bin/git --version", "/usr/pkg/bin/sudo true"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:          BootBIOS,
-			THVKVMBoot:        BootUEFI,
-			THVNitro:          BootUEFI,
-			DiskBus:           DiskVirtioBlk,
-			NICModel:          NICVirtioNet,
-			Desktop:           true,
-			NitroSandbox:      nitroOK,
-			NitroSandboxError: nitroErr,
+			SSHUser:      "netbsd",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "/usr/pkg/bin/sudo /sbin/shutdown -p now",
+			RAMMB:        2048,
+			CPUs:         2,
+			SmokeCmds:    []string{"uname -a", "df -h /", "/usr/pkg/bin/git --version", "/usr/pkg/bin/sudo true"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootBIOS,
+			THVKVMBoot:   BootUEFI,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			Desktop:      true,
+			NitroSandbox: true,
 		}, true
 	case "illumos":
 		return Profile{
@@ -363,9 +352,15 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "fuchsia":
 		signer, _ := fuchsia.CISSHKeyPair()
 		kargs := "TERM=xterm-256color kernel.serial=legacy kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
-		nitroErr := "direct-kernel ZBI boot hangs with 0 serial output on thv-nitro (investigating with thv)"
+		backends := []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro}
+		thvNitro := BootDirectKernel
+		nitroOK := true
+		nitroErr := ""
 		if spec.Arch == "arm64" {
 			kargs = "TERM=xterm-256color kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
+			backends = []Backend{BackendQEMU, BackendTHVKVM}
+			thvNitro = ""
+			nitroOK = false
 			nitroErr = "arm64 Nitro EifLoaderBoot returns EFI_UNSUPPORTED (requires PE/COFF EFI-stub kernel, not raw Linux arm64 Image)"
 		}
 		return Profile{
@@ -375,12 +370,14 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			RAMMB:             4096,
 			CPUs:              4,
 			SmokeCmds:         []string{"ls /", "ps"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM},
+			Backends:          backends,
 			QEMUBoot:          BootDirectKernel,
 			THVKVMBoot:        BootDirectKernel,
+			THVNitro:          thvNitro,
 			DiskBus:           DiskVirtioBlk,
 			NICModel:          NICVirtioNet,
 			KernelArgs:        kargs,
+			NitroSandbox:      nitroOK,
 			NitroSandboxError: nitroErr,
 		}, true
 	case "redox":
@@ -510,11 +507,13 @@ func linuxProfile(spec image.Spec) Profile {
 	nitroErr := "unverified on Nitro Sandboxes"
 	if spec.Distro == "rocky" && spec.Arch == "arm64" {
 		// Rocky 8 arm64 ships an extracted uncompressed EFI-stub Image and
-		// initramfs to bypass its old shim/grub2-efi-aa64 NX crash on modern
-		// EDK2 firmware (CLOUDHV_EFI.fd and Fedora/Ubuntu 2025.11+ AAVMF).
+		// initramfs for QEMU and thv-kvm to bypass its old shim/grub2-efi-aa64
+		// NX crash on modern EDK2 firmware (CLOUDHV_EFI.fd and 2025.11+ AAVMF).
+		// On Nitro Sandboxes, embedded NitroBoot-aarch64.efi boots Rocky 8 via
+		// UEFI cleanly (Linux 4.18's EFI stub predates LoadFile2 initrd).
 		qemuBoot = BootDirectKernel
 		thvKVM = BootDirectKernel
-		thvNitro = BootDirectKernel
+		thvNitro = BootUEFI
 		kargs = "root=/dev/vda5 ro console=ttyAMA0,115200 net.ifnames=0"
 	}
 	switch spec.Arch {
@@ -524,13 +523,8 @@ func linuxProfile(spec image.Spec) Profile {
 		cpus = 4
 		smokeCmds = append(smokeCmds, "uname -m | grep -x riscv64")
 		nitroErr = "riscv64 architecture is not supported by AWS Nitro Sandboxes"
-	case "arm64":
-		nitroErr = "arm64 NitroBoot.efi not yet built/verified on brarmtro"
-		if spec.Distro == "rocky" {
-			nitroErr = "Linux 4.18 EFI stub predates Linux 5.7 LoadFile2 initrd protocol used by arm64 Nitro EifLoader (needs arm64 NitroBoot.efi)"
-		}
-	case "amd64":
-		// All amd64 UEFI Linux images have been verified on bradtro thv-nitro.
+	case "amd64", "arm64":
+		// All amd64 and arm64 UEFI Linux images have been verified on bradtro/brarmtro thv-nitro.
 		nitroOK = true
 		nitroErr = ""
 	}

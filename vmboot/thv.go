@@ -149,11 +149,8 @@ func BuildTHVArgs(
 		args = append(args, "--firmware", fw)
 	case BootUEFI:
 		if nitro {
-			// On Nitro Sandbox, omit --kernel and let thv use --firmware if found
-			// (or auto-discover NitroBoot.efi in its default search paths).
-			if fw := FindFirmware(opts.FirmwareDir, "NitroBoot.efi"); fw != "" {
-				args = append(args, "--firmware", fw)
-			}
+			// thv embeds NitroBoot.efi (x86_64 and AArch64) directly, so omit
+			// --firmware and let thv use its built-in image.
 		} else {
 			fwName := "CLOUDHV.fd"
 			if spec.Arch == "arm64" {
