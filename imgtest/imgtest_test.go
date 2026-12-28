@@ -29,6 +29,12 @@ func TestEveryRegisteredGuestHasTestProfile(t *testing.T) {
 		if len(prof.SmokeCmds) == 0 {
 			t.Errorf("profile for %q has no smoke commands", id)
 		}
+		if prof.NitroSandbox && prof.NitroSandboxError != "" {
+			t.Errorf("profile for %q sets both NitroSandbox=true and NitroSandboxError=%q", id, prof.NitroSandboxError)
+		}
+		if !prof.NitroSandbox && prof.NitroSandboxError == "" {
+			t.Errorf("profile for %q has NitroSandbox=false without an explicit NitroSandboxError", id)
+		}
 	}
 }
 
