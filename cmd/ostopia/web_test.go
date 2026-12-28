@@ -42,8 +42,11 @@ func TestBuildWebCatalogFilteringAndEmulation(t *testing.T) {
 	if it, ok := byID["plan9-9legacy-386"]; !ok || !it.Emulated || !it.Desktop {
 		t.Errorf("expected emulated desktop plan9-9legacy-386, got %+v (ok=%v)", it, ok)
 	}
-	if it, ok := byID["plan9-9front-amd64"]; !ok || !it.Emulated || !it.Desktop {
-		t.Errorf("expected emulated desktop plan9-9front-amd64, got %+v (ok=%v)", it, ok)
+	if it, ok := byID["plan9-9front-arm64"]; !ok || it.Emulated || it.Desktop {
+		t.Errorf("expected native non-desktop plan9-9front-arm64, got %+v (ok=%v)", it, ok)
+	}
+	if _, ok := byID["plan9-9front-amd64"]; ok {
+		t.Errorf("expected foreign paired plan9-9front-amd64 to be filtered out on arm64 host")
 	}
 	if it, ok := byID["haiku-r1beta6-amd64"]; !ok || !it.Emulated || !it.Desktop {
 		t.Errorf("expected emulated desktop haiku-r1beta6-amd64, got %+v (ok=%v)", it, ok)

@@ -78,6 +78,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"openbsd-8.0-amd64",
 		"openbsd-8.0-arm64",
 		"plan9-9front-amd64",
+		"plan9-9front-arm64",
 		"plan9-9legacy-386",
 		"reactos-0.4.16-386",
 		"redox-0.9.0-amd64",

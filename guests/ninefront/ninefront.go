@@ -1,12 +1,17 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Package ninefront builds a 9front (Plan 9 amd64) QCOW2 image for QEMU-based
-// CI VMs from 9front's release qcow2.
+// Package ninefront builds 9front (Plan 9 amd64 and arm64) QCOW2 images for
+// QEMU-based CI VMs from 9front's release qcow2 images.
 //
 // It drives the guest over its serial console: it installs cisshd and starts
 // it, along with DHCP, at boot, makes the boot loader stop prompting, and then
 // boots the result and runs cicheck over SSH to check that it works.
+//
+// Because upstream Go does not yet support plan9/arm64, the arm64 builder uses
+// prebuilt cisshd and cicheck binaries cross-compiled with portago
+// (https://github.com/go4org/portago) and mirrored to ghcr.io, or compiled
+// locally when --extra=portago-bin=/path/to/go is provided.
 package ninefront
 
 import (
@@ -38,12 +43,32 @@ import (
 var msixPatch []byte
 
 const (
-	// ninefrontRelease pins 9front's release qcow2. Because 9front publishes
-	// no checksums, imageGzSHA256 pins the SHA-256 of the gzipped image.
-	ninefrontRelease = "11952"
-	imageName        = "9front-" + ninefrontRelease + ".amd64.qcow2"
-	imageURL         = "https://9front.org/iso/" + imageName + ".gz"
-	imageGzSHA256    = "3c1b57c4b609525e76cb0abac48bc657f71187fd3506674dba4e49b42141729c"
+	// ninefrontRelease pins 9front's release qcow2 images. Because 9front
+	// publishes no checksums, the SHA-256 constants pin the gzipped images.
+	ninefrontRelease   = "11952"
+	amd64ImageName     = "9front-" + ninefrontRelease + ".amd64.qcow2"
+	amd64ImageURL      = "https://9front.org/iso/" + amd64ImageName + ".gz"
+	amd64ImageGzSHA256 = "3c1b57c4b609525e76cb0abac48bc657f71187fd3506674dba4e49b42141729c"
+	arm64ImageName     = "9front-" + ninefrontRelease + ".arm64.qcow2"
+	arm64ImageURL      = "https://9front.org/iso/" + arm64ImageName + ".gz"
+	arm64ImageGzSHA256 = "1199debe5e9cadadb9d143c9f64ef02c8a8010e173ebbff69aeaa23dff1a7457"
+
+	// Prebuilt plan9/arm64 helpers cross-compiled with portago
+	// (https://github.com/go4org/portago) and mirrored to ghcr.io.
+	arm64CISSHDRef     = "ghcr.io/tailscale/ostopia/upstream-mirrors:plan9-arm64-cisshd-v1"
+	arm64CISSHDSHA256  = "bc343233de2b660369a8d7310e919cb8644390663978313c62f07967073f7a13"
+	arm64CICheckRef    = "ghcr.io/tailscale/ostopia/upstream-mirrors:plan9-arm64-cicheck-v1"
+	arm64CICheckSHA256 = "ebd35d6665d326dc8387de76dcb660eacd52af5393a105d8ae4786627598e666"
+
+	// arm64Plan9IniAddr is CONFADDR (VDRAM + 0x10000) in 9front's
+	// /sys/src/9/arm64/mem.h, where 9qemu reads plan9.ini.
+	arm64Plan9IniAddr = "0x40010000"
+
+	// arm64FatStartSector and arm64FatSectors locate the 9fat FAT32 partition
+	// in 9front-11952.arm64.qcow2 so 9qemu.u can be extracted for the initial
+	// QEMU direct-kernel boot without U-Boot.
+	arm64FatStartSector = 8064
+	arm64FatSectors     = 193536
 
 	// sshUser and sshPass are the CI guest's login credentials.
 	sshUser = "glenda"
@@ -52,75 +77,147 @@ const (
 	// slirpHost is the host's address as seen from QEMU user networking.
 	slirpHost = "10.0.2.2"
 
-	// prompt is the shell prompt on the console.
-	prompt = "term% "
-
-	// kernelFile and plan9iniFile are written next to disk.qcow2 for QEMU to
-	// boot directly.
-	kernelFile   = "9pc64"
+	// plan9iniFile is written next to disk.qcow2 for QEMU to boot directly.
 	plan9iniFile = "plan9.ini"
-
-	// cisshdCmd is the rc command that runs cisshd.
-	cisshdCmd = "/amd64/bin/cisshd '--password=" + sshPass + "'"
 )
 
-var spec = image.Spec{OS: "plan9", Distro: "9front", Arch: "amd64"}
+type variant struct {
+	arch          string
+	spec          image.Spec
+	aliases       []string
+	imageName     string
+	imageURL      string
+	imageGzSHA256 string
+	kernelFile    string
+	binDir        string // "/amd64/bin" or "/arm64/bin"
+	prompt        string // console shell prompt
+}
 
-type builder struct{}
+var (
+	amd64Variant = variant{
+		arch:          "amd64",
+		spec:          image.Spec{OS: "plan9", Distro: "9front", Arch: "amd64"},
+		aliases:       []string{"9front", "plan9-9front"},
+		imageName:     amd64ImageName,
+		imageURL:      amd64ImageURL,
+		imageGzSHA256: amd64ImageGzSHA256,
+		kernelFile:    "9pc64",
+		binDir:        "/amd64/bin",
+		prompt:        "term% ",
+	}
+	arm64Variant = variant{
+		arch:          "arm64",
+		spec:          image.Spec{OS: "plan9", Distro: "9front", Arch: "arm64"},
+		aliases:       []string{"9front-arm64", "plan9-9front-arm64"},
+		imageName:     arm64ImageName,
+		imageURL:      arm64ImageURL,
+		imageGzSHA256: arm64ImageGzSHA256,
+		kernelFile:    "9qemu.u",
+		binDir:        "/arm64/bin",
+		// 9qemu has no #m mouse device, so /usr/glenda/lib/profile exits before
+		// overriding prompt and init restarts /bin/rc with the default "% ".
+		prompt: "% ",
+	}
+)
+
+type builder struct{ v variant }
 
 // New returns the builder for the 9front (Plan 9 amd64) CI guest image.
-func New() ostopia.Builder { return builder{} }
+func New() ostopia.Builder { return builder{amd64Variant} }
 
-func (builder) Spec() image.Spec  { return spec }
-func (builder) Aliases() []string { return []string{"9front", "plan9-9front"} }
-func (builder) Desc() string      { return "Plan 9 (9front)" }
+// NewARM64 returns the builder for the 9front (Plan 9 arm64) CI guest image.
+func NewARM64() ostopia.Builder { return builder{arm64Variant} }
 
-func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
+func (b builder) Spec() image.Spec  { return b.v.spec }
+func (b builder) Aliases() []string { return b.v.aliases }
+func (b builder) Desc() string      { return "Plan 9 (9front)" }
+
+func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 	cacheDir := filepath.Join(cfg.CacheRoot, "9front-image")
-	baseImage := filepath.Join(cacheDir, imageName)
-
-	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
-		Spec:         spec,
-		RequiredBins: []string{"patch"},
-		Downloads: []ostopia.DownloadSpec{
-			{
-				Dest:       baseImage,
-				URL:        imageURL,
-				SHA256:     imageGzSHA256,
-				Decompress: ostopia.CompressGzip,
-			},
+	baseImage := filepath.Join(cacheDir, b.v.imageName)
+	downloads := []ostopia.DownloadSpec{
+		{
+			Dest:       baseImage,
+			URL:        b.v.imageURL,
+			SHA256:     b.v.imageGzSHA256,
+			Decompress: ostopia.CompressGzip,
 		},
+	}
+	reqBins := []string{"patch"}
+	prebuiltCISSHD := ""
+	prebuiltCICheck := ""
+	if b.v.arch == "arm64" {
+		reqBins = []string{"mcopy"}
+		if cfg.ExtraOr("portago-bin", "") == "" {
+			prebuiltCISSHD = filepath.Join(cacheDir, "plan9-arm64-cisshd")
+			prebuiltCICheck = filepath.Join(cacheDir, "plan9-arm64-cicheck")
+			downloads = append(downloads,
+				ostopia.DownloadSpec{
+					Dest:   prebuiltCISSHD,
+					OCIRef: arm64CISSHDRef,
+					SHA256: arm64CISSHDSHA256,
+				},
+				ostopia.DownloadSpec{
+					Dest:   prebuiltCICheck,
+					OCIRef: arm64CICheckRef,
+					SHA256: arm64CICheckSHA256,
+				},
+			)
+		}
+	}
+
+	qemubuild.RegisterLifecycle(bd, cfg, qemubuild.LifecycleSpec{
+		Spec:         b.v.spec,
+		RequiredBins: reqBins,
+		Downloads:    downloads,
 		Manifest: ostopia.ManifestSpec{
-			Spec:       spec,
+			Spec:       b.v.spec,
 			Hypervisor: image.HypervisorQEMU,
 			DiskFile:   "disk.qcow2",
-			KernelFile: kernelFile,
+			KernelFile: b.v.kernelFile,
 			InitrdFile: plan9iniFile,
 		},
-		UploadFiles: []string{"disk.qcow2", kernelFile, plan9iniFile},
+		UploadFiles: []string{"disk.qcow2", b.v.kernelFile, plan9iniFile},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildImage(ctx, tc, cfg, baseImage, vd)
+			return b.v.buildImage(ctx, tc, cfg, baseImage, prebuiltCISSHD, prebuiltCICheck, vd)
 		},
 	})
 	return nil
 }
 
-func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseImage string, vd *ostopia.VersionDir) error {
+func (v variant) cisshdCmd() string {
+	return v.binDir + "/cisshd '--password=" + sshPass + "'"
+}
+
+func (v variant) buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseImage, prebuiltCISSHD, prebuiltCICheck string, vd *ostopia.VersionDir) error {
 	tmpDir, err := os.MkdirTemp("", "9front-build.*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	cisshdPath := filepath.Join(tmpDir, "cisshd")
-	cicheckPath := filepath.Join(tmpDir, "cicheck")
-	tc.Logf("building plan9/amd64 cisshd")
-	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "github.com/tailscale/ostopia/guests/plan9/cisshd", cisshdPath, "plan9", "amd64", "-s -w"); err != nil {
-		return fmt.Errorf("building cisshd: %w", err)
-	}
-	tc.Logf("building plan9/amd64 cicheck")
-	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "github.com/tailscale/ostopia/guests/plan9/cicheck", cicheckPath, "plan9", "amd64", "-s -w"); err != nil {
-		return fmt.Errorf("building cicheck: %w", err)
+	cisshdPath := prebuiltCISSHD
+	cicheckPath := prebuiltCICheck
+	if v.arch == "amd64" {
+		cisshdPath = filepath.Join(tmpDir, "cisshd")
+		cicheckPath = filepath.Join(tmpDir, "cicheck")
+		tc.Logf("building plan9/amd64 cisshd")
+		if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "github.com/tailscale/ostopia/guests/plan9/cisshd", cisshdPath, "plan9", "amd64", "-s -w"); err != nil {
+			return fmt.Errorf("building cisshd: %w", err)
+		}
+		tc.Logf("building plan9/amd64 cicheck")
+		if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "github.com/tailscale/ostopia/guests/plan9/cicheck", cicheckPath, "plan9", "amd64", "-s -w"); err != nil {
+			return fmt.Errorf("building cicheck: %w", err)
+		}
+	} else if portagoBin := cfg.ExtraOr("portago-bin", ""); portagoBin != "" {
+		cisshdPath = filepath.Join(tmpDir, "cisshd")
+		cicheckPath = filepath.Join(tmpDir, "cicheck")
+		if err := buildWithPortago(ctx, tc, portagoBin, "./guests/plan9/cisshd", cisshdPath); err != nil {
+			return fmt.Errorf("building plan9/arm64 cisshd with portago: %w", err)
+		}
+		if err := buildWithPortago(ctx, tc, portagoBin, "./guests/plan9/cicheck", cicheckPath); err != nil {
+			return fmt.Errorf("building plan9/arm64 cicheck with portago: %w", err)
+		}
 	}
 
 	ramMB := cfg.ExtraOr("ram", "2048")
@@ -131,10 +228,10 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 		return fmt.Errorf("copying base image: %w", err)
 	}
 
-	if err := configure(ctx, tc, tmpDir, outDisk, cisshdPath, cicheckPath, ramMB, cpus); err != nil {
+	if err := v.configure(ctx, tc, tmpDir, outDisk, cisshdPath, cicheckPath, ramMB, cpus); err != nil {
 		return fmt.Errorf("configuring 9front: %w", err)
 	}
-	if err := verify(ctx, tc, tmpDir, outDisk, ramMB, cpus); err != nil {
+	if err := v.verify(ctx, tc, tmpDir, outDisk, ramMB, cpus); err != nil {
 		return fmt.Errorf("verifying 9front: %w", err)
 	}
 
@@ -144,9 +241,44 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	return nil
 }
 
+func buildWithPortago(ctx context.Context, tc *buildy.TargetContext, goBin, pkg, outPath string) error {
+	tc.Logf("building plan9/arm64 %s with %s", pkg, goBin)
+	cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", outPath, pkg)
+	// Strip any inherited GOROOT (for example when invoked via "go run") so
+	// portago resolves its own toolchain binaries and stdlib.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GOROOT=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, "GOOS=plan9", "GOARCH=arm64", "CGO_ENABLED=0", "GOTOOLCHAIN=local")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w\n%s", err, out)
+	}
+	return nil
+}
+
+// extractARM64Kernel extracts 9qemu.u from outDisk's 9fat FAT32 partition so
+// QEMU can direct-boot the arm64 image during configure() without U-Boot.
+func extractARM64Kernel(ctx context.Context, tc *buildy.TargetContext, diskPath, tmpDir, dstPath string) error {
+	fatImg := filepath.Join(tmpDir, "9fat.img")
+	defer os.Remove(fatImg)
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"),
+		"dd", "if="+diskPath, "of="+fatImg, "bs=512",
+		fmt.Sprintf("skip=%d", arm64FatStartSector),
+		fmt.Sprintf("count=%d", arm64FatSectors),
+	); err != nil {
+		return fmt.Errorf("extracting 9fat partition: %w", err)
+	}
+	if err := tc.Command(ctx, "mcopy", "-o", "-i", fatImg, "::/9qemu.u", dstPath); err != nil {
+		return fmt.Errorf("extracting 9qemu.u from 9fat: %w", err)
+	}
+	return nil
+}
+
 // configure boots the image, installs and sets up cisshd, copies out the
 // kernel and plan9.ini next to outDisk, and halts the VM.
-func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, cisshdPath, cicheckPath, ramMB, cpus string) error {
+func (v variant) configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, cisshdPath, cicheckPath, ramMB, cpus string) error {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -165,7 +297,25 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
-	vm, sshPort, err := startVM(ctx, tc, tmpDir, "9front-build", outDisk, ramMB, cpus, nil)
+	var bootExtra []string
+	if v.arch == "arm64" {
+		bootKernel := filepath.Join(tmpDir, "boot-9qemu.u")
+		if err := extractARM64Kernel(ctx, tc, outDisk, tmpDir, bootKernel); err != nil {
+			return err
+		}
+		// Give 9qemu 2 GiB RAM (*maxmem=0xc0000000 above 0x40000000) during
+		// configure() so Go binaries (cisshd) do not hit 9qemu's 128 MiB default.
+		bootIni := filepath.Join(tmpDir, "boot-plan9.ini")
+		if err := os.WriteFile(bootIni, []byte("console=0\nvgasize=text\n*maxmem=0xc0000000\n*ncpu="+cpus+"\n"), 0o644); err != nil {
+			return err
+		}
+		bootExtra = []string{
+			"-kernel", bootKernel,
+			"-device", fmt.Sprintf("loader,file=%s,addr=%s", bootIni, arm64Plan9IniAddr),
+		}
+	}
+
+	vm, sshPort, err := v.startVM(ctx, tc, tmpDir, "9front-build", outDisk, ramMB, cpus, bootExtra)
 	if err != nil {
 		return err
 	}
@@ -180,7 +330,7 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 		return err
 	}
 	for name, p := range bins {
-		dst := "/amd64/bin/" + name
+		dst := v.binDir + "/" + name
 		if _, err := con.run(fmt.Sprintf("hget http://%s:%d/%s >%s", slirpHost, port, name, dst)); err != nil {
 			return err
 		}
@@ -207,7 +357,7 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 		// Boot leaves an empty fn#sigexit in the environment, which causes
 		// every rc started by cisshd to print a syntax error.
 		"rm -f '/env/fn#sigexit'",
-		cisshdCmd + " >>/sys/log/cisshd >[2=1] &",
+		v.cisshdCmd() + " >>/sys/log/cisshd >[2=1] &",
 	}
 	if _, err := con.run("rm -f /rc/bin/termrc.local"); err != nil {
 		return err
@@ -221,36 +371,50 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 		return err
 	}
 
-	// Configure riostart so on-demand --gui boots open a classic Plan 9 desktop
-	// (stats, clock, faces with pjw/glenda/rob/ken/dmr, rc shell, acme, and the
-	// serial console). Headless boots omit vgasize/monitor and never start rio.
-	riostartLines := []string{
-		"#!/bin/rc",
-		"window 0,0,220,117 stats -lmisce",
-		"window 224,0,340,117 clock",
-		"window 344,0,636,117 faces -i",
-		"@{sleep 2; vwhois glenda pjw@plan9.bell-labs.com rob@plan9.bell-labs.com ken@plan9.bell-labs.com dmr@plan9.bell-labs.com} &",
-		"window 0,121,636,596 rc",
-		"window 640,0,1276,796 acme /usr/glenda/lib/profile /usr/glenda/bin/rc/riostart",
-		"~ $#console 0 || window 0,600,636,796 -scroll console",
-	}
-	if _, err := con.run("rm -f /usr/glenda/bin/rc/riostart"); err != nil {
-		return err
-	}
-	for _, line := range riostartLines {
-		if _, err := con.run("echo " + rcQuote(line) + " >>/usr/glenda/bin/rc/riostart"); err != nil {
+	if v.arch == "amd64" {
+		// Configure riostart so on-demand --gui boots open a classic Plan 9 desktop
+		// (stats, clock, faces with pjw/glenda/rob/ken/dmr, rc shell, acme, and the
+		// serial console). Headless boots omit vgasize/monitor and never start rio.
+		riostartLines := []string{
+			"#!/bin/rc",
+			"window 0,0,220,117 stats -lmisce",
+			"window 224,0,340,117 clock",
+			"window 344,0,636,117 faces -i",
+			"@{sleep 2; vwhois glenda pjw@plan9.bell-labs.com rob@plan9.bell-labs.com ken@plan9.bell-labs.com dmr@plan9.bell-labs.com} &",
+			"window 0,121,636,596 rc",
+			"window 640,0,1276,796 acme /usr/glenda/lib/profile /usr/glenda/bin/rc/riostart",
+			"~ $#console 0 || window 0,600,636,796 -scroll console",
+		}
+		if _, err := con.run("rm -f /usr/glenda/bin/rc/riostart"); err != nil {
+			return err
+		}
+		for _, line := range riostartLines {
+			if _, err := con.run("echo " + rcQuote(line) + " >>/usr/glenda/bin/rc/riostart"); err != nil {
+				return err
+			}
+		}
+		if _, err := con.run("chmod 775 /usr/glenda/bin/rc/riostart"); err != nil {
 			return err
 		}
 	}
-	if _, err := con.run("chmod 775 /usr/glenda/bin/rc/riostart"); err != nil {
-		return err
-	}
 
 	// Configure the bootloader to boot without prompting for root and user.
-	if _, err := con.run("9fs 9fat"); err != nil {
+	// On arm64 the FAT boot partition is /dev/sdF0/dos rather than 9fat.
+	mountFatCmd := "9fs 9fat"
+	if v.arch == "arm64" {
+		mountFatCmd = "dossrv && mount -c /srv/dos /n/9fat /dev/sdF0/dos"
+	}
+	if _, err := con.run(mountFatCmd); err != nil {
 		return err
 	}
-	for _, line := range []string{"nobootprompt=local!/dev/sdF0/fs", "user=" + sshUser} {
+	iniLines := []string{"nobootprompt=local!/dev/sdF0/fs", "user=" + sshUser}
+	if v.arch == "arm64" {
+		// 9qemu defaults to 128 MiB RAM (GiB+128*MiB) and 1 CPU unless *maxmem
+		// and *ncpu are set in plan9.ini. Configure 2 GiB (0x40000000..0xc0000000)
+		// and 2 CPUs to match the runtime VM profile.
+		iniLines = append([]string{"*maxmem=0xc0000000", "*ncpu=2"}, iniLines...)
+	}
+	for _, line := range iniLines {
 		if _, err := con.run("echo " + rcQuote(line) + " >>/n/9fat/plan9.ini"); err != nil {
 			return err
 		}
@@ -260,21 +424,23 @@ func configure(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, c
 	if _, err := con.run("rm -f '/env/fn#sigexit'"); err != nil {
 		return err
 	}
-	if _, err := con.run(cisshdCmd + " >/dev/null >[2=1] &"); err != nil {
+	if _, err := con.run(v.cisshdCmd() + " >/dev/null >[2=1] &"); err != nil {
 		return err
 	}
 	sc, err := dialSSH(ctx, sshPort, vm.done)
 	if err != nil {
 		return err
 	}
-	if err := patchAndRebuildKernel(ctx, tc, sc, con, patchSrcDir, port); err != nil {
-		sc.Close()
-		return fmt.Errorf("patching and rebuilding 9pc64: %w", err)
+	if v.arch == "amd64" {
+		if err := patchAndRebuildKernel(ctx, tc, sc, con, patchSrcDir, port); err != nil {
+			sc.Close()
+			return fmt.Errorf("patching and rebuilding 9pc64: %w", err)
+		}
 	}
 	dir := filepath.Dir(outDisk)
-	if err := qemubuild.SSHFetch(sc, "/n/9fat/9pc64", filepath.Join(dir, kernelFile)); err != nil {
+	if err := qemubuild.SSHFetch(sc, "/n/9fat/"+v.kernelFile, filepath.Join(dir, v.kernelFile)); err != nil {
 		sc.Close()
-		return fmt.Errorf("fetching 9pc64: %w", err)
+		return fmt.Errorf("fetching %s: %w", v.kernelFile, err)
 	}
 	if err := qemubuild.SSHFetch(sc, "/n/9fat/plan9.ini", filepath.Join(dir, plan9iniFile)); err != nil {
 		sc.Close()
@@ -336,12 +502,21 @@ func patchAndRebuildKernel(ctx context.Context, tc *buildy.TargetContext, sc *ss
 
 // verify boots the image the way CI does, with its kernel and plan9.ini loaded
 // directly by QEMU, and runs cicheck over SSH.
-func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, ramMB, cpus string) error {
+func (v variant) verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, ramMB, cpus string) error {
 	dir := filepath.Dir(outDisk)
-	vm, sshPort, err := startVM(ctx, tc, tmpDir, "9front-verify", outDisk, ramMB, cpus, []string{
-		"-kernel", filepath.Join(dir, kernelFile),
-		"-initrd", filepath.Join(dir, plan9iniFile),
-	})
+	var extra []string
+	if v.arch == "arm64" {
+		extra = []string{
+			"-kernel", filepath.Join(dir, v.kernelFile),
+			"-device", fmt.Sprintf("loader,file=%s,addr=%s", filepath.Join(dir, plan9iniFile), arm64Plan9IniAddr),
+		}
+	} else {
+		extra = []string{
+			"-kernel", filepath.Join(dir, v.kernelFile),
+			"-initrd", filepath.Join(dir, plan9iniFile),
+		}
+	}
+	vm, sshPort, err := v.startVM(ctx, tc, tmpDir, "9front-verify", outDisk, ramMB, cpus, extra)
 	if err != nil {
 		return err
 	}
@@ -356,7 +531,7 @@ func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, ramM
 		sc.Close()
 		return err
 	}
-	out, err := sess.CombinedOutput("/amd64/bin/cicheck")
+	out, err := sess.CombinedOutput(v.binDir + "/cicheck")
 	sess.Close()
 	sc.Close()
 	tc.Logf("cicheck:\n%s", out)
@@ -368,7 +543,7 @@ func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, outDisk, ramM
 	if err := vm.con.send(""); err != nil {
 		return err
 	}
-	if _, err := vm.con.waitFor(prompt, time.Minute); err != nil {
+	if _, err := vm.con.waitFor(v.prompt, time.Minute); err != nil {
 		return err
 	}
 	return vm.halt(tc.Logf)
@@ -418,24 +593,38 @@ type ninefrontVM struct {
 
 // startVM boots outDisk in QEMU with SSH forwarded to an ephemeral port and
 // connects to its serial console.
-func startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, outDisk, ramMB, cpus string, extra []string) (*ninefrontVM, int, error) {
+func (v variant) startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, outDisk, ramMB, cpus string, extra []string) (*ninefrontVM, int, error) {
 	sshPort, err := qemubuild.FreeTCPPort()
 	if err != nil {
 		return nil, 0, err
 	}
 	sock := filepath.Join(tmpDir, name+".sock")
 	tc.Logf("booting %s (SSH port %d)...", name, sshPort)
+
+	bin, machine, cpu := qemu.BootDefaultsForArch(v.arch)
+	blkDev := "virtio-blk-pci,drive=hd0"
+	netDev := "virtio-net-pci,netdev=net0"
+	if v.arch == "arm64" {
+		// 9front's 9qemu kernel expects GICv3, a low-memory PCIe ECAM window
+		// (0x3f000000), and modern non-transitional VirtIO PCI devices.
+		if !strings.Contains(machine, "gic-version=") {
+			machine += ",gic-version=3"
+		}
+		machine += ",highmem-ecam=off"
+		blkDev = "virtio-blk-pci-non-transitional,drive=hd0"
+		netDev = "virtio-net-pci-non-transitional,netdev=net0"
+	}
 	args := []string{
 		"-name", name,
-		"-machine", qemu.Machine,
-		"-cpu", qemu.CPU,
+		"-machine", machine,
+		"-cpu", cpu,
 		"-smp", cpus,
 		"-m", ramMB,
-		// Lay out devices like ciguestlet does so the disk is /dev/sdF0 in both.
+		// Lay out devices like runtime boots do so the disk is /dev/sdF0 in both.
 		"-nodefaults",
 		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", outDisk),
-		"-device", "virtio-blk-pci,drive=hd0",
-		"-device", "virtio-net-pci,netdev=net0",
+		"-device", blkDev,
+		"-device", netDev,
 		"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
 		"-chardev", fmt.Sprintf("socket,id=ser0,path=%s,server=on,wait=on", sock),
 		"-serial", "chardev:ser0",
@@ -443,22 +632,22 @@ func startVM(ctx context.Context, tc *buildy.TargetContext, tmpDir, name, outDis
 	}
 	args = append(args, extra...)
 
-	qvm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, "", tc.Output(), tc.Logf)
+	qvm, err := qemubuild.StartRawVM(ctx, bin, args, "", tc.Output(), tc.Logf)
 	if err != nil {
 		return nil, 0, err
 	}
-	v := &ninefrontVM{vm: qvm, done: qvm.Done}
+	nvm := &ninefrontVM{vm: qvm, done: qvm.Done}
 	for {
 		c, err := net.Dial("unix", sock)
 		if err == nil {
-			v.con = newConsole(c, tc.Logf)
-			return v, sshPort, nil
+			nvm.con = newConsole(c, v.prompt, tc.Logf)
+			return nvm, sshPort, nil
 		}
 		select {
-		case err := <-v.done:
+		case err := <-nvm.done:
 			return nil, 0, fmt.Errorf("QEMU exited before its console connected: %v", err)
 		case <-ctx.Done():
-			v.kill()
+			nvm.kill()
 			return nil, 0, ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
@@ -498,8 +687,9 @@ func (v *ninefrontVM) kill() {
 
 // console is a guest's serial console.
 type console struct {
-	c    net.Conn
-	logf func(string, ...any)
+	c      net.Conn
+	prompt string
+	logf   func(string, ...any)
 
 	mu   sync.Mutex
 	cond *sync.Cond
@@ -507,8 +697,8 @@ type console struct {
 	err  error        // read error, once set
 }
 
-func newConsole(c net.Conn, logf func(string, ...any)) *console {
-	con := &console{c: c, logf: logf}
+func newConsole(c net.Conn, prompt string, logf func(string, ...any)) *console {
+	con := &console{c: c, prompt: prompt, logf: logf}
 	con.cond = sync.NewCond(&con.mu)
 	go con.read()
 	return con
@@ -591,7 +781,7 @@ func (con *console) bootToShell() error {
 	if err := con.send(""); err != nil {
 		return err
 	}
-	_, err := con.waitFor(prompt, 2*time.Minute)
+	_, err := con.waitFor(con.prompt, 2*time.Minute)
 	return err
 }
 
@@ -602,7 +792,7 @@ func (con *console) run(cmd string) (string, error) {
 	if err := con.send(cmd + "; echo " + marker + " $status"); err != nil {
 		return "", err
 	}
-	out, err := con.waitFor(prompt, 5*time.Minute)
+	out, err := con.waitFor(con.prompt, 5*time.Minute)
 	if err != nil {
 		return "", err
 	}

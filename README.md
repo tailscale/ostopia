@@ -9,7 +9,7 @@ Tailscale client issues on different systems (e.g.
 [Linux DNS](https://tailscale.com/blog/sisyphean-dns-client-linux)), where we
 often need [GUI desktop support](#gui).
 
-OStopia currently includes definitions for 69 guest images, 64 of which are
+OStopia currently includes definitions for 70 guest images, 65 of which are
 [pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
 can serve cached byte ranges on demand from
 [guestnet](https://pkg.go.dev/github.com/tailscale/tb/guestnet).
@@ -84,7 +84,7 @@ Virtualization.framework.
 * [IBM AIX 7.3](https://www.ibm.com/products/aix)[^byo] ([#11361](https://github.com/tailscale/tailscale/issues/11361)): ppc64
 * [illumos (OmniOS r151060)](https://omnios.org/) ([#697](https://github.com/tailscale/tailscale/issues/697)): amd64
 * [SerenityOS](https://serenityos.org/): amd64
-* [Plan 9](https://9p.io/plan9/) ([blog](https://tailscale.com/blog/plan9-port)): [9legacy](https://github.com/rsc/plan9) (386), [9front](https://9front.org/) (amd64)
+* [Plan 9](https://9p.io/plan9/) ([blog](https://tailscale.com/blog/plan9-port)): [9legacy](https://github.com/rsc/plan9) (386), [9front](https://9front.org/) (amd64, arm64)
 * [ReactOS 0.4.16](https://reactos.org/): 386
 * [Redox OS](https://redox-os.org/) 0.9.0
   * Server: amd64

@@ -228,25 +228,44 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "plan9":
 		bus := DiskVirtioSCSI
 		smoke := []string{"/386/bin/cicheck"}
+		backends := []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro}
+		qemuBoot := BootMultiboot1
+		thvKVM := BootMultiboot1
+		thvNitro := BootMultiboot1
+		desktop := true
+		nitroOK := true
+		nitroErr := ""
 		if spec.Distro == "9front" {
 			bus = DiskVirtioBlk
-			smoke = []string{"/amd64/bin/cicheck"}
+			if spec.Arch == "arm64" {
+				smoke = []string{"/arm64/bin/cicheck"}
+				backends = []Backend{BackendQEMU}
+				qemuBoot = BootDirectKernel
+				thvKVM = ""
+				thvNitro = ""
+				desktop = false
+				nitroOK = false
+				nitroErr = "9front arm64 9qemu kernel targets QEMU virt fixed MMIO/INTx (no UEFI/ACPI or GICv3 ITS MSI-X)"
+			} else {
+				smoke = []string{"/amd64/bin/cicheck"}
+			}
 		}
 		return Profile{
-			SSHUser:      "glenda",
-			SSHPassword:  "glenda123",
-			PoweroffCmd:  "fshalt",
-			RAMMB:        2048,
-			CPUs:         2,
-			SmokeCmds:    smoke,
-			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:     BootMultiboot1,
-			THVKVMBoot:   BootMultiboot1,
-			THVNitro:     BootMultiboot1,
-			DiskBus:      bus,
-			NICModel:     NICVirtioNet,
-			Desktop:      true,
-			NitroSandbox: true,
+			SSHUser:           "glenda",
+			SSHPassword:       "glenda123",
+			PoweroffCmd:       "fshalt",
+			RAMMB:             2048,
+			CPUs:              2,
+			SmokeCmds:         smoke,
+			Backends:          backends,
+			QEMUBoot:          qemuBoot,
+			THVKVMBoot:        thvKVM,
+			THVNitro:          thvNitro,
+			DiskBus:           bus,
+			NICModel:          NICVirtioNet,
+			Desktop:           desktop,
+			NitroSandbox:      nitroOK,
+			NitroSandboxError: nitroErr,
 		}, true
 	case "android":
 		return Profile{

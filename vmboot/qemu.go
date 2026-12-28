@@ -195,9 +195,9 @@ func BuildQEMUArgs(
 	if spec.OS == "android" {
 		machine += ",vmport=off"
 	}
-	if spec.OS == "fuchsia" && spec.Arch == "arm64" {
-		// Zircon arm64 requires GICv3 and a low-memory PCIe ECAM window
-		// (matching Fuchsia's ffx emulator_flags.json.template).
+	if (spec.OS == "fuchsia" || spec.OS == "plan9") && spec.Arch == "arm64" {
+		// Zircon arm64 and 9front's 9qemu kernel both require GICv3 and a
+		// low-memory PCIe ECAM window.
 		if !strings.Contains(machine, "gic-version=") {
 			machine += ",gic-version=3"
 		}
@@ -329,9 +329,14 @@ func BuildQEMUArgs(
 			"-device", "virtio-blk-ccw,drive=hd0",
 		)
 	default:
+		blkDev := "virtio-blk-pci,drive=hd0"
+		if spec.OS == "plan9" && spec.Arch == "arm64" {
+			// 9front's 9qemu arm64 kernel requires modern non-transitional VirtIO PCI.
+			blkDev = "virtio-blk-pci-non-transitional,drive=hd0"
+		}
 		args = append(args,
 			"-drive", diskDriveArg,
-			"-device", "virtio-blk-pci,drive=hd0",
+			"-device", blkDev,
 		)
 	}
 
@@ -351,6 +356,8 @@ func BuildQEMUArgs(
 		if spec.OS == "reactos" {
 			// Match thv-kvm's VirtIO 1.0 Modern PCI device ID (1af4:1041).
 			nicDev = "virtio-net-pci,netdev=net0,disable-legacy=on"
+		} else if spec.OS == "plan9" && spec.Arch == "arm64" {
+			nicDev = "virtio-net-pci-non-transitional,netdev=net0"
 		}
 		args = append(args,
 			"-device", nicDev,
@@ -370,7 +377,13 @@ func BuildQEMUArgs(
 	if (prof.QEMUBoot == BootDirectKernel || prof.QEMUBoot == BootMultiboot1) && img.Kernel != "" {
 		args = append(args, "-kernel", img.Kernel)
 		if img.Initrd != "" {
-			args = append(args, "-initrd", img.Initrd)
+			if spec.OS == "plan9" && spec.Arch == "arm64" {
+				// 9front's 9qemu kernel reads plan9.ini from CONFADDR (0x40010000)
+				// instead of an FDT initrd.
+				args = append(args, "-device", fmt.Sprintf("loader,file=%s,addr=0x40010000", img.Initrd))
+			} else {
+				args = append(args, "-initrd", img.Initrd)
+			}
 		}
 		kargs := prof.KernelArgs
 		if wantGUI {

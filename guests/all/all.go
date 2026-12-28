@@ -100,6 +100,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(openwrt.NewARM64())
 	r.Register(plan9.New())
 	r.Register(ninefront.New())
+	r.Register(ninefront.NewARM64())
 	r.Register(haiku.New())
 	r.Register(hurd.New())
 	r.Register(aix.NewWithOptions(o.AIX))

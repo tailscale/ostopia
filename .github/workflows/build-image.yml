@@ -63,6 +63,7 @@ on:
           - illumos-omnios-r151060-amd64
           - plan9-9legacy-386
           - plan9-9front-amd64
+          - plan9-9front-arm64
           - haiku-r1beta6-amd64
           - reactos-0.4.16-386
           - redox-0.9.0-amd64
