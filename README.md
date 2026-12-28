@@ -54,6 +54,8 @@ Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
 | `linux-guix-1.5.0-arm64` | `arm64` | `guix-arm64`, `guix-1.5.0-arm64` | GNU Guix 1.5.0 |
 | `linux-void-rolling-amd64` | `amd64` | `void` | Void Linux (glibc) |
 | `linux-void-rolling-arm64` | `arm64` | `void-arm64` | Void Linux (glibc) |
+| `linux-void-musl-rolling-amd64` | `amd64` | `void-musl` | Void Linux (musl) |
+| `linux-void-musl-rolling-arm64` | `arm64` | `void-musl-arm64` | Void Linux (musl) |
 | `linux-chimera-rolling-amd64` | `amd64` | `chimera` | Chimera Linux (musl) |
 | `linux-chimera-rolling-arm64` | `arm64` | `chimera-arm64` | Chimera Linux (musl) |
 | `linux-openwrt-25.12-amd64` | `amd64` | `openwrt`, `openwrt-25.12` | OpenWrt 25.12 |

@@ -398,7 +398,8 @@ func linuxProfile(spec image.Spec) Profile {
 	case "openwrt":
 		user = "root"
 		poweroff = "poweroff"
-	case "void":
+	case "void", "void-musl":
+		user = "void"
 		poweroff = "sudo poweroff"
 	case "rocky":
 		thvKVM = BootBIOS

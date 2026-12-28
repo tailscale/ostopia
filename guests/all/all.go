@@ -91,6 +91,8 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(guix.NewARM64())
 	r.Register(void.New())
 	r.Register(void.NewARM64())
+	r.Register(void.NewMusl())
+	r.Register(void.NewMuslARM64())
 	r.Register(chimera.New())
 	r.Register(chimera.NewARM64())
 	r.Register(openwrt.New())

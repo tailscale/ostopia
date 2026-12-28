@@ -1,9 +1,14 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Package void builds a Void Linux (x86_64, glibc) QCOW2 image for QEMU-based
-// CI VMs by booting Void's official live ISO under QEMU and installing
-// base-system onto a fresh virtio disk with xbps-install.
+// Package void builds Void Linux QCOW2 images (amd64 and arm64, glibc and
+// musl) for QEMU-based CI VMs by booting Void's official glibc live ISO under
+// QEMU and installing base-system onto a fresh virtio disk with xbps-install.
+//
+// The musl variants bootstrap directly from the glibc live ISO by pointing
+// XBPS_ARCH at the musl architecture and the musl repository, so no separate
+// musl ISO is needed. On aarch64 the kernel package is installed explicitly
+// because base-system does not pull one in.
 //
 // It keeps Void Linux's standard runit and dhcpcd networking stack, installs
 // common dev packages and cigocacher, configures SSH password auth for the
@@ -43,33 +48,54 @@ const (
 	user     = "void"
 	password = "admin"
 
-	// voidRepo* are Void Linux's default glibc repositories per arch.
+	// voidRepo* are Void Linux's default repositories per arch and libc.
 	voidRepoAMD64 = "https://repo-default.voidlinux.org/current"
 	voidRepoARM64 = "https://repo-default.voidlinux.org/current/aarch64"
+	voidRepoMusl  = "https://repo-default.voidlinux.org/current/musl"
 )
 
 type builder struct {
 	arch string
+	libc string // "glibc" (default) or "musl"
 }
 
 // New returns the builder for the Void Linux amd64 QEMU CI guest image.
-func New() ostopia.Builder { return builder{arch: "amd64"} }
+func New() ostopia.Builder { return builder{arch: "amd64", libc: "glibc"} }
 
 // NewARM64 returns the builder for the Void Linux arm64 QEMU CI guest image.
-func NewARM64() ostopia.Builder { return builder{arch: "arm64"} }
+func NewARM64() ostopia.Builder { return builder{arch: "arm64", libc: "glibc"} }
+
+// NewMusl returns the builder for the Void Linux musl amd64 QEMU CI guest
+// image.
+func NewMusl() ostopia.Builder { return builder{arch: "amd64", libc: "musl"} }
+
+// NewMuslARM64 returns the builder for the Void Linux musl arm64 QEMU CI
+// guest image.
+func NewMuslARM64() ostopia.Builder { return builder{arch: "arm64", libc: "musl"} }
 
 func (b builder) Spec() image.Spec {
-	return image.Spec{OS: "linux", Distro: "void", Version: "rolling", Arch: b.arch}
+	distro := "void"
+	if b.libc == "musl" {
+		distro = "void-musl"
+	}
+	return image.Spec{OS: "linux", Distro: distro, Version: "rolling", Arch: b.arch}
 }
 
 func (b builder) Aliases() []string {
+	suffix := ""
 	if b.arch == "arm64" {
-		return []string{"void-arm64"}
+		suffix = "-arm64"
 	}
-	return []string{"void"}
+	if b.libc == "musl" {
+		return []string{"void-musl" + suffix}
+	}
+	return []string{"void" + suffix}
 }
 
 func (b builder) Desc() string {
+	if b.libc == "musl" {
+		return "Void Linux musl (" + voidBuild + ")"
+	}
 	return "Void Linux (glibc, " + voidBuild + ")"
 }
 
@@ -93,13 +119,13 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 			DiskFile:   "disk.qcow2",
 		},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildImage(ctx, tc, cfg, b.arch, baseISO, vd)
+			return buildImage(ctx, tc, cfg, b.arch, b.libc, baseISO, vd)
 		},
 	})
 	return nil
 }
 
-func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, arch, baseISO string, vd *ostopia.VersionDir) error {
+func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, arch, libc, baseISO string, vd *ostopia.VersionDir) error {
 	tmpDir, err := os.MkdirTemp("", "void-build-*")
 	if err != nil {
 		return err
@@ -108,6 +134,12 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 
 	diskSize := cfg.ExtraOr("disk-size", "20G")
 	ramMB := cfg.ExtraOr("ram", "4096")
+	if libc == "musl" {
+		// The foreign-arch musl bootstrap pulls a second libc's worth of
+		// package metadata into the installer VM on top of the glibc live
+		// environment, so give it more headroom than the glibc build.
+		ramMB = cfg.ExtraOr("ram", "6144")
+	}
 	cpus := cfg.ExtraOr("cpus", "4")
 
 	// Cross-compile cigocacher (the GOCACHEPROG client) for the guest before
@@ -129,7 +161,7 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 		return fmt.Errorf("creating disk image: %w", err)
 	}
 
-	if err := install(ctx, tc, arch, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus); err != nil {
+	if err := install(ctx, tc, arch, libc, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus); err != nil {
 		return err
 	}
 	if err := verify(ctx, tc, arch, tmpDir, work, ramMB, cpus); err != nil {
@@ -253,7 +285,7 @@ func extractISOBoot(ctx context.Context, tc *buildy.TargetContext, arch, iso, tm
 
 // install boots the Void Linux live ISO, enables temporary root SSH over the
 // serial console, and installs Void Linux onto /dev/vda over SSH.
-func install(ctx context.Context, tc *buildy.TargetContext, arch, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus string) error {
+func install(ctx context.Context, tc *buildy.TargetContext, arch, libc, tmpDir, baseISO, work, kernelPath, initrdPath, cmdline, cacherOut, ramMB, cpus string) error {
 	signer, authorizedKey, err := qemubuild.EphemeralSSHKey()
 	if err != nil {
 		return err
@@ -335,7 +367,8 @@ grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvra
 	if arch == "arm64" {
 		repo = voidRepoARM64
 		xbpsArch = "aarch64"
-		// Void's aarch64 base-system omits a kernel package (unlike x86_64).
+		// Void's aarch64 base-system omits a kernel package (unlike x86_64),
+		// for both glibc and musl.
 		grubPkgs = "linux grub-arm64-efi"
 		grubCfg = `GRUB_DEFAULT=0
 GRUB_TIMEOUT=0
@@ -345,6 +378,17 @@ GRUB_TERMINAL_INPUT="console"
 GRUB_TERMINAL_OUTPUT="console"`
 		gettySvc = "agetty-ttyAMA0"
 		grubInstallCmds = `grub-install --target=arm64-efi --efi-directory=/boot/efi --removable --no-nvram`
+	}
+	if libc == "musl" {
+		// Bootstrap the musl rootfs directly from the glibc live ISO: xbps
+		// installs packages for XBPS_ARCH into the target root regardless of
+		// the installer's own libc. Void publishes the aarch64-musl package
+		// index inside the current/aarch64 repository, so only x86_64-musl
+		// switches to the separate musl repository.
+		if arch == "amd64" {
+			repo = voidRepoMusl
+		}
+		xbpsArch += "-musl"
 	}
 
 	installScript := `
@@ -390,8 +434,11 @@ tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0
 FSTABEOF
 
 sed -i 's/^#TIMEZONE=.*/TIMEZONE="UTC"/' /mnt/etc/rc.conf
-sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /mnt/etc/default/libc-locales
-echo 'LANG=en_US.UTF-8' > /mnt/etc/locale.conf
+# glibc locales configuration; musl does not ship libc-locales.
+if [ -f /mnt/etc/default/libc-locales ]; then
+	sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /mnt/etc/default/libc-locales
+	echo 'LANG=en_US.UTF-8' > /mnt/etc/locale.conf
+fi
 
 # Configure GRUB with a zero timeout and serial console (no gfxterm, since
 # ciguestlet runs QEMU with -nodefaults and no VGA device).
