@@ -64,6 +64,19 @@ func printOCIUsage() {
 func ociClientFromFlags(username, password string, insecureHTTP bool) *oci.Client {
 	u := cmp.Or(username, os.Getenv("OCI_USERNAME"), os.Getenv("GITHUB_ACTOR"))
 	p := cmp.Or(password, os.Getenv("OCI_PASSWORD"), os.Getenv("GITHUB_TOKEN"))
+	if p == "" {
+		// Fall back to the GitHub CLI's stored token (the same credential gh
+		// itself uses), so pushing mirror files from a laptop needs no env
+		// var ceremony.
+		if tok, err := exec.Command("gh", "auth", "token").Output(); err == nil {
+			p = strings.TrimSpace(string(tok))
+			if u == "" {
+				if login, err := exec.Command("gh", "api", "user", "--jq", ".login").Output(); err == nil {
+					u = strings.TrimSpace(string(login))
+				}
+			}
+		}
+	}
 	return &oci.Client{
 		Auth:         oci.Auth{Username: u, Password: p},
 		InsecureHTTP: insecureHTTP,
