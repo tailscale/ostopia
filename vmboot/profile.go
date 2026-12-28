@@ -277,7 +277,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			SmokeCmds:    []string{"uname -a", "df -h /boot"},
 			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
 			QEMUBoot:     BootBIOS,
-			THVKVMBoot:   BootUEFI,
+			THVKVMBoot:   BootBIOS,
 			THVNitro:     BootUEFI,
 			DiskBus:      DiskVirtioSCSI,
 			NICModel:     NICVirtioNet,
