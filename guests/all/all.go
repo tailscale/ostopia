@@ -108,6 +108,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(fuchsia.NewARM64())
 	r.Register(reactos.New())
 	r.Register(redox.New())
+	r.Register(redox.NewDesktop())
 	r.Register(serenity.New())
 }
 

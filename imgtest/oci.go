@@ -584,15 +584,37 @@ func buildQEMUArgs(
 				// DRM/KMS Wayland graphics in VNC.
 				gpuDev = "virtio-vga"
 			}
-			args = append(args, "-device", gpuDev)
-			if !hasRNG {
-				args = append(args, "-device", "virtio-rng-pci")
+			if spec.OS == "redox" {
+				// Redox's consoles render in VGA text mode via vesad, which
+				// virtio-vga does not feed to the VNC display; a standard VGA
+				// adapter shows them. The bootloader bootsplash before the
+				// kernel also only reads keys through BIOS int16, so it needs
+				// the i8042 PS/2 keyboard that -nodefaults removed (VNC input
+				// reaches it; the USB keyboard stays for the running OS).
+				gpuDev = "VGA"
+				args = append(args,
+					"-device", gpuDev,
+					"-device", "i8042",
+				)
+				if !hasRNG {
+					args = append(args, "-device", "virtio-rng-pci")
+				}
+				args = append(args,
+					"-device", "qemu-xhci",
+					"-device", "usb-kbd",
+					"-device", "usb-tablet",
+				)
+			} else {
+				args = append(args, "-device", gpuDev)
+				if !hasRNG {
+					args = append(args, "-device", "virtio-rng-pci")
+				}
+				args = append(args,
+					"-device", "qemu-xhci",
+					"-device", "usb-kbd",
+					"-device", "usb-tablet",
+				)
 			}
-			args = append(args,
-				"-device", "qemu-xhci",
-				"-device", "usb-kbd",
-				"-device", "usb-tablet",
-			)
 		}
 	}
 

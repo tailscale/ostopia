@@ -14,12 +14,14 @@
 // immediately. Use --foreground to skip that, e.g. when testing on Linux.
 //
 // The binary is published prebuilt to
-// ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v1 because it needs
-// a Go tree with GOOS=redox support, which is not public. It builds as a
-// standalone module (this package plus poweroff's main.go) with the redox Go
-// worktree:
+// ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v2 so image builds
+// do not need to compile a Go tree. It needs the GOOS=redox Go port at
+// https://github.com/bradfitz/go/tree/bradfitz/redox (commit 8bccdba6d6) and
+// builds as a standalone module (this package plus poweroff's main.go):
 //
-//	export GOROOT=<redox-go-worktree> GOTOOLCHAIN=local
+//	git clone -b bradfitz/redox https://github.com/bradfitz/go redox-go
+//	cd redox-go/src && ./make.bash
+//	export GOROOT=$PWD/../redox-go GOTOOLCHAIN=local
 //	cd <module-dir> && GOOS=redox GOARCH=amd64 $GOROOT/bin/go mod tidy
 //	GOOS=redox GOARCH=amd64 $GOROOT/bin/go build -trimpath -o cisshd ./cisshd
 package main
@@ -177,11 +179,12 @@ func handleConn(nc net.Conn, cfg *ssh.ServerConfig, shell string) {
 func handleSession(ch ssh.Channel, requests <-chan *ssh.Request, shell string) {
 	defer ch.Close()
 
-	hasPTY := false
 	for req := range requests {
 		switch req.Type {
 		case "pty-req":
-			hasPTY = true
+			// There is no real pty behind this (Redox's ptyd is not wired up
+			// to Go yet), but cisshd emulates the line discipline itself, so
+			// accepting the request keeps terminal clients happy.
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
@@ -200,14 +203,14 @@ func handleSession(ch ssh.Channel, requests <-chan *ssh.Request, shell string) {
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
-			code := runCmd(ch, shell, payload.Command, false)
+			code := runCmd(ch, shell, payload.Command)
 			sendExitStatus(ch, code)
 			return
 		case "shell":
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
-			code := runCmd(ch, shell, "", hasPTY)
+			code := runCmd(ch, shell, "")
 			sendExitStatus(ch, code)
 			return
 		default:
@@ -218,7 +221,7 @@ func handleSession(ch ssh.Channel, requests <-chan *ssh.Request, shell string) {
 	}
 }
 
-func runCmd(ch ssh.Channel, shell, command string, interactivePTY bool) uint32 {
+func runCmd(ch ssh.Channel, shell, command string) uint32 {
 	proc, err := startChild(shell, command)
 	if err != nil {
 		_, _ = fmt.Fprintf(ch.Stderr(), "cisshd: start %s: %v\r\n", shell, err)
@@ -254,7 +257,9 @@ func runCmd(ch ssh.Channel, shell, command string, interactivePTY bool) uint32 {
 	}
 	wg.Add(2)
 	go pumpOut(stdout, ch)
-	if interactivePTY {
+	if command == "" {
+		// Shell sessions are interactive, and bash prints its prompt to
+		// stderr, so stderr belongs in the same stream.
 		go pumpOut(stderr, ch)
 	} else {
 		go pumpOut(stderr, ch.Stderr())
@@ -262,23 +267,32 @@ func runCmd(ch ssh.Channel, shell, command string, interactivePTY bool) uint32 {
 
 	go func() {
 		defer stdin.Close()
-		if !interactivePTY {
-			_, _ = io.Copy(stdin, ch)
+		if command != "" {
+			// exec sessions get the bytes as-is except CR, which SSH
+			// terminals append to every line and shells choke on.
+			_, _ = io.Copy(stdin, &crStripper{rd: ch})
 			return
 		}
-		// Interactive PTY mode: translate CR to CRLF, echo typed characters
-		// (since the shell over pipes does not echo), and handle
-		// backspace/Ctrl-C. Redox has no pty(7) equivalent, so this emulates
-		// the line discipline in front of the shell's stdin.
+		// Shell sessions: Redox has no pty(7) the shell can use, so emulate
+		// the line discipline in front of the shell's stdin: echo typed
+		// characters (piped shells do not echo), turn Enter into a bare LF
+		// for the shell while echoing CRLF, and handle backspace and Ctrl-C.
 		var line []byte
+		var lastCR bool
 		buf := make([]byte, 256)
 		for {
 			n, err := ch.Read(buf)
 			for _, b := range buf[:n] {
+				if b == '\n' && lastCR {
+					// A LF right after the CR of the same Enter keypress.
+					lastCR = false
+					continue
+				}
+				lastCR = b == '\r'
 				switch b {
 				case '\r', '\n':
 					_ = writeCh(ch, []byte("\r\n"))
-					line = append(line, '\r', '\n')
+					line = append(line, '\n')
 					if _, werr := stdin.Write(line); werr != nil {
 						return
 					}
@@ -308,6 +322,23 @@ func runCmd(ch ssh.Channel, shell, command string, interactivePTY bool) uint32 {
 
 	wg.Wait()
 	return proc.Wait()
+}
+
+// crStripper drops carriage returns so \r\n line endings from SSH terminals
+// reach the program as \n.
+type crStripper struct {
+	rd io.Reader
+}
+
+func (s *crStripper) Read(p []byte) (int, error) {
+	n, err := s.rd.Read(p)
+	out := p[:0]
+	for _, b := range p[:n] {
+		if b != '\r' {
+			out = append(out, b)
+		}
+	}
+	return len(out), err
 }
 
 func sendExitStatus(ch ssh.Channel, code uint32) {

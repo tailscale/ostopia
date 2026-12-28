@@ -326,17 +326,24 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 		}, true
 	case "redox":
 		// The nightly's uutils cat crashes, so smoke commands avoid it.
+		ramMB := 2048
+		desktop := false
+		if spec.Distro == "desktop" {
+			ramMB = 4096
+			desktop = true
+		}
 		return Profile{
 			SSHUser:     "root",
 			SSHPassword: "admin",
 			PoweroffCmd: "poweroff",
-			RAMMB:       2048,
+			RAMMB:       ramMB,
 			CPUs:        4,
 			SmokeCmds:   []string{"uname -a", "git --version"},
 			Backends:    []Backend{BackendQEMU},
 			QEMUBoot:    BootBIOS,
 			DiskBus:     DiskIDE,
 			NICModel:    NICE1000,
+			Desktop:     desktop,
 		}, true
 	case "aix":
 		return Profile{

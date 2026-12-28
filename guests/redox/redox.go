@@ -1,12 +1,12 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Package redox builds a Redox OS 0.9.0 (server) amd64 QCOW2 image from the
-// upstream nightly server disk image.
+// Package redox builds Redox OS 0.9.0 amd64 QCOW2 images (server and desktop)
+// from the upstream nightly disk images.
 //
 // Upstream ships no SSH server and Redox's own package tooling is unreachable
 // from CI (static.redox-os.org sits behind a Cloudflare bot challenge that
-// blocks datacenter IPs), so the builder mirrors the base image and two small
+// blocks datacenter IPs), so the builder mirrors the base images and two small
 // GOOS=redox helpers to ghcr.io and injects them into the image's RedoxFS
 // partition offline:
 //
@@ -14,9 +14,10 @@
 //	          injected /usr/lib/init.d/20_sshd so it comes up on every boot
 //	poweroff  asks the kernel for an ACPI S5 shutdown via /scheme/sys/kstop
 //
-// The binaries are cross-compiled with the GOOS=redox Go toolchain and pushed
-// as prebuilt artifacts so image builds do not require a custom Go tree; see
-// the cisshd package for the build recipe.
+// The binaries are cross-compiled with the GOOS=redox Go toolchain
+// (https://github.com/bradfitz/go/tree/bradfitz/redox) and pushed as prebuilt
+// artifacts so image builds do not need to compile a Go tree; see the cisshd
+// package for the build recipe.
 //
 // File injection goes through redoxfs-inject (guests/redox/inject.rs), a small
 // Rust tool built in Docker against the pinned redoxfs commit, which opens the
@@ -37,21 +38,27 @@ import (
 	"github.com/tailscale/ostopia/qemubuild"
 )
 
-// The upstream nightly this image is pinned to: Redox's build server image
-// from 2026-12-25 (build 631). The 0.9.0-era netstack could not serve inbound
-// TCP connections (accepted sockets never delivered data to userspace), which
-// was fixed upstream during 2026; anything older than this cannot host SSH.
+// The upstream nightlies these images are pinned to: Redox's build server
+// images from 2026-12-25 (build 631). The 0.9.0-era netstack could not serve
+// inbound TCP connections (accepted sockets never delivered data to
+// userspace), which was fixed upstream during 2026; anything older than this
+// cannot host SSH.
 const (
-	nightlyDate    = "2026-12-25"
-	nightlyBuild   = "631"
-	baseZSTName    = "redox_server_x86_64_" + nightlyDate + "_" + nightlyBuild + "_harddrive.img.zst"
-	baseZSTSHA256  = "4677560127d5fae49d815485e36bc24afbe0ae49f17ec3281853a4ef3c6c2193"
-	baseImageRef   = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-server-nightly-" + nightlyDate + "-" + nightlyBuild
-	cisshdRef      = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v1"
-	cisshdSHA256   = "28e9d301a8da062370eedcd5d669de3ebd14b14d02fc0ec81e6bb2a83d6c9612"
+	nightlyDate  = "2026-12-25"
+	nightlyBuild = "631"
+	redoxVersion = "0.9.0"
+
+	serverZSTName    = "redox_server_x86_64_" + nightlyDate + "_" + nightlyBuild + "_harddrive.img.zst"
+	serverZSTSHA256  = "4677560127d5fae49d815485e36bc24afbe0ae49f17ec3281853a4ef3c6c2193"
+	serverImageRef   = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-server-nightly-" + nightlyDate + "-" + nightlyBuild
+	desktopZSTName   = "redox_desktop_x86_64_" + nightlyDate + "_" + nightlyBuild + "_harddrive.img.zst"
+	desktopZSTSHA256 = "81fc1c5a02189acb0e7e66710e1d5ad5ec40414495f497c3547e017ef6e00c59"
+	desktopImageRef  = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-desktop-nightly-" + nightlyDate + "-" + nightlyBuild
+
+	cisshdRef      = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v2"
+	cisshdSHA256   = "cb24e6b1b70e8fdf11dffc704f31564f65cfeec8dc9d333d66aed8914f870513"
 	poweroffRef    = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-poweroff-v1"
 	poweroffSHA256 = "19aae73fa60276529a219acfdb28bfa434b17d845a020f2e261896b553468cdc"
-	redoxVersion   = "0.9.0"
 )
 
 //go:embed Dockerfile.inject
@@ -72,33 +79,68 @@ var injectRS []byte
 // itself with --worker so this line returns immediately.
 const initdSSHD = "/usr/bin/cisshd --listen=0.0.0.0:22 --user=root --password=admin --shell=/usr/bin/bash --host-key=/tmp/cisshd_host_ed25519"
 
-var spec = image.Spec{OS: "redox", Version: redoxVersion, Arch: "amd64"}
+// variant describes one Redox image flavor (server or desktop).
+type variant struct {
+	name       string // "server" or "desktop", as upstream names the images
+	spec       image.Spec
+	baseZST    string
+	baseSHA256 string
+	baseRef    string
+}
 
-type builder struct{}
+var (
+	serverVariant = variant{
+		name:       "server",
+		spec:       image.Spec{OS: "redox", Version: redoxVersion, Arch: "amd64"},
+		baseZST:    serverZSTName,
+		baseSHA256: serverZSTSHA256,
+		baseRef:    serverImageRef,
+	}
+	desktopVariant = variant{
+		name:       "desktop",
+		spec:       image.Spec{OS: "redox", Distro: "desktop", Version: redoxVersion, Arch: "amd64"},
+		baseZST:    desktopZSTName,
+		baseSHA256: desktopZSTSHA256,
+		baseRef:    desktopImageRef,
+	}
+)
 
-// New returns the builder for the Redox OS 0.9.0 (amd64) image.
-func New() ostopia.Builder { return builder{} }
+type builder struct{ v variant }
 
-func (builder) Spec() image.Spec  { return spec }
-func (builder) Aliases() []string { return []string{"redox"} }
-func (builder) Desc() string {
-	return "Redox OS " + redoxVersion + " server (nightly " + nightlyDate + ", build " + nightlyBuild + ")"
+// New returns the builder for the Redox OS 0.9.0 server (amd64) image.
+func New() ostopia.Builder { return builder{serverVariant} }
+
+// NewDesktop returns the builder for the Redox OS 0.9.0 desktop (amd64) image,
+// which boots into the orbital graphical login.
+func NewDesktop() ostopia.Builder { return builder{desktopVariant} }
+
+func (b builder) Spec() image.Spec { return b.v.spec }
+
+func (b builder) Aliases() []string {
+	if b.v.name == "desktop" {
+		return []string{"redox-desktop"}
+	}
+	return []string{"redox"}
+}
+
+func (b builder) Desc() string {
+	return "Redox OS " + redoxVersion + " " + b.v.name + " (nightly " + nightlyDate + ", build " + nightlyBuild + ")"
 }
 
 func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 	cacheDir := filepath.Join(cfg.CacheRoot, "redox-image", nightlyDate+"-"+nightlyBuild)
-	baseZST := filepath.Join(cacheDir, baseZSTName)
+	baseZST := filepath.Join(cacheDir, b.v.baseZST)
 	cisshdPath := filepath.Join(cacheDir, "cisshd")
 	poweroffPath := filepath.Join(cacheDir, "poweroff")
 
 	qemubuild.RegisterLifecycle(bd, cfg, qemubuild.LifecycleSpec{
-		Spec:         spec,
+		Spec:         b.v.spec,
 		RequiredBins: []string{"zstd", "docker"},
 		Downloads: []ostopia.DownloadSpec{
 			{
 				Dest:   baseZST,
-				OCIRef: baseImageRef,
-				SHA256: baseZSTSHA256,
+				OCIRef: b.v.baseRef,
+				SHA256: b.v.baseSHA256,
 			},
 			{
 				Dest:   cisshdPath,
@@ -112,7 +154,7 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 			},
 		},
 		Manifest: ostopia.ManifestSpec{
-			Spec:       spec,
+			Spec:       b.v.spec,
 			Hypervisor: image.HypervisorQEMU,
 			DiskFile:   "disk.qcow2",
 		},

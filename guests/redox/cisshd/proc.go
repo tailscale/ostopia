@@ -17,7 +17,9 @@ type childProc struct {
 }
 
 // startChild launches the shell for one SSH session. With command set it runs
-// `shell -c command`; otherwise it starts an interactive shell.
+// `shell -c command`; otherwise it starts an interactive shell (-i), since the
+// shell's stdin is a pipe rather than a tty and bash would otherwise run
+// non-interactively with no prompt.
 func startChild(shell, command string) (*childProc, error) {
 	// Redox's init starts services with a minimal environment, and bash needs
 	// PATH to find anything, so always provide one.
@@ -28,7 +30,7 @@ func startChild(shell, command string) (*childProc, error) {
 	if command != "" {
 		cmd = exec.Command(shell, "-c", command)
 	} else {
-		cmd = exec.Command(shell)
+		cmd = exec.Command(shell, "-i")
 	}
 	cmd.Env = env
 
