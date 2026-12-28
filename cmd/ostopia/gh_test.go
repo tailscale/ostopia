@@ -5,7 +5,10 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tailscale/ostopia/guests/all"
@@ -62,4 +65,81 @@ func TestFindMissingGHCRBuilds(t *testing.T) {
 	if !slices.Equal(gotPresent, wantPresent) {
 		t.Errorf("present = %v, want %v", gotPresent, wantPresent)
 	}
+}
+
+// TestWorkflowImageChoicesMatchRegistry verifies that both workflow_dispatch
+// image choice lists stay in sync with the registered public GHCR images.
+func TestWorkflowImageChoicesMatchRegistry(t *testing.T) {
+	reg := all.NewRegistry(nil)
+	specs := selectPublicGHCRSpecs(reg, image.Filter{})
+	want := make([]string, len(specs))
+	for i, s := range specs {
+		want[i] = s.ID()
+	}
+	slices.Sort(want)
+
+	for _, wf := range []struct {
+		file     string
+		allowAll bool
+	}{
+		{"build-image.yml", false},
+		{"promote-image.yml", true},
+	} {
+		path := filepath.Join("..", "..", ".github", "workflows", wf.file)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		got := parseWorkflowImageOptions(string(b))
+		if wf.allowAll {
+			got = slices.DeleteFunc(got, func(s string) bool { return s == "all" })
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			var missing, extra []string
+			for _, id := range want {
+				if !slices.Contains(got, id) {
+					missing = append(missing, id)
+				}
+			}
+			for _, id := range got {
+				if !slices.Contains(want, id) {
+					extra = append(extra, id)
+				}
+			}
+			t.Errorf("%s image options out of sync with public GHCR registry: missing=%v extra=%v", wf.file, missing, extra)
+		}
+	}
+}
+
+// parseWorkflowImageOptions extracts the list items under inputs.image.options
+// from a GitHub Actions workflow YAML file.
+func parseWorkflowImageOptions(yaml string) []string {
+	var out []string
+	inImage := false
+	inOptions := false
+	for line := range strings.SplitSeq(yaml, "\n") {
+		if strings.HasPrefix(line, "      image:") {
+			inImage = true
+			continue
+		}
+		if inImage && !inOptions {
+			if strings.HasPrefix(line, "        options:") {
+				inOptions = true
+				continue
+			}
+			if len(line) > 0 && !strings.HasPrefix(line, "        ") {
+				inImage = false
+			}
+			continue
+		}
+		if inOptions {
+			if rest, ok := strings.CutPrefix(line, "          - "); ok {
+				out = append(out, strings.TrimSpace(rest))
+			} else if strings.TrimSpace(line) != "" {
+				break
+			}
+		}
+	}
+	return out
 }

@@ -40,6 +40,8 @@ on:
           - linux-nixos-26.11-arm64
           - linux-void-rolling-amd64
           - linux-void-rolling-arm64
+          - linux-void-musl-rolling-amd64
+          - linux-void-musl-rolling-arm64
           - linux-openwrt-25.12-amd64
           - linux-openwrt-25.12-arm64
           - linux-ubuntu-24.04-amd64
