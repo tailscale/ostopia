@@ -154,8 +154,12 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NitroSandboxError: nitroErr,
 		}, true
 	case "openbsd":
+		qemuBoot := BootBIOS
+		thvKVM := BootBIOS
 		nitroErr := "NitroBoot reports nothing to boot (MBR-only image without ESP)"
 		if spec.Arch == "arm64" {
+			qemuBoot = BootUEFI
+			thvKVM = BootUEFI
 			nitroErr = "arm64 NitroBoot.efi not yet built/verified on brarmtro"
 		}
 		return Profile{
@@ -166,8 +170,8 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			CPUs:              2,
 			SmokeCmds:         []string{"uname -a", "df -h /"},
 			Backends:          []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:          BootBIOS,
-			THVKVMBoot:        BootBIOS,
+			QEMUBoot:          qemuBoot,
+			THVKVMBoot:        thvKVM,
 			THVNitro:          BootUEFI,
 			DiskBus:           DiskVirtioBlk,
 			NICModel:          NICVirtioNet,
@@ -479,7 +483,9 @@ func linuxProfile(spec image.Spec) Profile {
 		user = "void"
 		poweroff = "sudo poweroff"
 	case "rocky":
-		thvKVM = BootBIOS
+		if spec.Arch != "arm64" {
+			thvKVM = BootBIOS
+		}
 	case "debian-desktop":
 		user = "debian"
 		ramMB = 4096
