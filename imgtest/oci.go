@@ -480,6 +480,13 @@ func buildQEMUArgs(
 	}
 
 	_, machine, cpu := qemu.BootDefaultsForArch(spec.Arch)
+	if spec.OS == "redox" {
+		// Redox's ided (PCI IDE) driver is broken on the 0.9.0 nightlies:
+		// the root filesystem mounts but the boot stalls before services
+		// start. It boots fine on q35, where the same -drive if=ide lands
+		// on the ich9 AHCI controller instead.
+		machine = strings.Replace(machine, "type=pc,", "type=q35,", 1)
+	}
 	if spec.OS == "android" {
 		machine += ",vmport=off"
 	}

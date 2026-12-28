@@ -1,0 +1,12 @@
+[package]
+name = "redoxfs-inject"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "redoxfs-inject"
+path = "src/main.rs"
+
+[dependencies]
+redoxfs = { git = "https://github.com/redox-os/redoxfs", rev = "b59677627c93b808969853a2059937ce867258df", default-features = false, features = ["std"] }
+redox_syscall = "0.7.3"

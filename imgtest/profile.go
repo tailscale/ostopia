@@ -324,6 +324,20 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NICModel:    NICVirtioNet,
 			KernelArgs:  kargs,
 		}, true
+	case "redox":
+		// The nightly's uutils cat crashes, so smoke commands avoid it.
+		return Profile{
+			SSHUser:     "root",
+			SSHPassword: "admin",
+			PoweroffCmd: "poweroff",
+			RAMMB:       2048,
+			CPUs:        4,
+			SmokeCmds:   []string{"uname -a", "git --version"},
+			Backends:    []Backend{BackendQEMU},
+			QEMUBoot:    BootBIOS,
+			DiskBus:     DiskIDE,
+			NICModel:    NICE1000,
+		}, true
 	case "aix":
 		return Profile{
 			SSHUser:     "root",

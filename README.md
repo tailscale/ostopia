@@ -9,7 +9,7 @@ Tailscale client issues on different systems (e.g.
 [Linux DNS](https://tailscale.com/blog/sisyphean-dns-client-linux)), where we
 often need [GUI desktop support](#gui).
 
-OStopia currently includes definitions for 67 guest images, 52 of which are
+OStopia currently includes definitions for 68 guest images, 52 of which are
 [pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
 can serve cached byte ranges on demand from
 [guestnet](https://pkg.go.dev/github.com/tailscale/tb/guestnet).
@@ -86,6 +86,7 @@ Virtualization.framework.
 * [SerenityOS](https://serenityos.org/): amd64
 * [Plan 9](https://9p.io/plan9/) ([blog](https://tailscale.com/blog/plan9-port)): [9legacy](https://github.com/rsc/plan9) (386), [9front](https://9front.org/) (amd64)
 * [ReactOS 0.4.16](https://reactos.org/): 386
+* [Redox OS](https://redox-os.org/) 0.9.0 (server): amd64
 * [Debian](https://www.debian.org/) [GNU/Hurd](https://www.gnu.org/software/hurd/) 2025: amd64
 
 [^qemu]: Runs only under QEMU TCG emulation (no KVM available for this
