@@ -289,7 +289,9 @@ func bootTHV(
 		return nil, fmt.Errorf("thv-nitro does not support --gui; use --backend=thv-kvm or --backend=qemu")
 	}
 	displaySock := ""
-	if wantGUI {
+	if wantGUI || (!nitro && spec.OS == "android") {
+		// Android requires a display device (/dev/dri/card0) for SurfaceFlinger
+		// even when booting headless, matching QEMU's always-on virtio-vga.
 		displaySock = opts.DisplaySocket
 		if displaySock == "" {
 			displaySock = filepath.Join(tmpDir, "thv-display.sock")

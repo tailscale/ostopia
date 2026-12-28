@@ -287,7 +287,12 @@ func dialAndRunChecks(
 		if ctx.Err() != nil {
 			return fmt.Errorf("SSH not ready before timeout (last error: %v)", lastErr)
 		}
-		nc, err := dialFn(ctx)
+		// Bound each dial attempt to 2s so guestnet's gVisor TCP stack does not
+		// sit in a single long exponential SYN backoff (2s, 6s, 14s, 30s, 62s)
+		// after pre-seeded ARP while the guest is still booting.
+		dctx, cancelDial := context.WithTimeout(ctx, 2*time.Second)
+		nc, err := dialFn(dctx)
+		cancelDial()
 		if err == nil {
 			_ = nc.SetDeadline(time.Now().Add(handshakeTimeout))
 			c, chans, reqs, serr := ssh.NewClientConn(nc, "guest:22", sshCfg)
