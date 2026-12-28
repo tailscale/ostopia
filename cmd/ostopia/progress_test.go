@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tailscale/ostopia/imgtest"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/vmboot"
 )
 
 func TestSanitizeConsoleLine(t *testing.T) {
@@ -39,7 +39,7 @@ func TestBootProgressDrawAndErase(t *testing.T) {
 		tty:       true,
 		startTime: time.Now(),
 		label:     "freebsd-15.2-amd64",
-		backend:   imgtest.BackendQEMU,
+		backend:   vmboot.BackendQEMU,
 		phase:     "waiting for SSH...",
 		stopCh:    make(chan struct{}),
 		doneCh:    make(chan struct{}),

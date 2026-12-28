@@ -10,17 +10,14 @@ import (
 	"errors"
 
 	"github.com/tailscale/ostopia/image"
+	"github.com/tailscale/ostopia/vmboot"
 	"github.com/tailscale/tb/guestbd"
 )
 
-func runFirecracker(context.Context, *image.Image, Profile, Options, *Result, func(string, ...any)) error {
+func runFirecracker(context.Context, *image.Image, vmboot.Profile, Options, *Result, func(string, ...any)) error {
 	return errors.New("firecracker backend is only supported on Linux")
 }
 
-func runTHV(context.Context, *image.Image, string, guestbd.BaseImageSource, Profile, Options, bool, *Result, func(string, ...any)) error {
+func runTHV(context.Context, *image.Image, string, guestbd.BaseImageSource, vmboot.Profile, Options, bool, *Result, func(string, ...any)) error {
 	return errors.New("thv backend is only supported on Linux")
-}
-
-func bootTHV(context.Context, image.Spec, *image.Image, guestbd.BaseImageSource, int, *BootHooks, Profile, Options, bool, func(string, ...any)) (*RunningVM, error) {
-	return nil, errors.New("thv backend is only supported on Linux")
 }

@@ -15,12 +15,13 @@ import (
 
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/qemubuild"
+	"github.com/tailscale/ostopia/vmboot"
 	"github.com/tailscale/ostopia/vmm/qemu"
 	"github.com/tailscale/tb/guestbd"
 )
 
-func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof Profile, opts Options, res *Result, logf func(string, ...any)) error {
-	tmpDir, err := shortSocketTempDir("ost-test-qemu-")
+func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof vmboot.Profile, opts Options, res *Result, logf func(string, ...any)) error {
+	tmpDir, err := vmboot.ShortSocketTempDir("ost-test-qemu-")
 	if err != nil {
 		return err
 	}
@@ -42,7 +43,7 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guest
 			src = beRec.Source()
 		}
 		nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
-		cleanupBD, err := startGuestBDUnix(nbdSock, src)
+		cleanupBD, err := vmboot.StartGuestBDUnix(nbdSock, src)
 		if err != nil {
 			return err
 		}
@@ -74,7 +75,7 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guest
 		return fmt.Errorf("%s", qemu.InstallHint(bin))
 	}
 
-	args := buildQEMUArgs(res.Spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog, opts)
+	args := vmboot.BuildQEMUArgs(res.Spec, img, prof, overlay, diskDriveArg, ideDriveArg, sshPort, serialLog, opts.Options)
 
 	start := time.Now()
 	var qemuOut bytes.Buffer
@@ -110,11 +111,11 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guest
 			select {
 			case qerr := <-exited:
 				exited <- qerr
-				err = formatQEMUEarlyExit(qerr, qemuOut.String())
+				err = vmboot.FormatQEMUEarlyExit(qerr, qemuOut.String())
 			default:
 			}
 		}
-		res.SerialTail = readSerialTail(serialLog, 2048)
+		res.SerialTail = vmboot.ReadSerialTail(serialLog, 2048)
 		if res.SerialTail != "" {
 			logf("serial tail:\n%s", res.SerialTail)
 		}

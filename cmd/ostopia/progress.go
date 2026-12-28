@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/tailscale/ostopia/image"
-	"github.com/tailscale/ostopia/imgtest"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/vmboot"
 )
 
 const bootProgressConsoleLines = 8
@@ -34,7 +34,7 @@ type bootProgress struct {
 
 	mu          sync.Mutex
 	label       string
-	backend     imgtest.Backend
+	backend     vmboot.Backend
 	phase       string
 	lazy        *oci.LazyDisk
 	serialPath  string
@@ -69,9 +69,9 @@ func newBootProgress(out *os.File, label string, enabled bool) *bootProgress {
 	return bp
 }
 
-// Hooks returns [imgtest.BootHooks] wired into bp.
-func (bp *bootProgress) Hooks() *imgtest.BootHooks {
-	return &imgtest.BootHooks{
+// Hooks returns [vmboot.BootHooks] wired into bp.
+func (bp *bootProgress) Hooks() *vmboot.BootHooks {
+	return &vmboot.BootHooks{
 		OnSpec: func(spec image.Spec) {
 			bp.mu.Lock()
 			if id := spec.ID(); id != "" {
@@ -79,7 +79,7 @@ func (bp *bootProgress) Hooks() *imgtest.BootHooks {
 			}
 			bp.mu.Unlock()
 		},
-		OnBackend: func(be imgtest.Backend) {
+		OnBackend: func(be vmboot.Backend) {
 			bp.mu.Lock()
 			bp.backend = be
 			bp.mu.Unlock()

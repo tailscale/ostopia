@@ -5,7 +5,6 @@ package imgtest
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -109,16 +108,3 @@ func (r *recordingBaseImage) ReadAt(p []byte, off int64) (int, error) {
 // BaseImageKey returns nil so guestbd always reads through this recording
 // wrapper instead of reusing an unrecorded cached state.
 func (r *recordingBaseImage) BaseImageKey() any { return nil }
-
-func startGuestBDUnix(sockPath string, src guestbd.BaseImageSource) (cleanup func(), err error) {
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		return nil, fmt.Errorf("listening NBD unix socket: %w", err)
-	}
-	srv := guestbd.NewServer(src)
-	go func() { _ = srv.Serve(ln) }()
-	return func() {
-		srv.Close()
-		ln.Close()
-	}, nil
-}

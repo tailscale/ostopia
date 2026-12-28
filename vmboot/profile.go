@@ -1,7 +1,7 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-package imgtest
+package vmboot
 
 import (
 	"slices"
@@ -87,7 +87,8 @@ func (p Profile) SupportsBackend(be Backend) bool {
 	return slices.Contains(p.Backends, be)
 }
 
-func (p Profile) sshAuthMethods() []ssh.AuthMethod {
+// SSHAuthMethods returns the SSH authentication methods configured for p.
+func (p Profile) SSHAuthMethods() []ssh.AuthMethod {
 	if p.SSHSigner != nil {
 		return []ssh.AuthMethod{ssh.PublicKeys(p.SSHSigner)}
 	}

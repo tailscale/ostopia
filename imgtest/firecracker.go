@@ -17,11 +17,12 @@ import (
 	"time"
 
 	"github.com/tailscale/ostopia/image"
+	"github.com/tailscale/ostopia/vmboot"
 	"github.com/tailscale/ostopia/vmm/qemu"
 	"github.com/tailscale/tb/guestnet"
 )
 
-func runFirecracker(ctx context.Context, img *image.Image, prof Profile, opts Options, res *Result, logf func(string, ...any)) error {
+func runFirecracker(ctx context.Context, img *image.Image, prof vmboot.Profile, opts Options, res *Result, logf func(string, ...any)) error {
 	if img.Kernel == "" {
 		return fmt.Errorf("firecracker requires a direct-boot kernel in %s", res.ImageDir)
 	}
@@ -39,7 +40,7 @@ func runFirecracker(ctx context.Context, img *image.Image, prof Profile, opts Op
 		return fmt.Errorf("converting disk.qcow2 to raw for firecracker: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 
-	tapName, cleanupTAP, err := createEphemeralTAP(ctx)
+	tapName, cleanupTAP, err := vmboot.CreateEphemeralTAP(ctx)
 	if err != nil {
 		return fmt.Errorf("creating TAP for firecracker: %w", err)
 	}
@@ -125,7 +126,7 @@ func runFirecracker(ctx context.Context, img *image.Image, prof Profile, opts Op
 	}, prof, res, logf)
 	if err != nil {
 		_ = cmd.Process.Kill()
-		res.SerialTail = readSerialTail(serialLog, 2048)
+		res.SerialTail = vmboot.ReadSerialTail(serialLog, 2048)
 		return err
 	}
 	return nil

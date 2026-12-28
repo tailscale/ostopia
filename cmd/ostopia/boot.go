@@ -17,8 +17,8 @@ import (
 
 	"github.com/tailscale/ostopia"
 	"github.com/tailscale/ostopia/image"
-	"github.com/tailscale/ostopia/imgtest"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/vmboot"
 )
 
 func runBoot(reg *ostopia.Registry, args []string) error {
@@ -64,16 +64,16 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		return nil
 	}
 
-	var backends []imgtest.Backend
+	var backends []vmboot.Backend
 	if *backendFlag != "" {
-		be, err := imgtest.ParseBackend(*backendFlag)
+		be, err := vmboot.ParseBackend(*backendFlag)
 		if err != nil {
 			return err
 		}
-		backends = []imgtest.Backend{be}
+		backends = []vmboot.Backend{be}
 	}
 
-	var target imgtest.BootTarget
+	var target vmboot.BootTarget
 	target.SSHPort = *sshPort
 	switch {
 	case *imageDir != "":
@@ -124,7 +124,7 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		}
 	}
 
-	opts := imgtest.Options{
+	opts := vmboot.Options{
 		Backends:      backends,
 		Timeout:       *timeout,
 		QEMUBin:       *qemuBin,
@@ -155,7 +155,7 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	vm, err := imgtest.Boot(ctx, target, opts)
+	vm, err := vmboot.Boot(ctx, target, opts)
 	if err != nil {
 		if bp != nil {
 			bp.Finish(false)
@@ -186,7 +186,7 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	if vm.DisplaySocket != "" {
 		fmt.Fprintf(os.Stderr, "    Display: unix://%s (yardparty deskipc)\n", vm.DisplaySocket)
 	}
-	if *vnc != "" && vm.Backend == imgtest.BackendQEMU {
+	if *vnc != "" && vm.Backend == vmboot.BackendQEMU {
 		fmt.Fprintf(os.Stderr, "    VNC: %s\n", *vnc)
 	}
 

@@ -29,8 +29,8 @@ import (
 
 	"github.com/tailscale/ostopia"
 	"github.com/tailscale/ostopia/image"
-	"github.com/tailscale/ostopia/imgtest"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/vmboot"
 	"github.com/tailscale/ostopia/vmm/qemu"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/net/websocket"
@@ -138,25 +138,25 @@ type webCatalogResponse struct {
 }
 
 type webVMInfo struct {
-	ID          string `json:"id"`
-	ImageID     string `json:"imageID"`
-	Arch        string `json:"arch"`
-	Emulated    bool   `json:"emulated"`
-	GUI         bool   `json:"gui"`
-	HasDisplay  bool   `json:"hasDisplay"`
-	HasSerial   bool   `json:"hasSerial"`
+	ID           string `json:"id"`
+	ImageID      string `json:"imageID"`
+	Arch         string `json:"arch"`
+	Emulated     bool   `json:"emulated"`
+	GUI          bool   `json:"gui"`
+	HasDisplay   bool   `json:"hasDisplay"`
+	HasSerial    bool   `json:"hasSerial"`
 	State        string `json:"state"` // "booting", "ready", "error", "stopping"
 	Phase        string `json:"phase"`
 	BootProgress int    `json:"bootProgress,omitempty"`
 	Error        string `json:"error,omitempty"`
-	OCIStats    string `json:"ociStats,omitempty"`
-	SSHPort     int    `json:"sshPort,omitempty"`
-	SSHUser     string `json:"sshUser,omitempty"`
-	SSHPassword string `json:"sshPassword,omitempty"`
-	VNCPassword string `json:"vncPassword,omitempty"`
-	BootToSSHMs int64  `json:"bootToSSHMs,omitempty"`
-	VNCReady    bool   `json:"vncReady"`
-	CreatedAt   int64  `json:"createdAt"`
+	OCIStats     string `json:"ociStats,omitempty"`
+	SSHPort      int    `json:"sshPort,omitempty"`
+	SSHUser      string `json:"sshUser,omitempty"`
+	SSHPassword  string `json:"sshPassword,omitempty"`
+	VNCPassword  string `json:"vncPassword,omitempty"`
+	BootToSSHMs  int64  `json:"bootToSSHMs,omitempty"`
+	VNCReady     bool   `json:"vncReady"`
+	CreatedAt    int64  `json:"createdAt"`
 }
 
 type webSSEEvent struct {
@@ -194,7 +194,7 @@ type webVM struct {
 	bootMs   int64
 	vncReady bool
 	lazy     *oci.LazyDisk
-	running  *imgtest.RunningVM
+	running  *vmboot.RunningVM
 	closed   bool
 
 	serialLines []string
@@ -305,7 +305,7 @@ func buildWebCatalog(
 		if spec.Arch == hostArch {
 			hasNative[groupKey{spec.OS, spec.Distro, spec.Version}] = true
 		}
-		prof, _ := imgtest.ProfileFor(spec)
+		prof, _ := vmboot.ProfileFor(spec)
 		desktop := prof.Desktop
 		hasDisplay := spec.Arch != "s390x" && spec.Arch != "ppc64" && spec.Arch != "riscv64"
 		candidates = append(candidates, webCatalogItem{
@@ -494,7 +494,7 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 	}
 
 	var (
-		target     imgtest.BootTarget
+		target     vmboot.BootTarget
 		spec       image.Spec
 		hasSpec    bool
 		imageID    string
@@ -516,7 +516,7 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		imageID = spec.ID()
 		arch = spec.Arch
 		hasDisplay = spec.Arch != "s390x" && spec.Arch != "ppc64" && spec.Arch != "riscv64"
-		if prof, ok := imgtest.ProfileFor(spec); ok {
+		if prof, ok := vmboot.ProfileFor(spec); ok {
 			vncPass = prof.VNCPassword
 			hasSerial = !prof.NoSerial
 		}
@@ -620,7 +620,7 @@ func resolveWebOCIRef(
 		stableRefs.Arch.String(), unstableRefs.Arch.String())
 }
 
-func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec image.Spec, hasSpec bool) {
+func (s *webServer) runVMLifecycle(vm *webVM, target vmboot.BootTarget, spec image.Spec, hasSpec bool) {
 	defer close(vm.doneCh)
 
 	if target.ImageDir == "" && target.OCIRef == "" && hasSpec {
@@ -661,13 +661,13 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 		})
 	}
 
-	target.Hooks = &imgtest.BootHooks{
+	target.Hooks = &vmboot.BootHooks{
 		OnSpec: func(spec image.Spec) {
 			vm.mu.Lock()
 			vm.imageID = spec.ID()
 			vm.arch = spec.Arch
 			vm.emulated = isArchEmulatedOnHost(spec.Arch)
-			if prof, ok := imgtest.ProfileFor(spec); ok {
+			if prof, ok := vmboot.ProfileFor(spec); ok {
 				if prof.VNCPassword != "" {
 					vm.vncPass = prof.VNCPassword
 				}
@@ -707,11 +707,11 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 		},
 	}
 
-	backends := []imgtest.Backend{imgtest.BackendQEMU}
+	backends := []vmboot.Backend{vmboot.BackendQEMU}
 	if spec.OS == "macos" {
-		backends = []imgtest.Backend{imgtest.BackendMantsana}
+		backends = []vmboot.Backend{vmboot.BackendMantsana}
 	}
-	opts := imgtest.Options{
+	opts := vmboot.Options{
 		Backends:    backends,
 		Timeout:     s.timeout,
 		QEMUBin:     s.qemuBin,
@@ -724,7 +724,7 @@ func (s *webServer) runVMLifecycle(vm *webVM, target imgtest.BootTarget, spec im
 		opts.VNC = "unix:" + vm.vncSock
 	}
 
-	rvm, err := imgtest.Boot(vm.bootCtx, target, opts)
+	rvm, err := vmboot.Boot(vm.bootCtx, target, opts)
 	if err != nil {
 		close(stopTail)
 		vm.mu.Lock()
@@ -807,25 +807,25 @@ func (vm *webVM) info() webVMInfo {
 
 func (vm *webVM) infoLocked() webVMInfo {
 	return webVMInfo{
-		ID:          vm.id,
-		ImageID:     vm.imageID,
-		Arch:        vm.arch,
-		Emulated:    vm.emulated,
-		GUI:         vm.gui,
-		HasDisplay:  vm.hasDisplay,
-		HasSerial:   vm.hasSerial,
+		ID:           vm.id,
+		ImageID:      vm.imageID,
+		Arch:         vm.arch,
+		Emulated:     vm.emulated,
+		GUI:          vm.gui,
+		HasDisplay:   vm.hasDisplay,
+		HasSerial:    vm.hasSerial,
 		State:        vm.state,
 		Phase:        vm.phase,
 		BootProgress: vm.bootPct,
 		Error:        vm.errMsg,
-		OCIStats:    vm.ociStats,
-		SSHPort:     vm.sshPort,
-		SSHUser:     vm.sshUser,
-		SSHPassword: vm.sshPass,
-		VNCPassword: vm.vncPass,
-		BootToSSHMs: vm.bootMs,
-		VNCReady:    vm.vncReady,
-		CreatedAt:   vm.createdAt,
+		OCIStats:     vm.ociStats,
+		SSHPort:      vm.sshPort,
+		SSHUser:      vm.sshUser,
+		SSHPassword:  vm.sshPass,
+		VNCPassword:  vm.vncPass,
+		BootToSSHMs:  vm.bootMs,
+		VNCReady:     vm.vncReady,
+		CreatedAt:    vm.createdAt,
 	}
 }
 

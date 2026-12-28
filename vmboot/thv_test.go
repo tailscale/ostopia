@@ -3,7 +3,7 @@
 
 //go:build linux
 
-package imgtest
+package vmboot
 
 import (
 	"os"
@@ -29,7 +29,7 @@ func TestBuildTHVArgsGUI(t *testing.T) {
 	img := &image.Image{Disk: "/tmp/disk.qcow2"}
 
 	// Headless boot must not pass --display or oem_strings.
-	headless := buildTHVArgs(spec, img, prof, Options{FirmwareDir: fwDir}, false, BootUEFI, "/tmp/nbd.sock", "tap0", "/tmp/ser.log", "")
+	headless := BuildTHVArgs(spec, img, prof, Options{FirmwareDir: fwDir}, false, BootUEFI, "/tmp/nbd.sock", "tap0", "/tmp/ser.log", "")
 	if slices.Contains(headless, "--display") {
 		t.Errorf("headless args unexpectedly contain --display: %v", headless)
 	}
@@ -38,7 +38,7 @@ func TestBuildTHVArgsGUI(t *testing.T) {
 	}
 
 	// GUI boot must pass SMBIOS Type 11 OEM string and yardparty --display socket.
-	guiArgs := buildTHVArgs(spec, img, prof, Options{
+	guiArgs := BuildTHVArgs(spec, img, prof, Options{
 		FirmwareDir:   fwDir,
 		GUI:           true,
 		DisplayWidth:  1920,
@@ -58,7 +58,7 @@ func TestBuildTHVArgsGUI(t *testing.T) {
 	ubSpec := image.Spec{OS: "linux", Distro: "ubuntu", Version: "26.04", Arch: "amd64"}
 	ubProf, _ := ProfileFor(ubSpec)
 	ubImg := &image.Image{Disk: "/tmp/disk.qcow2", Kernel: "/tmp/vmlinux"}
-	ubGUI := buildTHVArgs(ubSpec, ubImg, ubProf, Options{GUI: true}, false, BootDirectKernel, "/tmp/nbd.sock", "tap0", "/tmp/ser.log", "/tmp/yp.sock")
+	ubGUI := BuildTHVArgs(ubSpec, ubImg, ubProf, Options{GUI: true}, false, BootDirectKernel, "/tmp/nbd.sock", "tap0", "/tmp/ser.log", "/tmp/yp.sock")
 	if got := argValue(ubGUI, "--platform"); strings.Contains(got, "pci=off") {
 		t.Errorf("GUI direct-kernel --platform kept pci=off: %q", got)
 	}

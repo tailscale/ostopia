@@ -19,6 +19,7 @@ import (
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/imgtest"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/vmboot"
 )
 
 func runTest(reg *ostopia.Registry, args []string) error {
@@ -47,13 +48,13 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		return err
 	}
 
-	var backends []imgtest.Backend
+	var backends []vmboot.Backend
 	if *backendsFlag != "" {
 		for s := range strings.SplitSeq(*backendsFlag, ",") {
 			if strings.TrimSpace(s) == "" {
 				continue
 			}
-			b, err := imgtest.ParseBackend(s)
+			b, err := vmboot.ParseBackend(s)
 			if err != nil {
 				return err
 			}
@@ -62,19 +63,21 @@ func runTest(reg *ostopia.Registry, args []string) error {
 	}
 
 	opts := imgtest.Options{
-		Backends:          backends,
-		Timeout:           *timeout,
-		QEMUBin:           *qemuBin,
-		FirecrackerBin:    *firecrackerBin,
-		THVBin:            *thvBin,
-		FirmwareDir:       *firmwareDir,
+		Options: vmboot.Options{
+			Backends:       backends,
+			Timeout:        *timeout,
+			QEMUBin:        *qemuBin,
+			FirecrackerBin: *firecrackerBin,
+			THVBin:         *thvBin,
+			FirmwareDir:    *firmwareDir,
+			OCICacheDir:    *ociCacheDir,
+			OCIArch:        *arch,
+			GUI:            *gui,
+			Verbose:        *verbose,
+			LogWriter:      os.Stderr,
+		},
 		ExtraCmds:         extraCmds,
 		RecordBootExtents: *recordBootExtents,
-		OCICacheDir:       *ociCacheDir,
-		OCIArch:           *arch,
-		GUI:               *gui,
-		Verbose:           *verbose,
-		LogWriter:         os.Stderr,
 	}
 
 	outRoot := *outputRoot
