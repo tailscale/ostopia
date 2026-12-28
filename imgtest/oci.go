@@ -484,8 +484,10 @@ func buildQEMUArgs(
 		// Redox's ided (PCI IDE) driver is broken on the 0.9.0 nightlies:
 		// the root filesystem mounts but the boot stalls before services
 		// start. It boots fine on q35, where the same -drive if=ide lands
-		// on the ich9 AHCI controller instead.
-		machine = strings.Replace(machine, "type=pc,", "type=q35,", 1)
+		// on the ich9 AHCI controller instead. Disabling vmport turns off
+		// QEMU's vmmouse so VNC pointer events flow through q35's built-in
+		// PS/2 mouse to Redox's ps2d driver.
+		machine = strings.Replace(machine, "type=pc,", "type=q35,", 1) + ",vmport=off"
 	}
 	if spec.OS == "android" {
 		machine += ",vmport=off"
@@ -585,17 +587,13 @@ func buildQEMUArgs(
 				gpuDev = "virtio-vga"
 			}
 			if spec.OS == "redox" {
-				// Redox's consoles render in VGA text mode via vesad, which
-				// virtio-vga does not feed to the VNC display; a standard VGA
-				// adapter shows them. Input stays on the i8042's PS/2 keyboard
-				// and mouse (the bootloader bootsplash only reads keys through
-				// BIOS int16, and Redox's USB stack never delivered the
-				// usb-tablet pointer or keys reliably while pegging a CPU).
-				gpuDev = "VGA"
-				args = append(args,
-					"-device", gpuDev,
-					"-device", "i8042",
-				)
+				// Redox renders its framebuffer via VBE/vesad on standard VGA
+				// (virtio-vga does not work). Keyboard and mouse use q35's
+				// built-in i8042 PS/2 controller (adding a second -device
+				// i8042 duplicates the controller and breaks input, and Redox's
+				// usbhidd does not scale usb-tablet coordinates to the display
+				// while spinning a CPU).
+				args = append(args, "-device", "VGA")
 				if !hasRNG {
 					args = append(args, "-device", "virtio-rng-pci")
 				}

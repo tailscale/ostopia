@@ -179,12 +179,14 @@ func handleConn(nc net.Conn, cfg *ssh.ServerConfig, shell string) {
 func handleSession(ch ssh.Channel, requests <-chan *ssh.Request, shell string) {
 	defer ch.Close()
 
+	hasPTY := false
 	for req := range requests {
 		switch req.Type {
 		case "pty-req":
 			// There is no real pty behind this (Redox's ptyd is not wired up
 			// to Go yet), but cisshd emulates the line discipline itself, so
 			// accepting the request keeps terminal clients happy.
+			hasPTY = true
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
@@ -203,14 +205,14 @@ func handleSession(ch ssh.Channel, requests <-chan *ssh.Request, shell string) {
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
-			code := runCmd(ch, shell, payload.Command)
+			code := runCmd(ch, shell, payload.Command, hasPTY)
 			sendExitStatus(ch, code)
 			return
 		case "shell":
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
-			code := runCmd(ch, shell, "")
+			code := runCmd(ch, shell, "", true)
 			sendExitStatus(ch, code)
 			return
 		default:
@@ -221,7 +223,7 @@ func handleSession(ch ssh.Channel, requests <-chan *ssh.Request, shell string) {
 	}
 }
 
-func runCmd(ch ssh.Channel, shell, command string) uint32 {
+func runCmd(ch ssh.Channel, shell, command string, interactive bool) uint32 {
 	proc, err := startChild(shell, command)
 	if err != nil {
 		_, _ = fmt.Fprintf(ch.Stderr(), "cisshd: start %s: %v\r\n", shell, err)
@@ -232,9 +234,9 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 	stderr := proc.Stderr()
 
 	// One lock serializes every write to the client, whether it comes from
-	// the pumps, the line discipline's echo, or a log line. Terminals expect
-	// CRLF line endings and there is no tty to translate for us, so the
-	// program's output goes through crlfWriter (ONLCR).
+	// the pumps or the line discipline's echo. Interactive sessions expect
+	// CRLF line endings (ONLCR) because there is no tty between the shell and
+	// the SSH client, while non-PTY exec sessions pass bytes through raw.
 	var outMu sync.Mutex
 	writeCh := func(p []byte) error {
 		outMu.Lock()
@@ -248,8 +250,14 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 		_, err := ch.Stderr().Write(p)
 		return err
 	}
-	stdoutW := &crlfWriter{w: writeCh}
-	stderrW := &crlfWriter{w: writeErr}
+	var stdoutW, stderrW io.Writer
+	if interactive {
+		stdoutW = &crlfWriter{w: writeCh}
+		stderrW = &crlfWriter{w: writeErr}
+	} else {
+		stdoutW = rawWriter{w: writeCh}
+		stderrW = rawWriter{w: writeErr}
+	}
 
 	var wg sync.WaitGroup
 	pumpOut := func(src io.Reader, dst io.Writer) {
@@ -269,9 +277,9 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 	}
 	wg.Add(2)
 	go pumpOut(stdout, stdoutW)
-	if command == "" {
-		// Shell sessions are interactive, and bash prints its prompt to
-		// stderr, so stderr belongs in the same stream.
+	if command == "" || interactive {
+		// Interactive sessions merge stderr into the main stream so prompts
+		// and errors render in order on the terminal.
 		go pumpOut(stderr, stdoutW)
 	} else {
 		go pumpOut(stderr, stderrW)
@@ -280,9 +288,11 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 	go func() {
 		defer stdin.Close()
 		if command != "" {
-			// exec sessions get the bytes as-is except CR, which SSH
-			// terminals append to every line and shells choke on.
-			_, _ = io.Copy(stdin, &crStripper{rd: ch})
+			if interactive {
+				_, _ = io.Copy(stdin, &crStripper{rd: ch})
+			} else {
+				_, _ = io.Copy(stdin, ch)
+			}
 			return
 		}
 		// Shell sessions: Redox has no pty(7) the shell can use, so emulate
@@ -336,6 +346,18 @@ func runCmd(ch ssh.Channel, shell, command string) uint32 {
 	return proc.Wait()
 }
 
+// rawWriter adapts an error-returning write callback to io.Writer.
+type rawWriter struct {
+	w func([]byte) error
+}
+
+func (r rawWriter) Write(p []byte) (int, error) {
+	if err := r.w(p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 // crStripper drops carriage returns so \r\n line endings from SSH terminals
 // reach the program as \n.
 type crStripper struct {
@@ -356,25 +378,24 @@ func (s *crStripper) Read(p []byte) (int, error) {
 // crlfWriter translates LF to CRLF like a terminal's ONLCR, since there is no
 // tty between the program and the SSH client.
 type crlfWriter struct {
-	w func([]byte) error
+	w      func([]byte) error
+	lastCR bool
 }
 
 func (w *crlfWriter) Write(p []byte) (int, error) {
-	for i, b := range p {
-		if b == '\n' && (i == 0 || p[i-1] != '\r') {
-			if err := w.w(p[:i]); err != nil {
-				return i, err
-			}
-			if err := w.w([]byte("\r\n")); err != nil {
-				return i, err
-			}
-			p = p[i+1:]
-			_, err := w.Write(p)
-			return i + 2 + len(p), err
+	out := make([]byte, 0, len(p)+16)
+	for _, b := range p {
+		if b == '\n' && !w.lastCR {
+			out = append(out, '\r', '\n')
+		} else {
+			out = append(out, b)
 		}
+		w.lastCR = b == '\r'
 	}
-	err := w.w(p)
-	return len(p), err
+	if err := w.w(out); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 func sendExitStatus(ch ssh.Channel, code uint32) {

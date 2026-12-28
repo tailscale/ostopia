@@ -25,6 +25,7 @@
 package redox
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"fmt"
@@ -56,7 +57,7 @@ const (
 	desktopImageRef  = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-desktop-nightly-" + nightlyDate + "-" + nightlyBuild
 
 	cisshdRef      = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-cisshd-v3"
-	cisshdSHA256   = "2268fcd3cab3f4dd1a380056b8a373149e7696c0c5ffe223f4a23627caf5510d"
+	cisshdSHA256   = "f5d389b014a5adaa6ec347bd85651174e722f6ff7f10157c57ba2f11693329ac"
 	poweroffRef    = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-poweroff-v1"
 	poweroffSHA256 = "19aae73fa60276529a219acfdb28bfa434b17d845a020f2e261896b553468cdc"
 )
@@ -267,6 +268,11 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, baseZST, cisshdPa
 		return fmt.Errorf("setting root password: %w", err)
 	}
 
+	tc.Logf("patching BIOS bootloader to auto-select the best video mode...")
+	if err := patchBootloaderAutoBoot(rawDisk); err != nil {
+		return fmt.Errorf("patching BIOS bootloader: %w", err)
+	}
+
 	tc.Logf("compacting zstd qcow2 -> %s", outQCOW2)
 	if err := qemubuild.CompactQCOW2(ctx, tc, rawDisk, outQCOW2); err != nil {
 		return fmt.Errorf("compacting disk image: %w", err)
@@ -285,4 +291,51 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	return os.WriteFile(dst, b, mode)
+}
+
+// patchBootloaderAutoBoot patches the BIOS bootloader partition (GPT partition
+// 1, sectors 34..2048) so it automatically confirms the default best video
+// mode instead of blocking forever on a keyboard press when a VGA display is
+// attached.
+//
+// In redox-os/bootloader's asm/x86-unknown-none/thunk.asm, the four real-mode
+// BIOS interrupt stubs sit back-to-back as:
+//
+//	cd 10 c3  ; int 0x10; ret
+//	cd 13 c3  ; int 0x13; ret
+//	cd 15 c3  ; int 0x15; ret
+//	cd 16 c3  ; int 0x16; ret  (keyboard read used by select_mode)
+//
+// Replacing `int 0x16` (cd 16) with `mov ah, 0x1c` (b4 1c) makes get_key
+// immediately return the Enter scan code (0x1C), so GUI boots skip the mode
+// prompt and come up hands-free.
+func patchBootloaderAutoBoot(rawDisk string) error {
+	const (
+		biosPartOffset = 34 * 512
+		biosPartSize   = 2014 * 512
+	)
+	orig := []byte{0xcd, 0x10, 0xc3, 0xcd, 0x13, 0xc3, 0xcd, 0x15, 0xc3, 0xcd, 0x16, 0xc3}
+	patched := []byte{0xcd, 0x10, 0xc3, 0xcd, 0x13, 0xc3, 0xcd, 0x15, 0xc3, 0xb4, 0x1c, 0xc3}
+
+	f, err := os.OpenFile(rawDisk, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	buf := make([]byte, biosPartSize)
+	if _, err := f.ReadAt(buf, biosPartOffset); err != nil {
+		return fmt.Errorf("reading BIOS partition: %w", err)
+	}
+	idx := bytes.Index(buf, orig)
+	if idx < 0 {
+		return fmt.Errorf("BIOS thunk16 signature not found in sectors 34..2048")
+	}
+	if bytes.Index(buf[idx+1:], orig) >= 0 {
+		return fmt.Errorf("BIOS thunk16 signature matched more than once")
+	}
+	if _, err := f.WriteAt(patched, biosPartOffset+int64(idx)); err != nil {
+		return fmt.Errorf("writing patched thunk16: %w", err)
+	}
+	return nil
 }
