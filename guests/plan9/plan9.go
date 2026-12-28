@@ -38,6 +38,9 @@ import (
 //go:embed multiboot.patch
 var multibootPatch []byte
 
+//go:embed msix.patch
+var msixPatch []byte
+
 const (
 	// isoName and isoSHA256 pin the 2018-11-30 Plan 9 GCE ISO used by the Go
 	// project's Plan 9 builders (decompressed SHA-1
@@ -212,7 +215,9 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	// built kernel back out in phase 3, as a tar archive on a raw disk. It is
 	// the guest's second SCSI disk, /dev/sd01.
 	xferDisk := filepath.Join(tmpDir, "xfer.raw")
-	if err := writeOverlayTar(ctx, xferDisk, rscTarball, multibootPatch, cicheckPath, tc.Logf); err != nil {
+	kernelPatch := append(append([]byte(nil), multibootPatch...), '\n')
+	kernelPatch = append(kernelPatch, msixPatch...)
+	if err := writeOverlayTar(ctx, xferDisk, rscTarball, kernelPatch, cicheckPath, tc.Logf); err != nil {
 		return err
 	}
 	xferArgs := []string{
@@ -542,12 +547,13 @@ func phase3Kernel(ctx context.Context, tc *buildy.TargetContext, tmpDir, ramMB, 
 		"echo 'nousbboot=1' >>/n/9fat/plan9.ini",
 		"echo '*nousbprobe=1' >>/n/9fat/plan9.ini",
 		// Write the kernel and plan9.ini for booting with QEMU's -kernel to
-		// /tmp/export for the transfer disk. That plan9.ini also needs the
-		// partition table that 9load adds to the kernel's configuration.
+		// /tmp/export for the transfer disk. Drop *nomp=1 (added by the
+		// installer) so APIC/MSI-X interrupts work under Nitro Sandboxes, and
+		// append the partition table that 9load normally adds.
 		"mkdir -p /tmp/export",
 		"cp /386/9pccpuf /tmp/export/9pccpuf",
 		"x=`{cat '#ec/sd00part'}",
-		"{cat /n/9fat/plan9.ini; echo 'sd00part='^$\"x} >/tmp/export/plan9.ini",
+		"{grep -v '^\\*nomp=' /n/9fat/plan9.ini; echo 'sd00part='^$\"x} >/tmp/export/plan9.ini",
 		// Update disk device references and unmount 9fat.
 		"sed s/sd00/sd00/ /n/9fat/plan9.ini >/tmp/plan9.ini",
 		"mv /tmp/plan9.ini /n/9fat/plan9.ini",

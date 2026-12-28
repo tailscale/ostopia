@@ -1,0 +1,194 @@
+This patch to the 9legacy pc kernel (as in rsc/plan9) adds MSI-X support for
+PCI functions with no INTx pin, such as AWS Nitro Sandbox's VirtIO 1.0 devices:
+
+- mp.c: enable MSI-X for PCI functions with PciINTP == 0, assigning the same
+  APIC vector to every MSI-X table entry because the Nitro Hypervisor raises a
+  fixed entry per queue regardless of the queue's msix vector register.
+- sdvirtio10.c, ethervirtio10.c: point queues at MSI-X entry 0 and skip the
+  legacy ISR check when MSI-X is active.
+- sdvirtio10.c: stop queue probing at cfg->nqueues so probing beyond num_queues
+  does not reprogram the last real queue on devices that ignore out-of-range
+  queue_select writes.
+
+--- a/sys/src/9/pc/ethervirtio10.c
++++ b/sys/src/9/pc/ethervirtio10.c
+@@ -196,6 +196,8 @@
+ 	ulong	feat[2];
+ 	int	nqueue;
+
++	int	msix;
++
+ 	/* virtioether has 3 queues: rx, tx and ctl */
+ 	Vqueue	queue[3];
+ };
+@@ -439,7 +441,7 @@
+
+ 	edev = arg;
+ 	ctlr = edev->ctlr;
+-	if(*ctlr->isr & 1){
++	if(ctlr->msix || (*ctlr->isr & 1)){
+ 		for(i = 0; i < ctlr->nqueue; i++){
+ 			q = &ctlr->queue[i];
+ 			if(vhasroom(q)){
+@@ -450,6 +452,17 @@
+ 	}
+ }
+
++/* has mpintrenable put the function on MSI-X? then route all sources to entry 0 */
++static int
++vmsix(Pcidev *p)
++{
++	int cap;
++
++	if((cap = pcicap(p, PciCapMSIX)) == -1)
++		return 0;
++	return (pcicfgr16(p, cap+2) & 0x8000) != 0;
++}
++
+ static void
+ attach(Ether* edev)
+ {
+@@ -468,6 +481,8 @@
+ 	/* enable the queues */
+ 	for(i = 0; i < ctlr->nqueue; i++){
+ 		ctlr->cfg->queuesel = i;
++		if(ctlr->msix)
++			ctlr->cfg->queuemsixvect = 0;
+ 		ctlr->cfg->queueenable = 1;
+ 	}
+
+@@ -779,6 +794,7 @@
+
+ 	pcisetbme(ctlr->pcidev);
+ 	intrenable(edev->irq, interrupt, edev, edev->tbdf, edev->name);
++	ctlr->msix = vmsix(ctlr->pcidev);
+
+ 	return 0;
+ }
+--- a/sys/src/9/pc/mp.c
++++ b/sys/src/9/pc/mp.c
+@@ -845,11 +845,58 @@
+ 	return vno;
+ }
+
++/*
++ * MSI-X for a PCI function that has no INTx pin (such as the Nitro
++ * Hypervisor's virtio functions, which are MSI-X only). Every table entry
++ * gets the same fresh edge-triggered APIC vector, so the interrupt works
++ * whichever entry a source uses: the Nitro Hypervisor raises a fixed entry
++ * per virtio queue, regardless of the queue's msix vector register.
++ */
++static int
++mpmsixenable(Vctl* v)
++{
++	Pcidev *p;
++	int bir, cap, ctl, i, n, vno;
++	ulong dst, off, pa, *t;
++
++	if(BUSTYPE(v->tbdf) != BusPCI || (p = pcimatchtbdf(v->tbdf)) == nil)
++		return -1;
++	if(pcicfgr8(p, PciINTP) != 0 || (cap = pcicap(p, PciCapMSIX)) == -1)
++		return -1;
++	ctl = pcicfgr16(p, cap+2);
++	off = pcicfgr32(p, cap+4);
++	bir = off & 7;
++	if(bir >= nelem(p->mem) || (pa = p->mem[bir].bar & ~0xF) == 0)
++		return -1;
++	n = (ctl & 0x7FF) + 1;
++	if((t = vmap(pa + (off & ~7), 16*n)) == nil)
++		return -1;
++	vno = VectorAPIC + (incref(&mpvnoref)-1)*8;
++	if(vno > MaxVectorAPIC)
++		return -1;
++	dst = 0xFEE00000 | (mpintrcpu()<<12);	/* physical destination */
++	for(i = 0; i < n; i++){
++		t[4*i+0] = dst;
++		t[4*i+1] = 0;
++		t[4*i+2] = vno;			/* fixed, edge */
++		t[4*i+3] = 0;			/* unmasked */
++	}
++	pcicfgw16(p, PciPCR, pcicfgr16(p, PciPCR) | 0x400);	/* INTx off */
++	pcicfgw16(p, cap+2, (ctl & ~0x4000) | 0x8000);		/* enable, unmask */
++	v->isr = lapicisr;
++	v->eoi = lapiceoi;
++	iprint("%s: msi-x vector %d (%d entries)\n", v->name, vno, n);
++	return vno;
++}
++
+ int
+ mpintrenable(Vctl* v)
+ {
+ 	int irq, tbdf, vno;
+
++	if((vno = mpmsixenable(v)) != -1)
++		return vno;
++
+ 	/*
+ 	 * If the bus is known, try it.
+ 	 * BUSUNKNOWN is given both by [E]ISA devices and by
+--- a/sys/src/9/pc/sdvirtio10.c
++++ b/sys/src/9/pc/sdvirtio10.c
+@@ -178,6 +178,8 @@
+ 	u8int	*notify;
+ 	u32int	notifyoffmult;
+
++	int	msix;
++
+ 	Vdev	*next;
+ };
+
+@@ -335,7 +337,12 @@
+ 		cfg->drvfeat = 0;
+ 		cfg->status |= FeaturesOk;
+
+-		for(i=0; i<nelem(vd->queue); i++){
++		/*
++		 * Stop at num_queues: a device may ignore a queue_select
++		 * beyond it (the Nitro Hypervisor does), and then this
++		 * would reprogram the last queue.
++		 */
++		for(i=0; i<nelem(vd->queue) && i<cfg->nqueues; i++){
+ 			cfg->queuesel = i;
+ 			n = cfg->queuesize;
+ 			if(n == 0 || (n & (n-1)) != 0)
+@@ -403,7 +410,7 @@
+ {
+ 	Vdev *vd = arg;
+
+-	if(vd->isr[0] & 1)
++	if(vd->msix || (vd->isr[0] & 1))
+ 		vqinterrupt(vd->queue[vd->typ == TypSCSI ? 2 : 0]);
+ }
+
+@@ -689,6 +696,17 @@
+
+ SDifc sdvirtio10ifc;
+
++/* has mpintrenable put the function on MSI-X? then route all sources to entry 0 */
++static int
++vmsix(Pcidev *p)
++{
++	int cap;
++
++	if((cap = pcicap(p, PciCapMSIX)) == -1)
++		return 0;
++	return (pcicfgr16(p, cap+2) & 0x8000) != 0;
++}
++
+ static int
+ vioenable(SDev *sd)
+ {
+@@ -700,10 +718,13 @@
+ 	pcisetbme(vd->pci);
+ 	snprint(name, sizeof(name), "%s (%s)", sd->name, sd->ifc->name);
+ 	intrenable(vd->pci->intl, viointerrupt, vd, vd->pci->tbdf, name);
++	vd->msix = vmsix(vd->pci);
+ 	coherence();
+
+ 	for(i = 0; i < vd->nqueue; i++){
+ 		vd->cfg->queuesel = i;
++		if(vd->msix)
++			vd->cfg->queuemsixvect = 0;
+ 		vd->cfg->queueenable = 1;
+ 	}
+ 	vd->cfg->status |= DriverOk;

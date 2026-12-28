@@ -156,7 +156,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 		if spec.Arch == "arm64" {
 			qemuBoot = BootUEFI
 			thvKVM = BootUEFI
-			nitroErr = "panics in pci_probe_device/pci_enumerate_bus during arm64 Nitro boot (ddb>)"
+			nitroErr = "upstream OpenBSD 8.0 arm64 acpipci_iort_map_msi() reads pci2 struct device as acpipci_softc under Nitro's 3-tier PCIe switch (ppb2) and crashes to ddb>"
 		}
 		return Profile{
 			SSHUser:           "openbsd",
@@ -225,66 +225,61 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "plan9":
 		bus := DiskVirtioSCSI
 		smoke := []string{"/386/bin/cicheck"}
-		nitroOK := false
-		nitroErr := "9legacy stalls after 'i8042: kbdinit can't read ccc' on thv-nitro"
 		if spec.Distro == "9front" {
 			bus = DiskVirtioBlk
 			smoke = []string{"/amd64/bin/cicheck"}
-			nitroOK = true
-			nitroErr = ""
 		}
 		return Profile{
-			SSHUser:           "glenda",
-			SSHPassword:       "glenda123",
-			PoweroffCmd:       "fshalt",
-			RAMMB:             2048,
-			CPUs:              2,
-			SmokeCmds:         smoke,
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:          BootMultiboot1,
-			THVKVMBoot:        BootMultiboot1,
-			THVNitro:          BootMultiboot1,
-			DiskBus:           bus,
-			NICModel:          NICVirtioNet,
-			Desktop:           true,
-			NitroSandbox:      nitroOK,
-			NitroSandboxError: nitroErr,
+			SSHUser:      "glenda",
+			SSHPassword:  "glenda123",
+			PoweroffCmd:  "fshalt",
+			RAMMB:        2048,
+			CPUs:         2,
+			SmokeCmds:    smoke,
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootMultiboot1,
+			THVKVMBoot:   BootMultiboot1,
+			THVNitro:     BootMultiboot1,
+			DiskBus:      bus,
+			NICModel:     NICVirtioNet,
+			Desktop:      true,
+			NitroSandbox: true,
 		}, true
 	case "android":
 		return Profile{
-			SSHUser:           "android",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "reboot -p",
-			RAMMB:             4096,
-			CPUs:              4,
-			SmokeCmds:         []string{"uname -a", "getprop ro.build.version.release"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:          BootDirectKernel,
-			THVKVMBoot:        BootDirectKernel,
-			THVNitro:          BootDirectKernel,
-			DiskBus:           DiskVirtioBlk,
-			NICModel:          NICVirtioNet,
-			KernelArgs:        "ROOT=/dev/vda MESA_LLVMPIPE=1 VULKAN=pastel SETUPWIZARD=0 console=ttyS0,115200 androidboot.selinux=permissive audit=0 edd=off",
-			NitroGPU:          true,
-			Desktop:           true,
-			NitroSandboxError: "Android enters autosuspend at ~46s before SSH comes up on thv-nitro",
+			SSHUser:      "android",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "reboot -p",
+			RAMMB:        4096,
+			CPUs:         4,
+			SmokeCmds:    []string{"uname -a", "getprop ro.build.version.release"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootDirectKernel,
+			THVKVMBoot:   BootDirectKernel,
+			THVNitro:     BootDirectKernel,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			KernelArgs:   "ROOT=/dev/vda MESA_LLVMPIPE=1 VULKAN=pastel SETUPWIZARD=0 console=ttyS0,115200 androidboot.selinux=permissive audit=0 edd=off",
+			NitroGPU:     true,
+			Desktop:      true,
+			NitroSandbox: true,
 		}, true
 	case "haiku":
 		return Profile{
-			SSHUser:           "user",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "shutdown",
-			RAMMB:             2048,
-			CPUs:              2,
-			SmokeCmds:         []string{"uname -a", "df -h /boot"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:          BootBIOS,
-			THVKVMBoot:        BootUEFI,
-			THVNitro:          BootUEFI,
-			DiskBus:           DiskVirtioSCSI,
-			NICModel:          NICVirtioNet,
-			Desktop:           true,
-			NitroSandboxError: "virtio_scsi interrupt setup failed on thv-nitro (drops to kdebug>)",
+			SSHUser:      "user",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "shutdown",
+			RAMMB:        2048,
+			CPUs:         2,
+			SmokeCmds:    []string{"uname -a", "df -h /boot"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootBIOS,
+			THVKVMBoot:   BootUEFI,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioSCSI,
+			NICModel:     NICVirtioNet,
+			Desktop:      true,
+			NitroSandbox: true,
 		}, true
 	case "hurd":
 		return Profile{
