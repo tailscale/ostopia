@@ -56,7 +56,7 @@ can serve cached byte ranges on demand from
 * [FreeBSD 15.2-RELEASE](https://www.freebsd.org/) ([#63](https://github.com/tailscale/tailscale/issues/63), [#5573](https://github.com/tailscale/tailscale/issues/5573)): amd64, arm64
 * [OpenBSD 8.0](https://www.openbsd.org/) ([#815](https://github.com/tailscale/tailscale/issues/815)): amd64, arm64
 * [NetBSD 11.1](https://www.netbsd.org/): amd64, arm64
-* [DragonFly BSD 6.4.2](https://www.dragonflybsd.org/) ([#697](https://github.com/tailscale/tailscale/issues/697)): amd64
+* [DragonFly BSD 6.4.2](https://www.dragonflybsd.org/): amd64
 
 ### Windows
 
