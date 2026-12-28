@@ -76,6 +76,9 @@ func run(args []string) error {
 	if args[0] == "gh" {
 		return runGH(reg, args[1:])
 	}
+	if args[0] == "stats" {
+		return runStats(reg, args[1:])
+	}
 
 	name := args[0]
 	builder := reg.Lookup(name)

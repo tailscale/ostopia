@@ -5,7 +5,7 @@
 BINARY ?= ostopia
 ENTITLEMENTS := vmm/mantsana/entitlements.plist
 
-.PHONY: build macos test clean
+.PHONY: build macos test check-readme clean
 
 build:
 	go build -o $(BINARY) ./cmd/ostopia
@@ -17,6 +17,9 @@ macos: build
 
 test:
 	go test ./...
+
+check-readme:
+	go run ./cmd/ostopia stats --json --check-ghcr --check-readme=README.md
 
 clean:
 	rm -f $(BINARY)

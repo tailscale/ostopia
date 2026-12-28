@@ -3,85 +3,106 @@
 OStopia is a Go-native build system and library for producing VM images across
 many operating systems, distro versions, and CPU architectures.
 
-It replaces copy-pasted per-OS Makefiles and shell scripts with a single
-composable Go engine (`buildy`), shared QEMU/cloud-init/serial/QMP helpers
-(`qemubuild`), structured multi-arch image labels (`image`), and modular guest
-builders (`guests/*`).
+The purpose is to be base images for Tailscale's CI system (where we want
+images to boot very quickly, like sub-500ms for some of them) and debugging
+Tailscale client issues on different systems (e.g.
+[Linux DNS](https://tailscale.com/blog/sisyphean-dns-client-linux)), where we
+often need [GUI desktop support](#gui).
+
+OStopia currently includes definitions for 69 guest images, 52 of which are
+[pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
+can serve cached byte ranges on demand from
+[guestnet](https://pkg.go.dev/github.com/tailscale/tb/guestnet).
+
+### Linux
+
+* [Alpine 3.25](https://alpinelinux.org/): amd64, arm64
+* [Amazon Linux](https://aws.amazon.com/linux/)
+  * 2023: amd64, arm64
+  * 2027 (Preview): amd64, arm64
+* [Arch Linux](https://archlinux.org/): amd64
+* [Chimera Linux](https://chimera-linux.org/) (musl): amd64, arm64
+* [Debian](https://www.debian.org/)
+  * 12 (bookworm, oldstable)
+    - Server: amd64, arm64
+    - Desktop: amd64, arm64
+  * 13 (trixie, stable)
+    - Server: amd64, arm64
+    - Desktop: amd64, arm64
+  * 14 (forky, testing)
+    - Server: amd64, arm64
+    - Desktop: amd64, arm64
+* [Fedora 45](https://fedoraproject.org/): amd64, arm64
+* [GNU Guix 1.5.0](https://guix.gnu.org/): amd64, arm64
+* [NixOS 26.11](https://nixos.org/): amd64, arm64
+* [OpenWrt 25.12](https://openwrt.org/): amd64, arm64
+* [Rocky Linux 8.10](https://rockylinux.org/): amd64, arm64
+* [Ubuntu](https://ubuntu.com/)
+  * 24.04 (noble): Server, amd64 + arm64
+  * 26.04 (resolute) LTS: Server, amd64 + arm64
+  * 26.04 (resolute) LTS: Desktop, amd64 + arm64
+  * 26.10 (stonking): Desktop, amd64 + arm64
+* [Void Linux](https://voidlinux.org/)
+  * glibc: amd64, arm64
+  * musl: amd64, arm64
+
+### Linux (emulated)
+
+* Debian 13 (trixie) Server: riscv64[^qemu] ([#2119](https://github.com/tailscale/tailscale/issues/2119))
+* Ubuntu 26.04 (resolute) Server: s390x[^qemu] (big-endian bugs e.g. [#23041](https://github.com/tailscale/tailscale/issues/23041) and [#23054](https://github.com/tailscale/tailscale/issues/23054))
+
+### BSD
+
+* [FreeBSD 15.2-RELEASE](https://www.freebsd.org/) ([#63](https://github.com/tailscale/tailscale/issues/63), [#5573](https://github.com/tailscale/tailscale/issues/5573)): amd64, arm64
+* [OpenBSD 8.0](https://www.openbsd.org/) ([#815](https://github.com/tailscale/tailscale/issues/815)): amd64, arm64
+* [NetBSD 11.1](https://www.netbsd.org/): amd64, arm64
+* [DragonFly BSD 6.4.2](https://www.dragonflybsd.org/) ([#697](https://github.com/tailscale/tailscale/issues/697)): amd64
+
+### Windows
+
+* [Server 2022](https://www.microsoft.com/windows-server)[^byo][^snapshot]: amd64
+* [Server 2025](https://www.microsoft.com/windows-server)[^byo][^snapshot]: amd64
+* [Windows 11 Pro](https://www.microsoft.com/windows/windows-11)[^byo]: arm64, work in progress
+* [Windows 11 IoT Enterprise LTSC 2024 eval](https://learn.microsoft.com/windows/iot/iot-enterprise/ltsc/)[^byo]: arm64, work in progress
+
+### macOS
+
+Currently just reusing the [Tart](https://github.com/cirruslabs/tart)
+images and not mirroring themselves again, but `./cmd/ostopia` runs them
+directly using a Go-based program using
+[Code-Hex/vz](https://github.com/Code-Hex/vz), the Go bindings for Apple's
+Virtualization.framework.
+
+* [macOS 15 Sequoia](https://www.apple.com/macos/): arm64
+* [macOS 26 Tahoe](https://www.apple.com/macos/): arm64
+
+### Other systems
+
+* [Android (BlissOS 20.2)](https://blissos.org/): amd64
+* [Google Fuchsia 34](https://fuchsia.dev/): amd64, arm64
+* [Haiku r1beta6](https://www.haiku-os.org/) ([#22937](https://github.com/tailscale/tailscale/issues/22937)): amd64
+* [IBM AIX 7.3](https://www.ibm.com/products/aix)[^byo] ([#11361](https://github.com/tailscale/tailscale/issues/11361)): ppc64
+* [illumos (OmniOS r151060)](https://omnios.org/) ([#697](https://github.com/tailscale/tailscale/issues/697)): amd64
+* [SerenityOS](https://serenityos.org/): amd64
+* [Plan 9](https://9p.io/plan9/) ([blog](https://tailscale.com/blog/plan9-port)): [9legacy](https://github.com/rsc/plan9) (386), [9front](https://9front.org/) (amd64)
+* [ReactOS 0.4.16](https://reactos.org/): 386
+* [Debian](https://www.debian.org/) [GNU/Hurd](https://www.gnu.org/software/hurd/) 2025: amd64
+
+[^qemu]: Runs only under QEMU TCG emulation (no KVM available for this
+  architecture on any host we support).
+
+[^byo]: Builder code only; bring your own install media.
+
+[^snapshot]: Also ships a fast-restore migration snapshot (vm-state.bin) so
+  boots resume from RAM instead of cold booting.
 
 ## Image Labeling (`image.Spec`)
 
 Every image has a structured 4-field identity (`OS`, `Distro`, `Version`,
-`Arch`) with a canonical hyphenated label `<os>[-<distro>][-<version>]-<arch>`:
-
-| Canonical ID | Arch | Short Aliases | Description |
-|---|---|---|---|
-| `linux-ubuntu-24.04-amd64` | `amd64` | `ubuntu-24.04` | Ubuntu 24.04 (noble) kernel + modular component rootfs |
-| `linux-ubuntu-24.04-arm64` | `arm64` | `ubuntu-24.04-arm64` | Ubuntu 24.04 (noble) kernel + modular component rootfs |
-| `linux-ubuntu-26.04-amd64` | `amd64` | `ubuntu`, `ubuntu-26.04`, `linux` | Ubuntu 26.04 (resolute) kernel + modular component rootfs |
-| `linux-ubuntu-26.04-arm64` | `arm64` | `ubuntu-26.04-arm64`, `ubuntu-arm64` | Ubuntu 26.04 (resolute) kernel + modular component rootfs |
-| `linux-ubuntu-26.04-s390x` | `s390x` | `linux-s390x`, `ubuntu-s390x` | Ubuntu 26.04 big-endian QEMU TCG image |
-| `linux-ubuntu-desktop-26.04-amd64` | `amd64` | `ubuntu-desktop`, `ubuntu-desktop-26.04`, `ubuntu-desktop-lts`, `ubuntu-desktop-resolute` | Ubuntu Desktop 26.04 LTS (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-ubuntu-desktop-26.04-arm64` | `arm64` | `ubuntu-desktop-arm64`, `ubuntu-desktop-26.04-arm64`, `ubuntu-desktop-lts-arm64`, `ubuntu-desktop-resolute-arm64` | Ubuntu Desktop 26.04 LTS (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-ubuntu-desktop-26.10-amd64` | `amd64` | `ubuntu-desktop-26.10`, `ubuntu-desktop-stonking` | Ubuntu Desktop 26.10 (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-ubuntu-desktop-26.10-arm64` | `arm64` | `ubuntu-desktop-26.10-arm64`, `ubuntu-desktop-stonking-arm64` | Ubuntu Desktop 26.10 (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-debian-12-amd64` | `amd64` | `debian-12`, `debian-bookworm`, `debian-oldstable` | Debian 12 (bookworm) |
-| `linux-debian-12-arm64` | `arm64` | `debian-12-arm64`, `debian-bookworm-arm64`, `debian-oldstable-arm64` | Debian 12 (bookworm) |
-| `linux-debian-13-amd64` | `amd64` | `debian`, `debian-13`, `debian-trixie`, `debian-stable` | Debian 13 (trixie) |
-| `linux-debian-13-arm64` | `arm64` | `debian-arm64`, `debian-13-arm64`, `debian-trixie-arm64`, `debian-stable-arm64` | Debian 13 (trixie) |
-| `linux-debian-13-riscv64` | `riscv64` | `debian-riscv64`, `debian-13-riscv64`, `debian-trixie-riscv64`, `debian-stable-riscv64` | Debian 13 (trixie) |
-| `linux-debian-14-amd64` | `amd64` | `debian-14`, `debian-forky`, `debian-testing` | Debian 14 (forky) |
-| `linux-debian-14-arm64` | `arm64` | `debian-14-arm64`, `debian-forky-arm64`, `debian-testing-arm64` | Debian 14 (forky) |
-| `linux-debian-desktop-12-amd64` | `amd64` | `debian-desktop-12`, `debian-desktop-bookworm`, `debian-desktop-oldstable` | Debian 12 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-debian-desktop-12-arm64` | `arm64` | `debian-desktop-12-arm64`, `debian-desktop-bookworm-arm64`, `debian-desktop-oldstable-arm64` | Debian 12 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-debian-desktop-13-amd64` | `amd64` | `debian-desktop`, `debian-desktop-13`, `debian-desktop-trixie`, `debian-desktop-stable` | Debian 13 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-debian-desktop-13-arm64` | `arm64` | `debian-desktop-arm64`, `debian-desktop-13-arm64`, `debian-desktop-trixie-arm64`, `debian-desktop-stable-arm64` | Debian 13 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-debian-desktop-14-amd64` | `amd64` | `debian-desktop-14`, `debian-desktop-forky`, `debian-desktop-testing` | Debian 14 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-debian-desktop-14-arm64` | `arm64` | `debian-desktop-14-arm64`, `debian-desktop-forky-arm64`, `debian-desktop-testing-arm64` | Debian 14 Desktop (NetworkManager + GNOME, on-demand `--gui`) |
-| `linux-alpine-3.25-amd64` | `amd64` | `alpine`, `alpine-3.25` | Alpine Linux 3.25 |
-| `linux-alpine-3.25-arm64` | `arm64` | `alpine-arm64`, `alpine-3.25-arm64` | Alpine Linux 3.25 |
-| `linux-amazonlinux-2023-amd64` | `amd64` | `amazonlinux`, `amazonlinux-2023`, `al2023` | Amazon Linux 2023 |
-| `linux-amazonlinux-2023-arm64` | `arm64` | `amazonlinux-arm64`, `amazonlinux-2023-arm64`, `al2023-arm64` | Amazon Linux 2023 |
-| `linux-amazonlinux-2027-amd64` | `amd64` | `amazonlinux-2027`, `al2027` | Amazon Linux 2027 (Preview) |
-| `linux-amazonlinux-2027-arm64` | `arm64` | `amazonlinux-2027-arm64`, `al2027-arm64` | Amazon Linux 2027 (Preview) |
-| `linux-arch-rolling-amd64` | `amd64` | `arch` | Arch Linux |
-| `linux-fedora-45-amd64` | `amd64` | `fedora`, `fedora-45` | Fedora 45 |
-| `linux-fedora-45-arm64` | `arm64` | `fedora-arm64`, `fedora-45-arm64` | Fedora 45 |
-| `linux-rocky-8-amd64` | `amd64` | `rocky-8`, `rocky` | Rocky Linux 8.10 |
-| `linux-rocky-8-arm64` | `arm64` | `rocky-8-arm64`, `rocky-arm64` | Rocky Linux 8.10 |
-| `linux-nixos-26.11-amd64` | `amd64` | `nixos`, `nixos-26.11` | NixOS 26.11 |
-| `linux-nixos-26.11-arm64` | `arm64` | `nixos-arm64`, `nixos-26.11-arm64` | NixOS 26.11 |
-| `linux-guix-1.5.0-amd64` | `amd64` | `guix`, `guix-1.5.0` | GNU Guix 1.5.0 |
-| `linux-guix-1.5.0-arm64` | `arm64` | `guix-arm64`, `guix-1.5.0-arm64` | GNU Guix 1.5.0 |
-| `linux-void-rolling-amd64` | `amd64` | `void` | Void Linux (glibc) |
-| `linux-void-rolling-arm64` | `arm64` | `void-arm64` | Void Linux (glibc) |
-| `linux-void-musl-rolling-amd64` | `amd64` | `void-musl` | Void Linux (musl) |
-| `linux-void-musl-rolling-arm64` | `arm64` | `void-musl-arm64` | Void Linux (musl) |
-| `linux-chimera-rolling-amd64` | `amd64` | `chimera` | Chimera Linux (musl) |
-| `linux-chimera-rolling-arm64` | `arm64` | `chimera-arm64` | Chimera Linux (musl) |
-| `linux-openwrt-25.12-amd64` | `amd64` | `openwrt`, `openwrt-25.12` | OpenWrt 25.12 |
-| `linux-openwrt-25.12-arm64` | `arm64` | `openwrt-arm64`, `openwrt-25.12-arm64` | OpenWrt 25.12 |
-| `windows-server-2022-amd64` | `amd64` | `windows`, `windows-2022` | Windows Server 2022 + migration snapshot |
-| `windows-server-2025-amd64` | `amd64` | `windows-2025` | Windows Server 2025 + migration snapshot |
-| `macos-15-arm64` | `arm64` | `macos-15`, `macos-sequoia`, `sequoia` | macOS 15 (Sequoia, Tart OCI + mantsana) |
-| `macos-26-arm64` | `arm64` | `macos`, `macos-26`, `macos-tahoe`, `tahoe` | macOS 26 (Tahoe, Tart OCI + mantsana) |
-| `freebsd-15.2-amd64` | `amd64` | `freebsd`, `freebsd-15.2` | FreeBSD 15.2-RELEASE |
-| `freebsd-15.2-arm64` | `arm64` | `freebsd-arm64`, `freebsd-15.2-arm64` | FreeBSD 15.2-RELEASE |
-| `netbsd-11.1-amd64` | `amd64` | `netbsd`, `netbsd-11.1` | NetBSD 11.1 |
-| `netbsd-11.1-arm64` | `arm64` | `netbsd-arm64`, `netbsd-11.1-arm64` | NetBSD 11.1 |
-| `openbsd-8.0-amd64` | `amd64` | `openbsd`, `openbsd-8.0` | OpenBSD 8.0 |
-| `openbsd-8.0-arm64` | `arm64` | `openbsd-arm64`, `openbsd-8.0-arm64` | OpenBSD 8.0 |
-| `dragonfly-6.4.2-amd64` | `amd64` | `dragonfly`, `dragonfly-6.4.2`, `dragonflybsd` | DragonFly BSD 6.4.2 |
-| `illumos-omnios-r151060-amd64` | `amd64` | `illumos`, `omnios` | illumos (OmniOS r151060) |
-| `plan9-9legacy-386` | `386` | `plan9`, `9legacy` | Plan 9 (9legacy) |
-| `plan9-9front-amd64` | `amd64` | `9front`, `plan9-9front` | Plan 9 (9front) |
-| `android-blissos-20.2-amd64` | `amd64` | `android`, `blissos` | Android (BlissOS 20.2) |
-| `fuchsia-34-amd64` | `amd64` | `fuchsia`, `fuchsia-34` | Google Fuchsia 34 (Zircon) |
-| `fuchsia-34-arm64` | `arm64` | `fuchsia-arm64`, `fuchsia-34-arm64` | Google Fuchsia 34 (Zircon) |
-| `haiku-r1beta6-amd64` | `amd64` | `haiku` | Haiku r1beta6 |
-| `reactos-0.4.16-386` | `386` | `reactos`, `reactos-0.4.16` | ReactOS 0.4.16 |
-| `serenity-rolling-amd64` | `amd64` | `serenity`, `serenityos` | SerenityOS (on-demand `--gui`, Dropbear SSH) |
-| `hurd-debian-2025-amd64` | `amd64` | `hurd`, `hurd-amd64`, `debian-hurd` | Debian GNU/Hurd 2025 |
-| `aix-7.3-ppc64` | `ppc64` | `aix`, `aix-7.3` | IBM AIX 7.3 (caller-supplied base image, patched QEMU pseries) |
+`Arch`) with a canonical hyphenated label `<os>[-<distro>][-<version>]-<arch>`.
+Bare distro aliases (such as `debian`) point at the current stable/default
+release. Run `go run ./cmd/ostopia list` to see every registered image with
+its aliases.
 
 ## Quick Examples
 
@@ -164,34 +185,6 @@ reg := all.NewRegistry(&all.Options{
 Deployment settings (`S3Bucket`, `S3KMSKey`, `ECRRepo`, `LayoutFunc`, and
 `RecordBootExtents`) are injected via `ostopia.Config`.
 
-## Boot Extents
-
-VM disk images are multiple gigabytes, and CI hosts often boot newly published
-images on demand over the network (through `guestbd` backed by object storage)
-rather than downloading the full `disk.qcow2` before starting the VM. Cold
-booting over lazy remote reads would otherwise stall on thousands of small
-random fetches.
-
-To avoid that, `ostopia.Config.RecordBootExtents` lets a caller boot a freshly
-built image through `guestbd` right before publishing and record every 4 KiB
-page of the logical disk the guest reads on its way to SSH readiness (excluding
-pages the guest writes before reading). The
-[`bootextents`](https://pkg.go.dev/github.com/tailscale/ostopia/bootextents)
-package implements the recorder, archive format, and streaming prefetcher. The
-result is saved next to the disk as `boot-extents.tar.zst` and referenced from
-`manifest.json` via `boot_extents_file`:
-
-* `meta.json`: format version and image metadata.
-* `extents.csv`: `offset,length` pairs of the logical disk, ordered by first read.
-* `data/<offset>`: the raw contents of each recorded extent in the same order.
-
-When a CI host starts a VM from an uncached image, it streams this single
-compact archive sequentially to pre-warm its `guestbd` cache, giving near-local
-boot latency while the rest of the disk stays lazily fetched on demand.
-
-Standalone OStopia can record `boot-extents.tar.zst` directly during smoke
-testing via `ostopia test --record-boot-extents <image>`.
-
 ## OCI Publishing (`ghcr.io`)
 
 Images can be built and published manually to `ghcr.io` via the
@@ -222,6 +215,90 @@ annotation), and 64 MiB uncompressed slices of a cluster-compressed
 `oci.Image.OpenLazyDisk` (`bootextents.Prefetch` + `bradfitz/qcow2` + verified
 HTTP `Range` block caching) while validating every byte client-side.
 
+## History
+
+OStopia started as a small subset of this living in Tailscale's internal
+repository, where it had grown into too much Makefile and shell code to be
+maintainable. It now replaces those copy-pasted per-OS Makefiles and scripts
+with a single composable Go engine (`buildy`), shared QEMU/cloud-init/serial/
+QMP helpers (`qemubuild`), structured multi-arch image labels (`image`), and
+modular guest builders (`guests/*`).
+
+## Image consistency goals
+
+Every image aims to be a consistent base regardless of OS.
+
+### Booting
+
+Images boot under QEMU (KVM or TCG emulation) and, where the guest OS allows,
+[thv](https://github.com/tailscale/thv/) KVM and thv Nitro Sandboxes. During
+boot, the guest gets DHCP from
+[guestnet](https://pkg.go.dev/github.com/tailscale/tb/guestnet), the private
+per-VM userspace network stack (no host bridges or firewall rules), and SSH
+comes up with a well-known password for automation.
+
+### Block layer
+
+The built `disk.qcow2` is cluster-compressed with zstd and published to
+`ghcr.io` in 64 MiB slices with a verified SHA-256 block-hash index.
+[guestbd](https://pkg.go.dev/github.com/tailscale/tb/guestbd) serves it over
+NBD with an ephemeral copy-on-write snapshot, so a VM boots straight from the
+registry and only faults in the byte ranges it actually reads, with
+[boot extents](#boot-extents) prefetched ahead of the boot.
+
+### GUI
+
+Many images include GUI desktop support, usually loaded only when requested by
+the VMM: for UEFI guests the VMM passes an SMBIOS Type 11 value
+(`io.systemd.credential:ostopia.gui=1` for Linux, or the equivalent boot
+argument for Plan 9), and for BIOS guests the flag is substituted into the
+kernel command line. This keeps CI boots fast and headless while still
+allowing interactive desktop sessions on demand, including auto-login
+desktops for interactive use via yardparty.
+
+### CI needs
+
+CI builds need fast Go caches, so images where we plan to compile ship
+[cigocacher](https://pkg.go.dev/tailscale.com/cmd/cigocacher) wired as the
+machine-level `GOCACHEPROG` to the shared remote build cache, and
+[gomodfs](https://github.com/tailscale/gomodfs) where useful, mounting the
+shared Go module cache over FUSE/NFS (WinFsp on Windows via
+[go-winfsp](https://github.com/winfsp/go-winfsp)).
+
+### Extendable by private repos
+
+Private repositories can reuse the builders as a library: e.g. Tailscale's
+corp repo instantiates the Ubuntu CI image and adds components to the base
+image before it's published internally.
+
+## Boot Extents
+
+VM disk images are multiple gigabytes, and CI hosts often boot newly published
+images on demand over the network (through `guestbd` backed by object storage)
+rather than downloading the full `disk.qcow2` before starting the VM. Cold
+booting over lazy remote reads would otherwise stall on thousands of small
+random fetches.
+
+To avoid that, `ostopia.Config.RecordBootExtents` lets a caller boot a freshly
+built image through `guestbd` right before publishing and record every 4 KiB
+page of the logical disk the guest reads on its way to SSH readiness (excluding
+pages the guest writes before reading). The
+[`bootextents`](https://pkg.go.dev/github.com/tailscale/ostopia/bootextents)
+package implements the recorder, archive format, and streaming prefetcher. The
+result is saved next to the disk as `boot-extents.tar.zst` and referenced from
+`manifest.json` via `boot_extents_file`:
+
+* `meta.json`: format version and image metadata.
+* `extents.csv`: `offset,length` pairs of the logical disk, ordered by first read.
+* `data/<offset>`: the raw contents of each recorded extent in the same order.
+
+When a CI host starts a VM from an uncached image, it streams this single
+compact archive sequentially to pre-warm its `guestbd` cache, giving near-local
+boot latency while the rest of the disk stays lazily fetched on demand.
+
+Standalone OStopia can record `boot-extents.tar.zst` directly during smoke
+testing via `ostopia test --record-boot-extents <image>`.
+
 ## Related projects
 
 The OStopia images exist primarily for Tailscale's CI and internal testing,
@@ -232,3 +309,21 @@ where we also use:
 * **guestnet** ([pkg](https://pkg.go.dev/github.com/tailscale/tb/guestnet)): private per-VM userspace network stack (gVisor netstack) handling DHCP, DNS, IMDS, and logged egress without host bridges or firewall rules.
 * **guestbd** ([cmd](https://pkg.go.dev/github.com/tailscale/tb/cmd/guestbd) / [pkg](https://pkg.go.dev/github.com/tailscale/tb/guestbd)): userspace NBD server layering ephemeral copy-on-write snapshots over shared read-only base VM images.
 
+
+## AI Policy
+
+Pre-AI, [@bradfitz](https://github.com/bradfitz) created much of the
+original [Go build system](https://build.golang.org)
+([github](https://github.com/golang/build/)) with hard, manual
+labor, exercising his fingers while burning the midnight oil. Later at
+Tailscale he, [@irbekrm](https://github.com/irbekrm), and
+[@tomhjp](https://github.com/tomhjp) created Tailscale's internal version. It
+was very tedious, and Brad's experience with Go's earlier build system was
+both motivational and depressing: it was proof that it was possible, but also
+proof that it was tedious. But then AI busted in to 2026 like the Kool-Aid
+Man through a brick wall and has enabled it to be much less tedious. So now
+we can give AI the crap jobs, letting it add/update/fix/consistency-ify our
+images, including adding some just for fun. All work and no whimsy makes
+Brad a dull boy.
+
+So, yes, we use AI for a lot of this. But we're still driving the boat.
