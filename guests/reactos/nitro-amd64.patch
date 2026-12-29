@@ -1,5 +1,5 @@
 diff --git a/boot/bootdata/hivesys.inf b/boot/bootdata/hivesys.inf
-index fa35fef8..e01b68a8 100644
+index fa35fef..e01b68a 100644
 --- a/boot/bootdata/hivesys.inf
 +++ b/boot/bootdata/hivesys.inf
 @@ -93,6 +93,22 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010802","Se
@@ -26,7 +26,7 @@ index fa35fef8..e01b68a8 100644
  HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0600","ClassGUID",0x00000000,"{4D36E96A-E325-11CE-BFC1-08002BE10318}"
  
 diff --git a/boot/freeldr/freeldr/arch/uefi/uefimem.c b/boot/freeldr/freeldr/arch/uefi/uefimem.c
-index 0097711c..19ef21c0 100644
+index 0097711..19ef21c 100644
 --- a/boot/freeldr/freeldr/arch/uefi/uefimem.c
 +++ b/boot/freeldr/freeldr/arch/uefi/uefimem.c
 @@ -185,7 +185,7 @@ UefiMemGetMemoryMap(ULONG *MemoryMapSize)
@@ -39,7 +39,7 @@ index 0097711c..19ef21c0 100644
                                                             FreeldrMemMapSize,
                                                             (void**)&FreeldrMem);
 diff --git a/boot/freeldr/freeldr/arch/uefi/uefivid.c b/boot/freeldr/freeldr/arch/uefi/uefivid.c
-index 4b8769cd..74e2f532 100644
+index 4b8769c..74e2f53 100644
 --- a/boot/freeldr/freeldr/arch/uefi/uefivid.c
 +++ b/boot/freeldr/freeldr/arch/uefi/uefivid.c
 @@ -550,6 +550,8 @@ UefiInitializeGop(VOID)
@@ -108,20 +108,24 @@ index 4b8769cd..74e2f532 100644
      UefiDrawBgrtLogo();
  }
 diff --git a/boot/freeldr/freeldr/uefi.cmake b/boot/freeldr/freeldr/uefi.cmake
-index 6c52ca3a..a15b6d32 100644
+index 6c52ca3..199905f 100644
 --- a/boot/freeldr/freeldr/uefi.cmake
 +++ b/boot/freeldr/freeldr/uefi.cmake
-@@ -145,7 +145,7 @@ endif()
+@@ -145,7 +145,11 @@ endif()
      # We don't need hotpatching
      remove_target_compile_option(uefildr "/hotpatch")
  else()
 -    target_link_options(uefildr PRIVATE -Wl,--exclude-all-symbols,--file-alignment,0x200,--section-alignment,0x200)
-+    target_link_options(uefildr PRIVATE -Wl,--exclude-all-symbols,--file-alignment,0x200,--section-alignment,0x1000,--disable-dynamicbase,--disable-high-entropy-va,--disable-nxcompat)
++    if(ARCH STREQUAL "amd64")
++        target_link_options(uefildr PRIVATE -Wl,--exclude-all-symbols,--file-alignment,0x200,--section-alignment,0x1000,--disable-dynamicbase,--disable-high-entropy-va,--disable-nxcompat)
++    else()
++        target_link_options(uefildr PRIVATE -Wl,--exclude-all-symbols,--file-alignment,0x200,--section-alignment,0x1000,--disable-nxcompat)
++    endif()
      # Strip everything, including rossym data
      add_custom_command(TARGET uefildr
                      POST_BUILD
 diff --git a/drivers/network/dd/netkvm/Common/ParaNdis-Common.c b/drivers/network/dd/netkvm/Common/ParaNdis-Common.c
-index eb404f49..d08ceec3 100644
+index eb404f4..d08ceec 100644
 --- a/drivers/network/dd/netkvm/Common/ParaNdis-Common.c
 +++ b/drivers/network/dd/netkvm/Common/ParaNdis-Common.c
 @@ -1431,7 +1431,9 @@ BOOLEAN ParaNdis_OnLegacyInterrupt(
@@ -136,7 +140,7 @@ index eb404f49..d08ceec3 100644
      if((status == 0)                                   ||
         (status == VIRTIO_NET_INVALID_INTERRUPT_STATUS) ||
 diff --git a/drivers/network/dd/netkvm/Common/ParaNdis-VirtIO.c b/drivers/network/dd/netkvm/Common/ParaNdis-VirtIO.c
-index 10abd4cd..aa6ddd76 100644
+index 10abd4c..aa6ddd7 100644
 --- a/drivers/network/dd/netkvm/Common/ParaNdis-VirtIO.c
 +++ b/drivers/network/dd/netkvm/Common/ParaNdis-VirtIO.c
 @@ -352,9 +352,8 @@ static u16 vdev_get_msix_vector(void *context, int queue)
@@ -152,7 +156,7 @@ index 10abd4cd..aa6ddd76 100644
  
      return vector;
 diff --git a/drivers/network/ndis/ndis/io.c b/drivers/network/ndis/ndis/io.c
-index f356d77a..48fdc803 100644
+index f356d77..48fdc80 100644
 --- a/drivers/network/ndis/ndis/io.c
 +++ b/drivers/network/ndis/ndis/io.c
 @@ -933,6 +933,19 @@ NdisAllocateDmaChannel(OUT PNDIS_STATUS            Status,
@@ -211,7 +215,7 @@ index f356d77a..48fdc803 100644
                                      InterruptLevel, InterruptVector, &DIrql,
                                      &Affinity);
 diff --git a/drivers/storage/port/storport/storport.c b/drivers/storage/port/storport/storport.c
-index effbcae2..fd91c651 100644
+index effbcae..fd91c65 100644
 --- a/drivers/storage/port/storport/storport.c
 +++ b/drivers/storage/port/storport/storport.c
 @@ -725,8 +725,8 @@ StorPortExtendedFunction(
@@ -266,7 +270,7 @@ index effbcae2..fd91c651 100644
          {
              /* Describe one of the message interrupts connected for the adapter */
 diff --git a/hal/halx86/acpi/halacpi.c b/hal/halx86/acpi/halacpi.c
-index c2cde51d..9351f99a 100644
+index c2cde51..9351f99 100644
 --- a/hal/halx86/acpi/halacpi.c
 +++ b/hal/halx86/acpi/halacpi.c
 @@ -105,7 +105,7 @@ HalpAcpiCopyBiosTable(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
@@ -288,7 +292,7 @@ index c2cde51d..9351f99a 100644
                                                         FALSE);
      if (PhysicalAddress.QuadPart)
 diff --git a/hal/halx86/generic/memory.c b/hal/halx86/generic/memory.c
-index 14b7f67a..7fa0278b 100644
+index 14b7f67..7fa0278 100644
 --- a/hal/halx86/generic/memory.c
 +++ b/hal/halx86/generic/memory.c
 @@ -102,6 +102,7 @@ HalpAllocPhysicalMemory(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
@@ -300,7 +304,7 @@ index 14b7f67a..7fa0278b 100644
              FreeBlock->BasePage = MdBlock->BasePage + Alignment + (ULONG)PageCount;
  
 diff --git a/ntoskrnl/ke/amd64/xstate.c b/ntoskrnl/ke/amd64/xstate.c
-index d78dd8e8..3daf978f 100644
+index d78dd8e..3daf978 100644
 --- a/ntoskrnl/ke/amd64/xstate.c
 +++ b/ntoskrnl/ke/amd64/xstate.c
 @@ -63,8 +63,9 @@ KiGetXStateConfiguration(
@@ -316,7 +320,7 @@ index d78dd8e8..3daf978f 100644
      /* Read CPUID_EXTENDED_STATE sub-leaf (0x0D, 0x01) */
      CPUID_EXTENDED_STATE_SUB_LEAF_REGS ExtStateSub;
 diff --git a/ntoskrnl/ke/processor.c b/ntoskrnl/ke/processor.c
-index 381da883..63b9440e 100644
+index 381da88..63b9440 100644
 --- a/ntoskrnl/ke/processor.c
 +++ b/ntoskrnl/ke/processor.c
 @@ -47,6 +47,23 @@ KeQueryActiveProcessors(VOID)
@@ -343,8 +347,22 @@ index 381da883..63b9440e 100644
  /**
   * Retrieves the number of the current processor.
   *
+diff --git a/ntoskrnl/mm/ARM3/iosup.c b/ntoskrnl/mm/ARM3/iosup.c
+index cc12945..6da121d 100644
+--- a/ntoskrnl/mm/ARM3/iosup.c
++++ b/ntoskrnl/mm/ARM3/iosup.c
+@@ -70,7 +70,8 @@ MmMapIoSpace(IN PHYSICAL_ADDRESS PhysicalAddress,
+     // define a PAE build flag since there is no such build.
+     //
+ #if !defined(_M_AMD64)
+-    ASSERT(PhysicalAddress.HighPart == 0);
++    if (PhysicalAddress.HighPart != 0)
++        return NULL;
+ #endif
+ 
+     //
 diff --git a/ntoskrnl/ntoskrnl.spec b/ntoskrnl/ntoskrnl.spec
-index 018fb314..521fb2f8 100644
+index 018fb31..521fb2f 100644
 --- a/ntoskrnl/ntoskrnl.spec
 +++ b/ntoskrnl/ntoskrnl.spec
 @@ -642,7 +642,9 @@
@@ -358,7 +376,7 @@ index 018fb314..521fb2f8 100644
  ;@ cdecl -arch=x86_64 KeQueryMultiThreadProcessorSet
  ;@ cdecl -arch=x86_64 KeQueryPrcbAddress
 diff --git a/sdk/include/ndk/amd64/mmtypes.h b/sdk/include/ndk/amd64/mmtypes.h
-index eed22c6a..4eb37e57 100644
+index eed22c6..4eb37e5 100644
 --- a/sdk/include/ndk/amd64/mmtypes.h
 +++ b/sdk/include/ndk/amd64/mmtypes.h
 @@ -75,8 +75,8 @@ typedef struct _HARDWARE_PTE
@@ -384,7 +402,7 @@ index eed22c6a..4eb37e57 100644
      ULONG64 SoftwareWsIndex:11;
      ULONG64 NoExecute:1;
 diff --git a/sdk/lib/cportlib/ns16550.c b/sdk/lib/cportlib/ns16550.c
-index 7c831290..2c04c937 100644
+index 7c83129..2c04c93 100644
 --- a/sdk/lib/cportlib/ns16550.c
 +++ b/sdk/lib/cportlib/ns16550.c
 @@ -107,6 +107,15 @@ ComPortTest1(
@@ -404,7 +422,7 @@ index 7c831290..2c04c937 100644
  }
  
 diff --git a/win32ss/drivers/miniport/vbe/CMakeLists.txt b/win32ss/drivers/miniport/vbe/CMakeLists.txt
-index 3b79632d..1c74e2c5 100644
+index 3b79632..1c74e2c 100644
 --- a/win32ss/drivers/miniport/vbe/CMakeLists.txt
 +++ b/win32ss/drivers/miniport/vbe/CMakeLists.txt
 @@ -6,7 +6,7 @@ list(APPEND SOURCE
@@ -417,7 +435,7 @@ index 3b79632d..1c74e2c5 100644
  target_link_libraries(vgapnp libcntpr)
  
 diff --git a/win32ss/drivers/miniport/vbe/vbemp.c b/win32ss/drivers/miniport/vbe/vbemp.c
-index 9cd265d0..4bbfb948 100644
+index 9cd265d..7dac67f 100644
 --- a/win32ss/drivers/miniport/vbe/vbemp.c
 +++ b/win32ss/drivers/miniport/vbe/vbemp.c
 @@ -46,6 +46,9 @@ VIDEO_ACCESS_RANGE VBEAccessRange[] =
@@ -465,12 +483,21 @@ index 9cd265d0..4bbfb948 100644
     return NO_ERROR;
  }
  
-@@ -325,27 +329,21 @@ VBEInitialize(PVOID HwDeviceExtension)
+@@ -325,25 +329,30 @@ VBEInitialize(PVOID HwDeviceExtension)
     {
        VBEDeviceExtension->Int10Interface.Version = 0;
        VBEDeviceExtension->Int10Interface.Size = 0;
 -      return FALSE;
 +      Status = ERROR_DEV_NOT_EXIST;
++   }
++   else
++   {
++      VBEDeviceExtension->Int10Interface.Version = VIDEO_PORT_INT10_INTERFACE_VERSION_1;
++      VBEDeviceExtension->Int10Interface.Size = sizeof(VIDEO_PORT_INT10_INTERFACE);
++      Status = VideoPortQueryServices(
++         HwDeviceExtension,
++         VideoPortServicesInt10,
++         (PINTERFACE)&VBEDeviceExtension->Int10Interface);
     }
 -
 -   /*
@@ -484,27 +511,25 @@ index 9cd265d0..4bbfb948 100644
 -      HwDeviceExtension,
 -      VideoPortServicesInt10,
 -      (PINTERFACE)&VBEDeviceExtension->Int10Interface);
--
--   if (Status != NO_ERROR)
-+   else
+ 
+    if (Status != NO_ERROR)
++      goto UseGopFallback;
++
     {
 -      VideoPortDebugPrint(Error, "Failed to get Int 10 service functions (Status %x)\n", Status);
 -      return FALSE;
-+      VBEDeviceExtension->Int10Interface.Version = VIDEO_PORT_INT10_INTERFACE_VERSION_1;
-+      VBEDeviceExtension->Int10Interface.Size = sizeof(VIDEO_PORT_INT10_INTERFACE);
-+      Status = VideoPortQueryServices(
-+         HwDeviceExtension,
-+         VideoPortServicesInt10,
-+         (PINTERFACE)&VBEDeviceExtension->Int10Interface);
++      ULONG Ivt10 = 0;
++      if (VBEDeviceExtension->Int10Interface.Int10ReadMemory(
++              VBEDeviceExtension->Int10Interface.Context,
++              0, 0x10 * 4, &Ivt10, sizeof(Ivt10)) != NO_ERROR || Ivt10 == 0)
++      {
++         Status = ERROR_DEV_NOT_EXIST;
++         goto UseGopFallback;
++      }
     }
  
-+   if (Status != NO_ERROR)
-+      goto UseGopFallback;
-+
     /*
-     * Allocate a bit of memory that will be later used for VBE transport
-     * buffer. This memory must be accessible from V86 mode so it must fit
-@@ -361,8 +359,48 @@ VBEInitialize(PVOID HwDeviceExtension)
+@@ -361,8 +370,48 @@ VBEInitialize(PVOID HwDeviceExtension)
  
     if (Status != NO_ERROR)
     {
@@ -555,7 +580,7 @@ index 9cd265d0..4bbfb948 100644
     }
  
     /*
-@@ -716,6 +754,13 @@ VBEGetPowerState(
+@@ -716,6 +765,13 @@ VBEGetPowerState(
         VideoPowerControl->Length < sizeof(VIDEO_POWER_MANAGEMENT))
        return ERROR_INVALID_FUNCTION;
  
@@ -569,7 +594,7 @@ index 9cd265d0..4bbfb948 100644
     /*
      * Get general power support information.
      */
-@@ -788,7 +833,8 @@ VBESetPowerState(
+@@ -788,7 +844,8 @@ VBESetPowerState(
         VideoPowerControl->PowerState > VideoPowerHibernate)
        return ERROR_INVALID_FUNCTION;
  
@@ -579,7 +604,7 @@ index 9cd265d0..4bbfb948 100644
        return NO_ERROR;
  
     /*
-@@ -839,6 +885,12 @@ VBESetCurrentMode(
+@@ -839,6 +896,12 @@ VBESetCurrentMode(
        return ERROR_INVALID_PARAMETER;
     }
  
@@ -592,7 +617,7 @@ index 9cd265d0..4bbfb948 100644
     VideoPortZeroMemory(&BiosRegisters, sizeof(BiosRegisters));
     BiosRegisters.Eax = VBE_SET_VBE_MODE;
     BiosRegisters.Ebx = DeviceExtension->ModeNumbers[ModeRequested];
-@@ -870,6 +922,9 @@ VBEResetDevice(
+@@ -870,6 +933,9 @@ VBEResetDevice(
  {
     INT10_BIOS_ARGUMENTS BiosRegisters;
  
@@ -603,7 +628,7 @@ index 9cd265d0..4bbfb948 100644
     BiosRegisters.Eax = VBE_SET_VBE_MODE;
     BiosRegisters.Ebx = 0x3;
 diff --git a/win32ss/drivers/miniport/vbe/vbemp.h b/win32ss/drivers/miniport/vbe/vbemp.h
-index aa65a519..622620e8 100644
+index aa65a51..622620e 100644
 --- a/win32ss/drivers/miniport/vbe/vbemp.h
 +++ b/win32ss/drivers/miniport/vbe/vbemp.h
 @@ -208,6 +208,11 @@ typedef struct

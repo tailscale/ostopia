@@ -318,39 +318,22 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NitroSandbox: true,
 		}, true
 	case "reactos":
-		if spec.Arch == "amd64" {
-			return Profile{
-				SSHUser:      "Administrator",
-				SSHPassword:  "admin",
-				PoweroffCmd:  "shutdown /s /t 0",
-				RAMMB:        2048,
-				CPUs:         2,
-				SmokeCmds:    []string{"ver", "ipconfig"},
-				Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-				QEMUBoot:     BootUEFI,
-				THVKVMBoot:   BootUEFI,
-				THVNitro:     BootUEFI,
-				DiskBus:      DiskVirtioBlk,
-				NICModel:     NICVirtioNet,
-				Desktop:      true,
-				NitroGPU:     true,
-				NitroSandbox: true,
-			}, true
-		}
 		return Profile{
-			SSHUser:           "Administrator",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "shutdown /s /t 0",
-			RAMMB:             1024,
-			CPUs:              2,
-			SmokeCmds:         []string{"ver", "ipconfig"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM},
-			QEMUBoot:          BootBIOS,
-			THVKVMBoot:        BootBIOS,
-			DiskBus:           DiskIDE,
-			NICModel:          NICVirtioNet,
-			Desktop:           true,
-			NitroSandboxError: "ReactOS 32-bit BIOS boot requires IDE disk (Nitro Sandboxes has no legacy BIOS or IDE)",
+			SSHUser:      "Administrator",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "shutdown /s /t 0",
+			RAMMB:        2048,
+			CPUs:         2,
+			SmokeCmds:    []string{"ver", "ipconfig"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootUEFI,
+			THVKVMBoot:   BootUEFI,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			Desktop:      true,
+			NitroGPU:     true,
+			NitroSandbox: true,
 		}, true
 	case "freedos":
 		return Profile{

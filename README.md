@@ -86,7 +86,7 @@ Virtualization.framework.
 * [illumos (OmniOS r151060)](https://omnios.org/) ([#697](https://github.com/tailscale/tailscale/issues/697)): amd64
 * [SerenityOS](https://serenityos.org/): amd64
 * [Plan 9](https://9p.io/plan9/) ([blog](https://tailscale.com/blog/plan9-port)): [9legacy](https://github.com/rsc/plan9) (386), [9front](https://9front.org/) (amd64, arm64)
-* [ReactOS](https://reactos.org/): 0.4.16 (386), 0.4.17 (amd64, UEFI + VirtIO 1.0)
+* [ReactOS](https://reactos.org/): 0.4.17 (386 and amd64, UEFI + VirtIO 1.0)
 * [Redox OS](https://redox-os.org/) 0.9.0
   * Server: amd64
   * Desktop (orbital login): amd64

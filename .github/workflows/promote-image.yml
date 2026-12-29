@@ -67,7 +67,7 @@ on:
           - plan9-9front-amd64
           - plan9-9front-arm64
           - haiku-r1beta6-amd64
-          - reactos-0.4.16-386
+          - reactos-0.4.17-386
           - reactos-0.4.17-amd64
           - freedos-1.4-386
           - redox-0.9.0-amd64
@@ -165,7 +165,7 @@ jobs:
               plan9-9front-amd64
               plan9-9front-arm64
               haiku-r1beta6-amd64
-              reactos-0.4.16-386
+              reactos-0.4.17-386
               reactos-0.4.17-amd64
               freedos-1.4-386
               serenity-rolling-amd64
