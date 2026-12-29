@@ -660,7 +660,9 @@ func installWindowsGoBin(ctx context.Context, tc *buildy.TargetContext, cfg osto
 	}
 	defer os.RemoveAll(tmpDir)
 	cmd := exec.CommandContext(ctx, cfg.GoBin, "install", pkgAtVer)
-	cmd.Env = append(os.Environ(), "GOBIN="+tmpDir, "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
+	// go install rejects GOBIN when cross-compiling; use GOPATH instead so it
+	// writes to $GOPATH/bin/windows_amd64/.
+	cmd.Env = append(os.Environ(), "GOPATH="+tmpDir, "GOBIN=", "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
 	if err := tc.RunCmd(ctx, cmd); err != nil {
 		return err
 	}
