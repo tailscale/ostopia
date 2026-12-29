@@ -1,0 +1,95 @@
+From ea12e1c051e8806c0326c95b0b8c4782cf87fca7 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <brad@danga.com>
+Date: Tue, 29 Dec 2026 15:39:00 +0000
+Subject: [PATCH 1/8] Kernel: Reserve full contiguous IRQ ranges in
+ InterruptManagement
+
+InterruptManagement::reserve_interrupt_handlers() previously looped
+while irq < number_of_irqs instead of irq < first_irq + number_of_irqs,
+leaving IRQs unreserved whenever first_irq >= number_of_irqs. It could
+also read past the end of m_interrupt_handlers when checking contiguous
+slots near the upper bound.
+
+Also start x86_64 dynamic IRQ reservations at IRQ 16 (above legacy ISA
+IRQs 0..15) so MSI/MSI-X allocations do not collide with ISA devices
+that initialize later.
+---
+ Kernel/Arch/aarch64/InterruptManagement.cpp |  9 ++++++---
+ Kernel/Arch/x86_64/InterruptManagement.cpp  | 13 ++++++++++---
+ 2 files changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/Kernel/Arch/aarch64/InterruptManagement.cpp b/Kernel/Arch/aarch64/InterruptManagement.cpp
+index 75de9ca5f6..e4e181f68a 100644
+--- a/Kernel/Arch/aarch64/InterruptManagement.cpp
++++ b/Kernel/Arch/aarch64/InterruptManagement.cpp
+@@ -302,6 +302,9 @@ void InterruptManagement::set_interrupt_enabled_impl(InterruptNumber interrupt_n
+ // FIXME: Share the code below with Arch/x86_64/InterruptManagement.cpp.
+ ErrorOr<InterruptNumber> InterruptManagement::reserve_interrupt_handlers(size_t number_of_irqs)
+ {
++    if (number_of_irqs == 0 || number_of_irqs > m_interrupt_handlers.size())
++        return Error::from_errno(EINVAL);
++
+     auto is_slot_available = [this](size_t index) {
+         return m_interrupt_handlers[index].handlers.with([](auto& handlers) { return handlers.list.is_empty(); }) && !m_interrupt_handlers[index].reserved;
+     };
+@@ -309,7 +312,7 @@ ErrorOr<InterruptNumber> InterruptManagement::reserve_interrupt_handlers(size_t
+     bool found_range = false;
+     InterruptNumber first_irq = 0;
+     SpinlockLocker locker(m_interrupt_handler_lock);
+-    for (size_t start_irq = 0; start_irq < m_interrupt_handlers.size(); start_irq++) {
++    for (size_t start_irq = 0; start_irq + number_of_irqs <= m_interrupt_handlers.size(); start_irq++) {
+         if (!is_slot_available(start_irq))
+             continue;
+ 
+@@ -330,8 +333,8 @@ ErrorOr<InterruptNumber> InterruptManagement::reserve_interrupt_handlers(size_t
+     if (!found_range)
+         return Error::from_errno(EAGAIN);
+ 
+-    for (auto irq = first_irq; irq < number_of_irqs; irq++)
+-        set_interrupt_reserved(irq, true);
++    for (size_t off = 0; off < number_of_irqs; off++)
++        set_interrupt_reserved(first_irq + off, true);
+ 
+     return first_irq;
+ }
+diff --git a/Kernel/Arch/x86_64/InterruptManagement.cpp b/Kernel/Arch/x86_64/InterruptManagement.cpp
+index 6cdb82d974..f440971b11 100644
+--- a/Kernel/Arch/x86_64/InterruptManagement.cpp
++++ b/Kernel/Arch/x86_64/InterruptManagement.cpp
+@@ -242,14 +242,21 @@ void InterruptManagement::set_interrupt_reserved(InterruptNumber interrupt_numbe
+ // a contiguous range.
+ ErrorOr<InterruptNumber> InterruptManagement::reserve_interrupt_handlers(size_t number_of_irqs)
+ {
++    if (number_of_irqs == 0 || number_of_irqs > GENERIC_INTERRUPT_HANDLERS_COUNT)
++        return Error::from_errno(EINVAL);
++
+     auto is_slot_available = [this](size_t index) {
+         return m_interrupt_handlers[index].handlers.with([](auto& handlers) { return handlers.list.is_empty(); }) && !m_interrupt_handlers[index].reserved;
+     };
+ 
++    // Start above the 16 legacy ISA IRQs (0..15) so dynamically reserved
++    // MSI/MSI-X vectors never collide with ISA devices that initialize later.
++    static constexpr size_t first_dynamic_irq = 16;
++
+     bool found_range = false;
+     InterruptNumber first_irq = 0;
+     SpinlockLocker locker(m_interrupt_handler_lock);
+-    for (int start_irq = 0; start_irq < GENERIC_INTERRUPT_HANDLERS_COUNT; start_irq++) {
++    for (size_t start_irq = first_dynamic_irq; start_irq + number_of_irqs <= GENERIC_INTERRUPT_HANDLERS_COUNT; start_irq++) {
+         if (!is_slot_available(start_irq))
+             continue;
+ 
+@@ -270,8 +277,8 @@ ErrorOr<InterruptNumber> InterruptManagement::reserve_interrupt_handlers(size_t
+     if (!found_range)
+         return Error::from_errno(EAGAIN);
+ 
+-    for (auto irq = first_irq; irq < number_of_irqs; irq++)
+-        set_interrupt_reserved(irq, true);
++    for (size_t off = 0; off < number_of_irqs; off++)
++        set_interrupt_reserved(first_irq + off, true);
+ 
+     return first_irq;
+ }
+-- 
+2.43.0
+

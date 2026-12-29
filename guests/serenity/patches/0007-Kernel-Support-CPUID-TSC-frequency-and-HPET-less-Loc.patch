@@ -1,0 +1,195 @@
+From a0ba3a6bd3f908387fc742536fbb6cc021f6d186 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <brad@danga.com>
+Date: Tue, 29 Dec 2026 15:39:00 +0000
+Subject: [PATCH 7/8] Kernel: Support CPUID TSC frequency and HPET-less
+ LocalAPIC timers
+
+Query the TSC frequency from CPUID hypervisor timing leaf 0x40000010
+(used by KVM, AWS Nitro, Cloud Hypervisor, QEMU, VMware, and Xen) and
+architectural leaves 0x15 and 0x16 before falling back to reference
+calibration.
+
+Allow TimeManagement::probe_and_set_x86_hardware_timers() to initialize
+TSC from CPUID and calibrate the LocalAPIC system timer against TSC
+when no ACPI HPET table is present.
+---
+ Kernel/Arch/x86_64/Time/TSC.cpp | 53 ++++++++++++++++++++++++++++++++-
+ Kernel/Arch/x86_64/Time/TSC.h   |  6 +++-
+ Kernel/Time/TimeManagement.cpp  | 29 +++++++++++-------
+ 3 files changed, 75 insertions(+), 13 deletions(-)
+
+diff --git a/Kernel/Arch/x86_64/Time/TSC.cpp b/Kernel/Arch/x86_64/Time/TSC.cpp
+index 48d03962a7..6b6c498e91 100644
+--- a/Kernel/Arch/x86_64/Time/TSC.cpp
++++ b/Kernel/Arch/x86_64/Time/TSC.cpp
+@@ -7,15 +7,60 @@
+ #include "TSC.h"
+ #include <AK/Singleton.h>
+ #include <Kernel/Arch/Processor.h>
++#include <Kernel/Arch/x86_64/CPUID.h>
+ #include <Kernel/Library/LockRefPtr.h>
+ 
+ namespace Kernel {
+ 
+ ErrorOr<NonnullLockRefPtr<TSC>> TSC::create(TimeSource& calibration_reference)
+ {
++    if (auto frequency = query_frequency_from_cpuid(); frequency.has_value())
++        return adopt_nonnull_lock_ref_or_enomem(new (nothrow) TSC(frequency.value()));
+     return adopt_nonnull_lock_ref_or_enomem(new (nothrow) TSC(calibration_reference));
+ }
+ 
++ErrorOr<NonnullLockRefPtr<TSC>> TSC::create_from_cpuid()
++{
++    auto frequency = query_frequency_from_cpuid();
++    if (!frequency.has_value())
++        return Error::from_errno(ENOTSUP);
++    return adopt_nonnull_lock_ref_or_enomem(new (nothrow) TSC(frequency.value()));
++}
++
++Optional<u64> TSC::query_frequency_from_cpuid()
++{
++    // Check the standard hypervisor timing leaf (0x40000010) first.
++    // KVM, AWS Nitro, Cloud Hypervisor, QEMU, VMware, and Xen report TSC kHz in EAX.
++    if (Processor::current().has_feature(CPUFeature::HYPERVISOR)) {
++        u32 max_hypervisor_leaf = CPUID(0x40000000).eax();
++        if (max_hypervisor_leaf >= 0x40000010) {
++            u32 tsc_khz = CPUID(0x40000010).eax();
++            if (tsc_khz != 0)
++                return static_cast<u64>(tsc_khz) * 1000ULL;
++        }
++    }
++
++    // Check architectural Intel CPUID leaf 0x15 (TSC / Core Crystal Clock Ratio)
++    // and fall back to leaf 0x16 (Processor Base Frequency in MHz).
++    u32 max_leaf = CPUID(0).eax();
++    if (max_leaf >= 0x15) {
++        CPUID tsc_info(0x15);
++        u32 denominator = tsc_info.eax();
++        u32 numerator = tsc_info.ebx();
++        u32 crystal_hz = tsc_info.ecx();
++        if (denominator != 0 && numerator != 0 && crystal_hz != 0)
++            return (static_cast<u64>(crystal_hz) * numerator) / denominator;
++    }
++
++    if (max_leaf >= 0x16) {
++        u32 base_mhz = CPUID(0x16).eax();
++        if (base_mhz != 0)
++            return static_cast<u64>(base_mhz) * 1'000'000ULL;
++    }
++
++    return {};
++}
++
+ bool TSC::is_supported_and_invariant()
+ {
+     // FIXME: This only checks the current processor and assumes that the
+@@ -33,10 +78,16 @@ bool TSC::is_supported_and_invariant()
+ TSC::TSC(TimeSource& calibration_reference)
+     : TimeSource(TimeSource::CounterSize::Bits64)
+ {
+-    // FIXME: Intel CPUs provide the frequency as a CPUID leaf, we could use that instead of doing the calibration.
+     m_frequency = measure_frequency(calibration_reference, [this] { return read_counter(); }, CounterDirection::Up);
+ }
+ 
++TSC::TSC(u64 frequency)
++    : TimeSource(TimeSource::CounterSize::Bits64)
++    , m_frequency(frequency)
++{
++    dmesgln("TSC: Frequency from CPUID: {} MHz", (m_frequency + 500'000) / 1'000'000);
++}
++
+ u64 TSC::read_counter_raw() const
+ {
+     return read_tsc();
+diff --git a/Kernel/Arch/x86_64/Time/TSC.h b/Kernel/Arch/x86_64/Time/TSC.h
+index 56a9020a86..e8d2066980 100644
+--- a/Kernel/Arch/x86_64/Time/TSC.h
++++ b/Kernel/Arch/x86_64/Time/TSC.h
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include <AK/Optional.h>
+ #include <AK/Types.h>
+ #include <Kernel/Library/NonnullLockRefPtr.h>
+ #include <Kernel/Time/TimeSource.h>
+@@ -15,9 +16,12 @@ namespace Kernel {
+ class TSC : public TimeSource {
+ public:
+     static ErrorOr<NonnullLockRefPtr<TSC>> create(TimeSource& calibration_reference);
++    static ErrorOr<NonnullLockRefPtr<TSC>> create_from_cpuid();
+     static bool is_supported_and_invariant();
++    static Optional<u64> query_frequency_from_cpuid();
+ 
+-    TSC(TimeSource& calibration_reference);
++    explicit TSC(TimeSource& calibration_reference);
++    explicit TSC(u64 frequency);
+ 
+     virtual StringView model() const override { return "TSC"sv; }
+     virtual HardwareTimerType timer_type() const override { return HardwareTimerType::TSC; }
+diff --git a/Kernel/Time/TimeManagement.cpp b/Kernel/Time/TimeManagement.cpp
+index 4bf3713d9b..25270c61af 100644
+--- a/Kernel/Time/TimeManagement.cpp
++++ b/Kernel/Time/TimeManagement.cpp
+@@ -247,8 +247,6 @@ UNMAP_AFTER_INIT void TimeManagement::probe_and_set_x86_hardware_timers()
+     auto periodic_timers = scan_and_initialize_periodic_timers();
+     auto non_periodic_timers = scan_for_non_periodic_timers();
+ 
+-    VERIFY(periodic_timers.size() + non_periodic_timers.size() > 0);
+-
+     size_t taken_periodic_timers_count = 0;
+     size_t taken_non_periodic_timers_count = 0;
+ 
+@@ -260,18 +258,24 @@ UNMAP_AFTER_INIT void TimeManagement::probe_and_set_x86_hardware_timers()
+         taken_non_periodic_timers_count += 1;
+     }
+ 
+-    // Use the HPET main counter frequency for time purposes. This is likely
+-    // a much higher frequency than the interrupt itself and allows us to
+-    // keep a more accurate time
+-    m_time_source = HPET::the();
++    if (HPET::initialized()) {
++        // Use the HPET main counter frequency for time purposes. This is likely
++        // a much higher frequency than the interrupt itself and allows us to
++        // keep a more accurate time.
++        m_time_source = HPET::the();
++    }
+ 
+-    MUST(m_system_timer->try_to_set_frequency(m_system_timer->calculate_nearest_possible_frequency(OPTIMAL_TICKS_PER_SECOND_RATE)));
++    if (m_system_timer)
++        MUST(m_system_timer->try_to_set_frequency(m_system_timer->calculate_nearest_possible_frequency(OPTIMAL_TICKS_PER_SECOND_RATE)));
+ 
+     if (TSC::is_supported_and_invariant()) {
+-        auto tsc = TSC::create(*m_time_source).release_value_but_fixme_should_propagate_errors();
+-        register_time_source(tsc).release_value_but_fixme_should_propagate_errors();
++        auto tsc_or_error = m_time_source ? TSC::create(*m_time_source) : TSC::create_from_cpuid();
++        if (!tsc_or_error.is_error()) {
++            auto tsc = tsc_or_error.release_value();
++            register_time_source(tsc).release_value_but_fixme_should_propagate_errors();
+ 
+-        m_time_source = tsc;
++            m_time_source = tsc;
++        }
+     }
+ 
+     if (periodic_timers.size() > taken_periodic_timers_count) {
+@@ -287,12 +291,15 @@ UNMAP_AFTER_INIT void TimeManagement::probe_and_set_x86_hardware_timers()
+         MUST(m_profile_timer->try_to_set_frequency(m_profile_timer->calculate_nearest_possible_frequency(1)));
+     }
+ 
+-    if (APIC::initialized()) {
++    if (APIC::initialized() && m_time_source) {
+         if (auto* apic_timer = APIC::the().initialize_timers(*m_time_source)) {
+             dmesgln("Duration: Using APIC timer as system timer");
+             m_system_timer = apic_timer;
+         }
+     }
++
++    if (!m_system_timer || !m_time_source)
++        PANIC("TimeManagement: No supported timer or time source was found");
+ }
+ #elif ARCH(AARCH64)
+ UNMAP_AFTER_INIT void TimeManagement::probe_and_set_aarch64_hardware_timers()
+-- 
+2.43.0
+

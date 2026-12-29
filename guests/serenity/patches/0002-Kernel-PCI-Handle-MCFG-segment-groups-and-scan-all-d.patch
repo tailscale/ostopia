@@ -1,0 +1,116 @@
+From 8fdec8e52a6d88d75bb2369928bf338f5ab2df98 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <brad@danga.com>
+Date: Tue, 29 Dec 2026 15:39:00 +0000
+Subject: [PATCH 2/8] Kernel/PCI: Handle MCFG segment groups and scan all
+ domain buses
+
+Merge ACPI MCFG descriptors that share the same PCI segment group and
+base address into a single domain keyed by seg_group_number instead of
+the descriptor index. Per PCI Firmware Specification 4.1.2, MCFG
+base_addr always corresponds to bus 0 of the segment group, so offset
+it by start_bus * MEMORY_RANGE_PER_BUS when constructing
+MemoryBackedHostBridge (which expects the ECAM base of start_bus).
+
+In HostController::enumerate_attached_devices(), scan all buses in
+[start_bus, end_bus] that have not already been reached via PCI-to-PCI
+bridges so systems with multiple PCIe root complexes on non-zero buses
+(such as AWS Nitro) are enumerated properly.
+---
+ Kernel/Bus/PCI/Access.cpp                    | 36 +++++++++++++++++---
+ Kernel/Bus/PCI/Controller/HostController.cpp | 30 +++++-----------
+ 2 files changed, 39 insertions(+), 27 deletions(-)
+
+diff --git a/Kernel/Bus/PCI/Access.cpp b/Kernel/Bus/PCI/Access.cpp
+index 9da55dd866..aa27f6573d 100644
+--- a/Kernel/Bus/PCI/Access.cpp
++++ b/Kernel/Bus/PCI/Access.cpp
+@@ -122,14 +122,40 @@ UNMAP_AFTER_INIT bool Access::find_and_register_pci_host_bridges_from_acpi_mcfg_
+         return false;
+     auto& mcfg = *(ACPI::Structures::MCFG*)mcfg_region_or_error.value()->vaddr().offset(mcfg_table.offset_in_page()).as_ptr();
+     dbgln_if(PCI_DEBUG, "PCI: Checking MCFG @ {}, {}", VirtualAddress(&mcfg), mcfg_table);
+-    for (u32 index = 0; index < ((mcfg.header.length - sizeof(ACPI::Structures::MCFG)) / sizeof(ACPI::Structures::PCI_MMIO_Descriptor)); index++) {
++    struct MergedDomain {
++        u16 segment_group;
++        u64 base_addr;
++        u8 start_bus;
++        u8 end_bus;
++    };
++    Vector<MergedDomain> merged_domains;
++    auto descriptor_count = (mcfg.header.length - sizeof(ACPI::Structures::MCFG)) / sizeof(ACPI::Structures::PCI_MMIO_Descriptor);
++    for (u32 index = 0; index < descriptor_count; index++) {
++        u16 seg_group = mcfg.descriptors[index].seg_group_number;
+         u8 start_bus = mcfg.descriptors[index].start_pci_bus;
+         u8 end_bus = mcfg.descriptors[index].end_pci_bus;
+-        u64 start_addr = mcfg.descriptors[index].base_addr;
++        u64 base_addr = mcfg.descriptors[index].base_addr;
++
++        bool merged = false;
++        for (auto& existing : merged_domains) {
++            if (existing.segment_group == seg_group && existing.base_addr == base_addr) {
++                existing.start_bus = min(existing.start_bus, start_bus);
++                existing.end_bus = max(existing.end_bus, end_bus);
++                merged = true;
++                break;
++            }
++        }
++        if (!merged)
++            merged_domains.try_append({ seg_group, base_addr, start_bus, end_bus }).release_value_but_fixme_should_propagate_errors();
++    }
+ 
+-        Domain pci_domain { index, start_bus, end_bus };
+-        dmesgln("PCI: New PCI domain @ {}, PCI buses ({}-{})", PhysicalAddress { start_addr }, start_bus, end_bus);
+-        auto host_bridge = MemoryBackedHostBridge::must_create(pci_domain, PhysicalAddress { start_addr });
++    for (auto const& domain_info : merged_domains) {
++        Domain pci_domain { domain_info.segment_group, domain_info.start_bus, domain_info.end_bus };
++        // Per PCI Firmware Specification 4.1.2, MCFG base_addr always corresponds to bus 0
++        // of the segment group, whereas MemoryBackedHostBridge expects the base address for start_bus.
++        auto start_bus_addr = PhysicalAddress { domain_info.base_addr }.offset(MEMORY_RANGE_PER_BUS * static_cast<size_t>(domain_info.start_bus));
++        dmesgln("PCI: New PCI domain {} @ {}, PCI buses ({}-{})", domain_info.segment_group, start_bus_addr, domain_info.start_bus, domain_info.end_bus);
++        auto host_bridge = MemoryBackedHostBridge::must_create(pci_domain, start_bus_addr);
+         add_host_controller(move(host_bridge));
+     }
+ 
+diff --git a/Kernel/Bus/PCI/Controller/HostController.cpp b/Kernel/Bus/PCI/Controller/HostController.cpp
+index 541282cdd4..b31038bc24 100644
+--- a/Kernel/Bus/PCI/Controller/HostController.cpp
++++ b/Kernel/Bus/PCI/Controller/HostController.cpp
+@@ -195,28 +195,14 @@ UNMAP_AFTER_INIT void HostController::enumerate_attached_devices(Function<void(E
+     VERIFY(Access::the().access_lock().is_locked());
+     VERIFY(Access::the().scan_lock().is_locked());
+     m_enumerated_buses.fill(false);
+-    // First scan bus 0. Find any device on that bus, and if it's a PCI-to-PCI
+-    // bridge, recursively scan it too.
+-    m_enumerated_buses.set(m_domain.start_bus(), true);
+-    enumerate_bus(callback, post_bridge_callback, m_domain.start_bus(), true);
+-
+-    // Handle Multiple PCI host bridges on bus 0, device 0, functions 1-7 (function 0
+-    // is the main host bridge).
+-    // If we happen to miss some PCI buses because they are not reachable through
+-    // recursive PCI-to-PCI bridges starting from bus 0, we might find them here.
+-    if ((read8_field(0, 0, 0, PCI::RegisterOffset::HEADER_TYPE) & 0x80) != 0) {
+-        for (int bus_as_function_number = 1; bus_as_function_number < 8; ++bus_as_function_number) {
+-            if (read16_field(0, 0, bus_as_function_number, PCI::RegisterOffset::VENDOR_ID) == PCI::NONE_VALUE)
+-                continue;
+-            if (read8_field(0, 0, bus_as_function_number, PCI::RegisterOffset::CLASS) != to_underlying(PCI::ClassID::Bridge))
+-                continue;
+-            if (Checked<u8>::addition_would_overflow(m_domain.start_bus(), bus_as_function_number))
+-                break;
+-            if (m_enumerated_buses.get(m_domain.start_bus() + bus_as_function_number))
+-                continue;
+-            enumerate_bus(callback, post_bridge_callback, m_domain.start_bus() + bus_as_function_number, false);
+-            m_enumerated_buses.set(m_domain.start_bus() + bus_as_function_number, true);
+-        }
++    // Scan every bus in the domain that has not already been reached through a
++    // PCI-to-PCI bridge. Systems with multiple PCIe root complexes can place
++    // root bridges on non-zero buses even when bus 0 has no devices.
++    for (u16 bus = m_domain.start_bus(); bus <= m_domain.end_bus(); ++bus) {
++        if (m_enumerated_buses.get(bus))
++            continue;
++        m_enumerated_buses.set(bus, true);
++        enumerate_bus(callback, post_bridge_callback, bus, true);
+     }
+ }
+ 
+-- 
+2.43.0
+

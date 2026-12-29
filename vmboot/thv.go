@@ -112,7 +112,7 @@ func BuildTHVArgs(
 	switch bootMode {
 	case BootDirectKernel, BootPVH, BootMultiboot1:
 		k := img.Kernel
-		if nitro && spec.Arch == "arm64" && img.EFIKernel != "" {
+		if nitro && img.EFIKernel != "" && (spec.Arch == "arm64" || spec.OS == "serenity") {
 			k = img.EFIKernel
 		}
 		if k == "" {

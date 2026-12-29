@@ -1,0 +1,88 @@
+From 2db4e9bd16a9143b8f3a3018fc5b8a89357fa81d Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <brad@danga.com>
+Date: Tue, 29 Dec 2026 15:39:00 +0000
+Subject: [PATCH 6/8] Kernel/VirtIO: Correct VirtIONetworkAdapter RX sizing,
+ length, and link
+
+Fix several defects in VirtIONetworkAdapter:
+- Compute RX_BUFFER_SIZE as sizeof(VirtIONetHdr) + MAX_RX_FRAME_SIZE
+  instead of multiplying the two.
+- Pass the actual used byte count from pop_used_buffer_chain() to
+  did_receive() instead of the full descriptor length.
+- Check rx_queue.has_free_slots() while populating initial RX buffers
+  so queues smaller than MAX_INFLIGHT_PACKETS do not panic.
+- Read the u8 duplex config field with config_read8() instead of
+  config_read32(), and correct VIRTIO_NET_F_RSC_EXT (bit 61) and
+  VIRTIO_NET_F_STANDBY (bit 62).
+- Assume link is up when VIRTIO_NET_F_STATUS is not negotiated, per
+  VirtIO 1.2 section 5.1.5.
+---
+ Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp | 17 +++++++++++------
+ 1 file changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp b/Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp
+index a68545cf6c..6107683fcc 100644
+--- a/Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp
++++ b/Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp
+@@ -40,8 +40,8 @@ static constexpr u64 VIRTIO_NET_F_HOST_USO = (1ull << 56);           // Device c
+ static constexpr u64 VIRTIO_NET_F_HASH_REPORT = (1ull << 57);        // Device can report per-packet hash value and a type of calculated hash.
+ static constexpr u64 VIRTIO_NET_F_GUEST_HDRLEN = (1ull << 59);       // Driver can provide the exact hdr_len value.
+ static constexpr u64 VIRTIO_NET_F_RSS = (1ull << 60);                // Device supports RSS with Toeplitz hash calculation
+-static constexpr u64 VIRTIO_NET_F_RSC_EXT = (1ull << 21);            // Device can process duplicated ACKs and report number of coalesced segments and duplicated ACKs.
+-static constexpr u64 VIRTIO_NET_F_STANDBY = (1ull << 63);            // Device may act as a standby for a primary device with the same MAC address.
++static constexpr u64 VIRTIO_NET_F_RSC_EXT = (1ull << 61);            // Device can process duplicated ACKs and report number of coalesced segments and duplicated ACKs.
++static constexpr u64 VIRTIO_NET_F_STANDBY = (1ull << 62);            // Device may act as a standby for a primary device with the same MAC address.
+ static constexpr u64 VIRTIO_NET_F_SPEED_DUPLEX = (1ull << 63);       // Device reports speed and duplex.
+ 
+ static constexpr u16 VIRTIO_NET_S_LINK_UP = 1;
+@@ -88,7 +88,7 @@ static constexpr u16 RECEIVEQ = 0;
+ static constexpr u16 TRANSMITQ = 1;
+ 
+ static constexpr size_t MAX_RX_FRAME_SIZE = 1514; // Non-jumbo Ethernet frame limit.
+-static constexpr size_t RX_BUFFER_SIZE = sizeof(VirtIONetHdr) * MAX_RX_FRAME_SIZE;
++static constexpr size_t RX_BUFFER_SIZE = sizeof(VirtIONetHdr) + MAX_RX_FRAME_SIZE;
+ static constexpr u16 MAX_INFLIGHT_PACKETS = 128;
+ 
+ UNMAP_AFTER_INIT ErrorOr<bool> VirtIONetworkAdapter::probe(PCI::DeviceIdentifier const& pci_device_identifier)
+@@ -152,7 +152,7 @@ UNMAP_AFTER_INIT ErrorOr<void> VirtIONetworkAdapter::initialize_virtio_resources
+         auto& rx_queue = get_queue(RECEIVEQ);
+         SpinlockLocker queue_lock(rx_queue.lock());
+         VirtIO::QueueChain chain(rx_queue);
+-        while (m_rx_buffers->available_bytes() > RX_BUFFER_SIZE) {
++        while (rx_queue.has_free_slots() && m_rx_buffers->available_bytes() >= RX_BUFFER_SIZE) {
+             // We know that the RingBuffer will not wraparound in this loop. But it's still awkward.
+             auto buffer_start = MUST(m_rx_buffers->reserve_space(RX_BUFFER_SIZE));
+             VERIFY(chain.add_buffer_to_chain(buffer_start, RX_BUFFER_SIZE, VirtIO::BufferType::DeviceWritable));
+@@ -179,6 +179,9 @@ ErrorOr<void> VirtIONetworkAdapter::handle_device_config_change()
+         if (is_feature_accepted(VIRTIO_NET_F_STATUS)) {
+             u16 status = transport_entity().config_read16(*m_device_config, offsetof(VirtIONetConfig, status));
+             m_link_up = (status & VIRTIO_NET_S_LINK_UP) != 0;
++        } else {
++            // Per VirtIO 1.2 section 5.1.5, assume the link is active when VIRTIO_NET_F_STATUS is not negotiated.
++            m_link_up = true;
+         }
+         if (is_feature_accepted(VIRTIO_NET_F_MTU)) {
+             u16 mtu = transport_entity().config_read16(*m_device_config, offsetof(VirtIONetConfig, mtu));
+@@ -187,7 +190,7 @@ ErrorOr<void> VirtIONetworkAdapter::handle_device_config_change()
+         if (is_feature_accepted(VIRTIO_NET_F_SPEED_DUPLEX)) {
+             u32 speed = transport_entity().config_read32(*m_device_config, offsetof(VirtIONetConfig, speed));
+             m_link_speed = speed;
+-            u32 duplex = transport_entity().config_read32(*m_device_config, offsetof(VirtIONetConfig, duplex));
++            u8 duplex = transport_entity().config_read8(*m_device_config, offsetof(VirtIONetConfig, duplex));
+             m_link_duplex = duplex == 0x01;
+         }
+     });
+@@ -211,7 +214,9 @@ void VirtIONetworkAdapter::handle_queue_update(u16 queue_index)
+             popped_chain.for_each([&](PhysicalAddress addr, size_t length) {
+                 size_t offset = addr.as_ptr() - m_rx_buffers->start_of_region().as_ptr();
+                 auto* message = reinterpret_cast<VirtIONetHdr*>(m_rx_buffers->vaddr().offset(offset).as_ptr());
+-                did_receive({ message->frame, length - sizeof(VirtIONetHdr) });
++                size_t received_length = min(used, length);
++                if (received_length > sizeof(VirtIONetHdr))
++                    did_receive({ message->frame, received_length - sizeof(VirtIONetHdr) });
+             });
+ 
+             supply_chain_and_notify(RECEIVEQ, popped_chain);
+-- 
+2.43.0
+

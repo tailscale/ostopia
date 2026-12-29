@@ -1,0 +1,134 @@
+From 0330977bbb726fae6d922809812700fcb0e433c1 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <brad@danga.com>
+Date: Tue, 29 Dec 2026 15:39:00 +0000
+Subject: [PATCH 3/8] Kernel/PCI: Support 64-bit BAR sizing and validate MSI-X
+ table size
+
+Update PCI::get_BAR_space_size() to probe both halves of 64-bit memory
+BARs and apply BAR_IO_ADDRESS_MASK for I/O BARs.
+
+Expose DeviceIdentifier::get_msix_table_size(), check that requested
+MSI-X IRQ counts fit within the device's MSI-X table in
+PCI::Device::reserve_irqs(), and clear the MSI-X Function Mask bit
+(bit 14) when enabling MSI-X.
+---
+ Kernel/Bus/PCI/API.cpp       | 30 ++++++++++++++++++++++++++++--
+ Kernel/Bus/PCI/Definitions.h |  2 ++
+ Kernel/Bus/PCI/Device.cpp    | 12 +++++++-----
+ 3 files changed, 37 insertions(+), 7 deletions(-)
+
+diff --git a/Kernel/Bus/PCI/API.cpp b/Kernel/Bus/PCI/API.cpp
+index 4098785188..713a773fec 100644
+--- a/Kernel/Bus/PCI/API.cpp
++++ b/Kernel/Bus/PCI/API.cpp
+@@ -220,14 +220,40 @@ static u32 read32_offsetted(DeviceIdentifier const& identifier, u32 field)
+ size_t get_BAR_space_size(DeviceIdentifier const& identifier, HeaderType0BaseRegister pci_bar)
+ {
+     SpinlockLocker locker(identifier.operation_lock());
+-    // See PCI Spec 2.3, Page 222
++    // See PCI Spec 2.3, Page 222.
+     VERIFY(to_underlying(pci_bar) < 6);
+     u8 field = to_underlying(PCI::RegisterOffset::BAR0) + (to_underlying(pci_bar) << 2);
+     u32 bar_reserved = read32_offsetted(identifier, field);
++    auto space_type = get_BAR_space_type(bar_reserved);
++
++    if (space_type == BARSpaceType::Memory64BitSpace && pci_bar != HeaderType0BaseRegister::BAR5) {
++        u32 next_bar_reserved = read32_offsetted(identifier, field + 4);
++        write32_offsetted(identifier, field, 0xFFFFFFFF);
++        write32_offsetted(identifier, field + 4, 0xFFFFFFFF);
++        u64 space_size = read32_offsetted(identifier, field);
++        space_size |= static_cast<u64>(read32_offsetted(identifier, field + 4)) << 32;
++        write32_offsetted(identifier, field, bar_reserved);
++        write32_offsetted(identifier, field + 4, next_bar_reserved);
++        space_size &= BAR_ADDRESS_MASK;
++        if (space_size == 0)
++            return 0;
++        return (~space_size) + 1;
++    }
++
+     write32_offsetted(identifier, field, 0xFFFFFFFF);
+     u32 space_size = read32_offsetted(identifier, field);
+     write32_offsetted(identifier, field, bar_reserved);
+-    space_size &= BAR_ADDRESS_MASK;
++    if (space_type == BARSpaceType::IOSpace) {
++        space_size &= BAR_IO_ADDRESS_MASK;
++        if (space_size == 0)
++            return 0;
++        if ((space_size & 0xFFFF0000) == 0)
++            space_size |= 0xFFFF0000;
++    } else {
++        space_size &= BAR_ADDRESS_MASK;
++        if (space_size == 0)
++            return 0;
++    }
+     space_size = (~space_size) + 1;
+     return space_size;
+ }
+diff --git a/Kernel/Bus/PCI/Definitions.h b/Kernel/Bus/PCI/Definitions.h
+index 67202f09f1..49865aa2f2 100644
+--- a/Kernel/Bus/PCI/Definitions.h
++++ b/Kernel/Bus/PCI/Definitions.h
+@@ -106,6 +106,7 @@ static constexpr u8 MSI_MMC_FORMAT_MASK = 0xe;
+ static constexpr u16 MSIX_CONTROL_TABLE_MASK = 0x07ff;
+ static constexpr u8 MSIX_TABLE_BIR_MASK = 0x7;
+ static constexpr u32 MSIX_TABLE_OFFSET_MASK = 0xffff'fff8;
++static constexpr u16 MSIX_CONTROL_FUNCTION_MASK = 0x4000;
+ static constexpr u16 MSIX_CONTROL_ENABLE = 0x8000;
+ static constexpr u8 MSIX_CONTROL_OFFSET = 2;
+ static constexpr u8 MSIX_TABLE_OFFSET_OFFSET = 4;
+@@ -553,6 +554,7 @@ public:
+ 
+     void initialize();
+     bool is_msix_capable() const { return m_msix_info.table_size > 0; }
++    u16 get_msix_table_size() const { return m_msix_info.table_size; }
+     u8 get_msix_table_bar() const { return m_msix_info.table_bar; }
+     u32 get_msix_table_offset() const { return m_msix_info.table_offset; }
+ 
+diff --git a/Kernel/Bus/PCI/Device.cpp b/Kernel/Bus/PCI/Device.cpp
+index dcd544d501..fef99ca23b 100644
+--- a/Kernel/Bus/PCI/Device.cpp
++++ b/Kernel/Bus/PCI/Device.cpp
+@@ -85,7 +85,7 @@ void Device::enable_extended_message_signalled_interrupts()
+ {
+     for (auto& capability : m_pci_identifier->capabilities()) {
+         if (capability.id().value() == PCI::Capabilities::ID::MSIX)
+-            capability.write16(MSI_CONTROL_OFFSET, capability.read16(MSI_CONTROL_OFFSET) | MSIX_CONTROL_ENABLE);
++            capability.write16(MSIX_CONTROL_OFFSET, (capability.read16(MSIX_CONTROL_OFFSET) | MSIX_CONTROL_ENABLE) & ~(MSIX_CONTROL_FUNCTION_MASK));
+     }
+ }
+ 
+@@ -93,7 +93,7 @@ void Device::disable_extended_message_signalled_interrupts()
+ {
+     for (auto& capability : m_pci_identifier->capabilities()) {
+         if (capability.id().value() == PCI::Capabilities::ID::MSIX)
+-            capability.write16(MSI_CONTROL_OFFSET, capability.read16(MSI_CONTROL_OFFSET) & ~(MSIX_CONTROL_ENABLE));
++            capability.write16(MSIX_CONTROL_OFFSET, capability.read16(MSIX_CONTROL_OFFSET) & ~(MSIX_CONTROL_ENABLE));
+     }
+ }
+ 
+@@ -108,7 +108,8 @@ PCI::InterruptType Device::get_interrupt_type()
+ ErrorOr<InterruptType> Device::reserve_irqs(size_t number_of_irqs, AllowedInterruptTypes allowed_interrupt_types)
+ {
+     // Let us not allow partial allocation of IRQs for MSIx.
+-    if (has_flag(allowed_interrupt_types, AllowedInterruptTypes::MSIX) && is_msix_capable()) {
++    if (has_flag(allowed_interrupt_types, AllowedInterruptTypes::MSIX) && is_msix_capable()
++        && number_of_irqs <= m_pci_identifier->get_msix_table_size()) {
+         m_interrupt_range.m_start_irq = TRY(InterruptManagement::the().reserve_interrupt_handlers(number_of_irqs));
+         m_interrupt_range.m_irq_count = number_of_irqs;
+         m_interrupt_range.m_type = InterruptType::MSIX;
+@@ -137,9 +138,10 @@ ErrorOr<InterruptType> Device::reserve_irqs(size_t number_of_irqs, AllowedInterr
+ 
+ PhysicalAddress Device::msix_table_entry_address(InterruptNumber irq)
+ {
+-    auto index = static_cast<int>(irq.value()) - m_interrupt_range.m_start_irq.value();
++    VERIFY(irq >= m_interrupt_range.m_start_irq);
++    auto index = irq.value() - m_interrupt_range.m_start_irq.value();
+ 
+-    VERIFY(index < m_interrupt_range.m_irq_count);
++    VERIFY(index < m_interrupt_range.m_irq_count.value());
+     auto table_bar_paddr = PCI::get_bar_address(device_identifier(), static_cast<PCI::HeaderType0BaseRegister>(m_pci_identifier->get_msix_table_bar())).release_value_but_fixme_should_propagate_errors();
+     auto table_offset = m_pci_identifier->get_msix_table_offset();
+ 
+-- 
+2.43.0
+

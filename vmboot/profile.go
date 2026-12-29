@@ -373,21 +373,21 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "serenity":
 		signer, _ := serenity.CISSHKeyPair()
 		return Profile{
-			SSHUser:           "anon",
-			SSHSigner:         signer,
-			PoweroffCmd:       "shutdown -n",
-			RAMMB:             2048,
-			CPUs:              2,
-			SmokeCmds:         []string{"uname -a", "id", "ls /"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM},
-			QEMUBoot:          BootMultiboot1,
-			THVKVMBoot:        BootMultiboot1,
-			DiskBus:           DiskVirtioBlk,
-			NICModel:          NICE1000,
-			KernelArgs:        "hello root=lun1:0:0 serial_debug graphics_subsystem_mode=off system_mode=text",
-			THVPlatform:       "virtio_transitional=on",
-			Desktop:           true,
-			NitroSandboxError: "32-bit Multiboot1 ELF rejected by Nitro (needs 64-bit EFI loader) and Serenity VirtIO drivers match only transitional PCI IDs (0x1000/0x1001)",
+			SSHUser:      "anon",
+			SSHSigner:    signer,
+			PoweroffCmd:  "shutdown -n",
+			RAMMB:        2048,
+			CPUs:         2,
+			SmokeCmds:    []string{"uname -a", "id", "ls /"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootMultiboot1,
+			THVKVMBoot:   BootMultiboot1,
+			THVNitro:     BootDirectKernel,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			KernelArgs:   "hello root=lun1:0:0 serial_debug graphics_subsystem_mode=off system_mode=text",
+			Desktop:      true,
+			NitroSandbox: true,
 		}, true
 	case "macos":
 		return Profile{

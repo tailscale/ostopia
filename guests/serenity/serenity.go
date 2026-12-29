@@ -1,18 +1,20 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Package serenity builds a SerenityOS (x86_64) Multiboot1 + QCOW2 image from
-// a pinned upstream SerenityOS commit inside Docker, bundling the Dropbear SSH
-// server port configured to autostart in both headless text mode (default CI)
-// and graphical desktop mode (on-demand --gui / ostopia web).
+// Package serenity builds a SerenityOS (x86_64) Multiboot1 + UEFI + QCOW2 image
+// from a pinned upstream SerenityOS commit inside Docker, applying OStopia's
+// modern VirtIO 1.0, MSI-X, MCFG, and HPET-less TSC/APIC patches and bundling
+// the Dropbear SSH server port configured to autostart in both headless text
+// mode (default CI) and graphical desktop mode (on-demand --gui / ostopia web).
 package serenity
 
 import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	_ "embed"
+	"embed"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +46,9 @@ func CISSHKeyPair() (ssh.Signer, string) {
 //go:embed Dockerfile.serenity
 var dockerfile []byte
 
+//go:embed patches/*.patch
+var patchesFS embed.FS
+
 const (
 	serenityCommit = "6a3a84a2a3e28f4b0f8f1a78a4b0de9fadeddb01"
 	serenitySHA256 = "56728c036d9214ec1e97d373500249221638785300efa0f2e28716c20022a538"
@@ -72,12 +77,13 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 		Spec:         spec,
 		RequiredBins: []string{"docker"},
 		Manifest: ostopia.ManifestSpec{
-			Spec:       spec,
-			Hypervisor: image.HypervisorQEMU,
-			DiskFile:   "disk.qcow2",
-			KernelFile: "kernel",
+			Spec:          spec,
+			Hypervisor:    image.HypervisorQEMU,
+			DiskFile:      "disk.qcow2",
+			KernelFile:    "kernel",
+			EFIKernelFile: "kernel.efi",
 		},
-		UploadFiles: []string{"disk.qcow2", "kernel"},
+		UploadFiles: []string{"disk.qcow2", "kernel", "kernel.efi"},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
 			return buildImage(ctx, tc, vd)
 		},
@@ -95,6 +101,27 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.Versi
 	dfPath := filepath.Join(tmpDir, "Dockerfile")
 	if err := os.WriteFile(dfPath, dockerfile, 0644); err != nil {
 		return err
+	}
+
+	patchDir := filepath.Join(tmpDir, "patches")
+	if err := os.MkdirAll(patchDir, 0755); err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(patchesFS, "patches")
+	if err != nil {
+		return fmt.Errorf("reading embedded patches: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, err := patchesFS.ReadFile("patches/" + e.Name())
+		if err != nil {
+			return fmt.Errorf("reading embedded patch %s: %w", e.Name(), err)
+		}
+		if err := os.WriteFile(filepath.Join(patchDir, e.Name()), data, 0644); err != nil {
+			return err
+		}
 	}
 
 	_, pubKey := CISSHKeyPair()
@@ -120,10 +147,14 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.Versi
 	defer func() { _ = exec.Command("docker", "rm", "-f", cid).Run() }()
 
 	kernelDst := filepath.Join(vd.Dir, "kernel")
+	kernelEFIDst := filepath.Join(vd.Dir, "kernel.efi")
 	rawDisk := filepath.Join(tmpDir, "disk.raw")
-	tc.Logf("extracting Kernel.multiboot and ext2 rootfs from %s...", tag)
+	tc.Logf("extracting Kernel.multiboot, Kernel.efi, and ext2 rootfs from %s...", tag)
 	if err := tc.Command(ctx, "docker", "cp", cid+":/out/kernel", kernelDst); err != nil {
 		return fmt.Errorf("extracting kernel: %w", err)
+	}
+	if err := tc.Command(ctx, "docker", "cp", cid+":/out/kernel.efi", kernelEFIDst); err != nil {
+		return fmt.Errorf("extracting kernel.efi: %w", err)
 	}
 	if err := tc.Command(ctx, "docker", "cp", cid+":/out/disk.raw", rawDisk); err != nil {
 		return fmt.Errorf("extracting disk.raw: %w", err)

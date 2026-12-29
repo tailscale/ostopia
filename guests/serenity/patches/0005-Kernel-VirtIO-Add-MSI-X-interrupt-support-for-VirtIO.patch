@@ -1,0 +1,585 @@
+From 4277935fb24eb5c49987345ff6705165fc53c21e Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <brad@danga.com>
+Date: Tue, 29 Dec 2026 15:39:00 +0000
+Subject: [PATCH 5/8] Kernel/VirtIO: Add MSI-X interrupt support for VirtIO
+ PCIe devices
+
+Configure MSI-X interrupts for modern VirtIO PCIe devices when the
+device supports MSI-X, falling back to pin-based INTx interrupts when
+MSI-X is unavailable.
+
+Reserve per-queue MSI-X vectors (entry 0 for config changes and entry
+k + 1 for queue k) when the MSI-X table is large enough, or 2 vectors
+(entry 0 for config, entry 1 shared across queues) when fewer vectors
+are available. Program COMMON_CFG_MSIX_CONFIG and
+COMMON_CFG_QUEUE_MSIX_VECTOR after device reset and verify readback
+against VIRTIO_MSI_NO_VECTOR (0xffff).
+
+Per VirtIO 1.0 section 4.1.4.5, ISR status is not set when MSI-X is
+active, so dispatch MSI-X config and queue handlers directly without
+reading isr_status(). Also drain all queues with available data on
+shared queue and INTx interrupts rather than returning after the first
+queue.
+---
+ Kernel/Bus/VirtIO/Definitions.h               |   2 +
+ Kernel/Bus/VirtIO/Device.cpp                  |  86 +++++++++----
+ Kernel/Bus/VirtIO/Device.h                    |   6 +
+ Kernel/Bus/VirtIO/Transport/Entity.cpp        |   8 ++
+ Kernel/Bus/VirtIO/Transport/Entity.h          |   5 +
+ .../Bus/VirtIO/Transport/InterruptHandler.cpp |  15 +++
+ .../Bus/VirtIO/Transport/InterruptHandler.h   |   4 +
+ .../Transport/PCIe/InterruptHandler.cpp       |  22 +++-
+ .../VirtIO/Transport/PCIe/InterruptHandler.h  |  15 ++-
+ .../VirtIO/Transport/PCIe/TransportLink.cpp   | 115 ++++++++++++++++--
+ .../Bus/VirtIO/Transport/PCIe/TransportLink.h |  12 +-
+ 11 files changed, 246 insertions(+), 44 deletions(-)
+
+diff --git a/Kernel/Bus/VirtIO/Definitions.h b/Kernel/Bus/VirtIO/Definitions.h
+index 0e3322a8a5..9f86d0abf3 100644
+--- a/Kernel/Bus/VirtIO/Definitions.h
++++ b/Kernel/Bus/VirtIO/Definitions.h
+@@ -58,6 +58,8 @@ namespace Kernel::VirtIO {
+ #define QUEUE_INTERRUPT 0x1
+ #define DEVICE_CONFIG_INTERRUPT 0x2
+ 
++#define VIRTIO_MSI_NO_VECTOR 0xffff
++
+ enum class ConfigurationType : u8 {
+     Common = 1,
+     Notify = 2,
+diff --git a/Kernel/Bus/VirtIO/Device.cpp b/Kernel/Bus/VirtIO/Device.cpp
+index 01cf7b283a..1dd373fd88 100644
+--- a/Kernel/Bus/VirtIO/Device.cpp
++++ b/Kernel/Bus/VirtIO/Device.cpp
+@@ -12,10 +12,6 @@ namespace Kernel::VirtIO {
+ UNMAP_AFTER_INIT ErrorOr<void> Device::initialize_virtio_resources()
+ {
+     TRY(m_transport_entity->locate_configurations_and_resources({}, *this));
+-    // NOTE: We enable interrupts at least after the m_register_bases[0] ptr is
+-    // assigned with an IOWindow, to ensure that in case of getting an interrupt
+-    // we can access registers from that IO window range.
+-    m_transport_entity->enable_interrupts({});
+ 
+     // NOTE: Status bits should be set to 0 to keep them in sync, because
+     // we reset the device shortly afterwards.
+@@ -98,7 +94,7 @@ ErrorOr<void> Device::setup_queues(u16 requested_queue_count)
+         if (requested_queue_count == 0) {
+             m_queue_count = maximum_queue_count;
+         } else if (requested_queue_count > maximum_queue_count) {
+-            dbgln("{}: {} queues requested but only {} available!", m_class_name, m_queue_count, maximum_queue_count);
++            dbgln("{}: {} queues requested but only {} available!", m_class_name, requested_queue_count, maximum_queue_count);
+             return Error::from_errno(ENXIO);
+         } else {
+             m_queue_count = requested_queue_count;
+@@ -108,6 +104,9 @@ ErrorOr<void> Device::setup_queues(u16 requested_queue_count)
+         dbgln("{}: device's available queue count could not be determined!", m_class_name);
+     }
+ 
++    TRY(m_transport_entity->setup_interrupts({}, *this, m_queue_count));
++    m_last_config_generation = m_transport_entity->read_config_generation();
++
+     dbgln_if(VIRTIO_DEBUG, "{}: Setting up {} queues", m_class_name, m_queue_count);
+     for (u16 i = 0; i < m_queue_count; i++)
+         TRY(setup_queue(i));
+@@ -115,6 +114,8 @@ ErrorOr<void> Device::setup_queues(u16 requested_queue_count)
+     // NOTE: Queues can only be activated *after* all others queues were also configured
+     for (u16 i = 0; i < m_queue_count; i++)
+         TRY(m_transport_entity->activate_queue({}, i));
++
++    m_transport_entity->enable_interrupts({});
+     return {};
+ }
+ 
+@@ -128,30 +129,71 @@ void Device::finish_init()
+     dbgln_if(VIRTIO_DEBUG, "{}: Finished initialization", m_class_name);
+ }
+ 
+-bool Device::handle_irq(Badge<TransportInterruptHandler>)
++void Device::handle_config_change_interrupt()
+ {
+-    u8 isr_type = m_transport_entity->isr_status();
+-    if ((isr_type & (QUEUE_INTERRUPT | DEVICE_CONFIG_INTERRUPT)) == 0) {
+-        dbgln_if(VIRTIO_DEBUG, "{}: Handling interrupt with unknown type: {}", class_name(), isr_type);
+-        return false;
++    dbgln_if(VIRTIO_DEBUG, "{}: VirtIO Device config interrupt!", class_name());
++    m_last_config_generation = m_transport_entity->read_config_generation();
++    if (handle_device_config_change().is_error()) {
++        set_status_bit(DEVICE_STATUS_FAILED);
++        dbgln("{}: Failed to handle device config change!", class_name());
+     }
+-    if (isr_type & DEVICE_CONFIG_INTERRUPT) {
+-        dbgln_if(VIRTIO_DEBUG, "{}: VirtIO Device config interrupt!", class_name());
+-        if (handle_device_config_change().is_error()) {
+-            set_status_bit(DEVICE_STATUS_FAILED);
+-            dbgln("{}: Failed to handle device config change!", class_name());
++}
++
++bool Device::handle_queue_interrupt(Optional<u16> queue_index)
++{
++    dbgln_if(VIRTIO_DEBUG, "{}: VirtIO Queue interrupt!", class_name());
++    if (queue_index.has_value()) {
++        if (queue_index.value() < m_queues.size() && get_queue(queue_index.value()).new_data_available()) {
++            handle_queue_update(queue_index.value());
++            return true;
+         }
++        return false;
+     }
+-    if (isr_type & QUEUE_INTERRUPT) {
+-        dbgln_if(VIRTIO_DEBUG, "{}: VirtIO Queue interrupt!", class_name());
+-        for (size_t i = 0; i < m_queues.size(); i++) {
+-            if (get_queue(i).new_data_available()) {
+-                handle_queue_update(i);
+-                return true;
+-            }
++
++    bool handled_any_queue = false;
++    for (size_t i = 0; i < m_queues.size(); i++) {
++        if (get_queue(i).new_data_available()) {
++            handle_queue_update(i);
++            handled_any_queue = true;
+         }
++    }
++    if (!handled_any_queue)
+         dbgln_if(VIRTIO_DEBUG, "{}: Got queue interrupt but all queues are up to date!", class_name());
++    return handled_any_queue;
++}
++
++bool Device::handle_irq(Badge<TransportInterruptHandler>)
++{
++    u8 isr_type = m_transport_entity->isr_status();
++    if ((isr_type & (QUEUE_INTERRUPT | DEVICE_CONFIG_INTERRUPT)) == 0) {
++        dbgln_if(VIRTIO_DEBUG, "{}: Handling interrupt with unknown type: {}", class_name(), isr_type);
++        return false;
+     }
++    if (isr_type & DEVICE_CONFIG_INTERRUPT)
++        handle_config_change_interrupt();
++    if (isr_type & QUEUE_INTERRUPT)
++        handle_queue_interrupt({});
++    return true;
++}
++
++bool Device::handle_config_irq(Badge<TransportInterruptHandler>)
++{
++    handle_config_change_interrupt();
++    return true;
++}
++
++bool Device::handle_queue_irq(Badge<TransportInterruptHandler>, Optional<u16> queue_index)
++{
++    handle_queue_interrupt(queue_index);
++    return true;
++}
++
++bool Device::handle_shared_msix_irq(Badge<TransportInterruptHandler>)
++{
++    auto current_generation = m_transport_entity->read_config_generation();
++    if (current_generation.has_value() && current_generation != m_last_config_generation)
++        handle_config_change_interrupt();
++    handle_queue_interrupt({});
+     return true;
+ }
+ 
+diff --git a/Kernel/Bus/VirtIO/Device.h b/Kernel/Bus/VirtIO/Device.h
+index 675106a7f9..a1b5d68b55 100644
+--- a/Kernel/Bus/VirtIO/Device.h
++++ b/Kernel/Bus/VirtIO/Device.h
+@@ -26,6 +26,9 @@ public:
+     virtual ErrorOr<void> initialize_virtio_resources();
+ 
+     bool handle_irq(Badge<TransportInterruptHandler>);
++    bool handle_config_irq(Badge<TransportInterruptHandler>);
++    bool handle_queue_irq(Badge<TransportInterruptHandler>, Optional<u16> queue_index);
++    bool handle_shared_msix_irq(Badge<TransportInterruptHandler>);
+ 
+ protected:
+     virtual StringView class_name() const { return "VirtIO::Device"sv; }
+@@ -82,6 +85,8 @@ private:
+     ErrorOr<void> setup_queue(u16 queue_index);
+     ErrorOr<void> activate_queue(u16 queue_index);
+     void notify_queue(u16 queue_index);
++    void handle_config_change_interrupt();
++    bool handle_queue_interrupt(Optional<u16> queue_index);
+ 
+     Vector<NonnullOwnPtr<Queue>> m_queues;
+ 
+@@ -89,6 +94,7 @@ private:
+ 
+     u16 m_queue_count { 0 };
+     u8 m_status { 0 };
++    Optional<u8> m_last_config_generation;
+     u64 m_accepted_features { 0 };
+     SetOnce m_did_accept_features;
+     SetOnce m_did_setup_queues;
+diff --git a/Kernel/Bus/VirtIO/Transport/Entity.cpp b/Kernel/Bus/VirtIO/Transport/Entity.cpp
+index 322d7ca9ac..6a7b1a2bc6 100644
+--- a/Kernel/Bus/VirtIO/Transport/Entity.cpp
++++ b/Kernel/Bus/VirtIO/Transport/Entity.cpp
+@@ -96,6 +96,7 @@ ErrorOr<NonnullOwnPtr<Queue>> TransportEntity::setup_queue(Badge<VirtIO::Device>
+     config_write64(*m_common_cfg, COMMON_CFG_QUEUE_DESC, queue->descriptor_area().get());
+     config_write64(*m_common_cfg, COMMON_CFG_QUEUE_DRIVER, queue->driver_area().get());
+     config_write64(*m_common_cfg, COMMON_CFG_QUEUE_DEVICE, queue->device_area().get());
++    TRY(configure_queue_interrupt(queue_index));
+     return queue;
+ }
+ 
+@@ -165,4 +166,11 @@ u8 TransportEntity::read_status_bits()
+     return config_read8(*m_common_cfg, COMMON_CFG_DEVICE_STATUS);
+ }
+ 
++Optional<u8> TransportEntity::read_config_generation()
++{
++    if (!m_common_cfg)
++        return {};
++    return config_read8(*m_common_cfg, COMMON_CFG_CONFIG_GENERATION);
++}
++
+ }
+diff --git a/Kernel/Bus/VirtIO/Transport/Entity.h b/Kernel/Bus/VirtIO/Transport/Entity.h
+index 7204e910b8..f75de848e2 100644
+--- a/Kernel/Bus/VirtIO/Transport/Entity.h
++++ b/Kernel/Bus/VirtIO/Transport/Entity.h
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include <AK/Optional.h>
+ #include <AK/SetOnce.h>
+ #include <AK/Types.h>
+ #include <Kernel/Bus/VirtIO/Definitions.h>
+@@ -19,6 +20,7 @@ public:
+     virtual ~TransportEntity() = default;
+ 
+     virtual ErrorOr<void> locate_configurations_and_resources(Badge<VirtIO::Device>, VirtIO::Device&) = 0;
++    virtual ErrorOr<void> setup_interrupts(Badge<VirtIO::Device>, VirtIO::Device&, u16 queue_count) = 0;
+     virtual void disable_interrupts(Badge<VirtIO::Device>) = 0;
+     virtual void enable_interrupts(Badge<VirtIO::Device>) = 0;
+ 
+@@ -37,6 +39,7 @@ public:
+     void reset_device(Badge<VirtIO::Device>);
+ 
+     u8 read_status_bits();
++    Optional<u8> read_config_generation();
+     u8 isr_status();
+     u64 get_device_features();
+ 
+@@ -80,6 +83,8 @@ public:
+ protected:
+     TransportEntity() = default;
+ 
++    virtual ErrorOr<void> configure_queue_interrupt(u16) { return {}; }
++
+     auto mapping_for_resource_index(u8) -> IOWindow&;
+ 
+     void set_status_bits(u8 status_bits);
+diff --git a/Kernel/Bus/VirtIO/Transport/InterruptHandler.cpp b/Kernel/Bus/VirtIO/Transport/InterruptHandler.cpp
+index d544efa917..e40493b9d5 100644
+--- a/Kernel/Bus/VirtIO/Transport/InterruptHandler.cpp
++++ b/Kernel/Bus/VirtIO/Transport/InterruptHandler.cpp
+@@ -19,4 +19,19 @@ bool TransportInterruptHandler::notify_parent_device_on_interrupt()
+     return m_parent_device.handle_irq({});
+ }
+ 
++bool TransportInterruptHandler::notify_parent_device_on_config_interrupt()
++{
++    return m_parent_device.handle_config_irq({});
++}
++
++bool TransportInterruptHandler::notify_parent_device_on_queue_interrupt(Optional<u16> queue_index)
++{
++    return m_parent_device.handle_queue_irq({}, queue_index);
++}
++
++bool TransportInterruptHandler::notify_parent_device_on_shared_msix_interrupt()
++{
++    return m_parent_device.handle_shared_msix_irq({});
++}
++
+ }
+diff --git a/Kernel/Bus/VirtIO/Transport/InterruptHandler.h b/Kernel/Bus/VirtIO/Transport/InterruptHandler.h
+index 647b636f60..fee20f39ba 100644
+--- a/Kernel/Bus/VirtIO/Transport/InterruptHandler.h
++++ b/Kernel/Bus/VirtIO/Transport/InterruptHandler.h
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include <AK/Optional.h>
+ #include <AK/Types.h>
+ 
+ namespace Kernel::VirtIO {
+@@ -16,6 +17,9 @@ protected:
+     TransportInterruptHandler(VirtIO::Device&);
+ 
+     bool notify_parent_device_on_interrupt();
++    bool notify_parent_device_on_config_interrupt();
++    bool notify_parent_device_on_queue_interrupt(Optional<u16> queue_index);
++    bool notify_parent_device_on_shared_msix_interrupt();
+ 
+ private:
+     VirtIO::Device& m_parent_device;
+diff --git a/Kernel/Bus/VirtIO/Transport/PCIe/InterruptHandler.cpp b/Kernel/Bus/VirtIO/Transport/PCIe/InterruptHandler.cpp
+index b7e6eb51e0..fbeda980e1 100644
+--- a/Kernel/Bus/VirtIO/Transport/PCIe/InterruptHandler.cpp
++++ b/Kernel/Bus/VirtIO/Transport/PCIe/InterruptHandler.cpp
+@@ -8,20 +8,34 @@
+ 
+ namespace Kernel::VirtIO {
+ 
+-ErrorOr<NonnullOwnPtr<PCIeTransportInterruptHandler>> PCIeTransportInterruptHandler::create(PCIeTransportLink& transport_link, VirtIO::Device& parent_device, InterruptNumber irq)
++ErrorOr<NonnullOwnPtr<PCIeTransportInterruptHandler>> PCIeTransportInterruptHandler::create(PCIeTransportLink& transport_link, VirtIO::Device& parent_device, InterruptNumber irq, InterruptType interrupt_type, Optional<u16> queue_index)
+ {
+-    return TRY(adopt_nonnull_own_or_enomem(new (nothrow) PCIeTransportInterruptHandler(transport_link, parent_device, irq)));
++    return TRY(adopt_nonnull_own_or_enomem(new (nothrow) PCIeTransportInterruptHandler(transport_link, parent_device, irq, interrupt_type, queue_index)));
+ }
+ 
+-PCIeTransportInterruptHandler::PCIeTransportInterruptHandler(PCIeTransportLink& transport_link, VirtIO::Device& parent_device, InterruptNumber irq)
++PCIeTransportInterruptHandler::PCIeTransportInterruptHandler(PCIeTransportLink& transport_link, VirtIO::Device& parent_device, InterruptNumber irq, InterruptType interrupt_type, Optional<u16> queue_index)
+     : TransportInterruptHandler(parent_device)
+     , PCI::IRQHandler(transport_link, irq)
++    , m_interrupt_type(interrupt_type)
++    , m_queue_index(queue_index)
+ {
+ }
+ 
+ bool PCIeTransportInterruptHandler::handle_irq()
+ {
+-    return notify_parent_device_on_interrupt();
++    switch (m_interrupt_type) {
++    case InterruptType::LegacyPin:
++        return notify_parent_device_on_interrupt();
++    case InterruptType::MSIXConfig:
++        return notify_parent_device_on_config_interrupt();
++    case InterruptType::MSIXQueue:
++        return notify_parent_device_on_queue_interrupt(m_queue_index);
++    case InterruptType::MSIXAllQueues:
++        return notify_parent_device_on_queue_interrupt({});
++    case InterruptType::MSIXShared:
++        return notify_parent_device_on_shared_msix_interrupt();
++    }
++    VERIFY_NOT_REACHED();
+ }
+ 
+ }
+diff --git a/Kernel/Bus/VirtIO/Transport/PCIe/InterruptHandler.h b/Kernel/Bus/VirtIO/Transport/PCIe/InterruptHandler.h
+index 92eda45871..b9aa62339d 100644
+--- a/Kernel/Bus/VirtIO/Transport/PCIe/InterruptHandler.h
++++ b/Kernel/Bus/VirtIO/Transport/PCIe/InterruptHandler.h
+@@ -17,15 +17,26 @@ class PCIeTransportInterruptHandler final
+     : public TransportInterruptHandler
+     , public PCI::IRQHandler {
+ public:
+-    static ErrorOr<NonnullOwnPtr<PCIeTransportInterruptHandler>> create(PCIeTransportLink&, VirtIO::Device&, InterruptNumber irq);
++    enum class InterruptType {
++        LegacyPin,
++        MSIXConfig,
++        MSIXQueue,
++        MSIXAllQueues,
++        MSIXShared,
++    };
++
++    static ErrorOr<NonnullOwnPtr<PCIeTransportInterruptHandler>> create(PCIeTransportLink&, VirtIO::Device&, InterruptNumber irq, InterruptType = InterruptType::LegacyPin, Optional<u16> queue_index = {});
+     virtual ~PCIeTransportInterruptHandler() override = default;
+ 
+     virtual StringView purpose() const override { return "VirtIO PCI IRQ Handler"sv; }
+ 
+ private:
+-    PCIeTransportInterruptHandler(PCIeTransportLink&, VirtIO::Device&, InterruptNumber irq);
++    PCIeTransportInterruptHandler(PCIeTransportLink&, VirtIO::Device&, InterruptNumber irq, InterruptType, Optional<u16> queue_index);
+ 
+     //^ IRQHandler
+     virtual bool handle_irq() override;
++
++    InterruptType m_interrupt_type { InterruptType::LegacyPin };
++    Optional<u16> m_queue_index;
+ };
+ }
+diff --git a/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.cpp b/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.cpp
+index 7251c9f252..66ed2f808d 100644
+--- a/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.cpp
++++ b/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.cpp
+@@ -64,11 +64,99 @@ StringView PCIeTransportLink::determine_device_class_name() const
+     }
+ }
+ 
+-ErrorOr<void> PCIeTransportLink::create_interrupt_handler(VirtIO::Device& parent_device)
++ErrorOr<void> PCIeTransportLink::setup_msix_interrupts(VirtIO::Device& parent_device, u16 queue_count)
+ {
++    VERIFY(m_common_cfg);
++    u16 table_size = device_identifier().get_msix_table_size();
++    if (table_size == 0)
++        return Error::from_errno(ENOTSUP);
++
++    size_t ideal_vectors = static_cast<size_t>(1) + queue_count;
++    u16 desired_vectors = table_size >= ideal_vectors ? static_cast<u16>(ideal_vectors) : min<u16>(table_size, 2);
++
++    auto reserve_result = reserve_irqs(desired_vectors, PCI::AllowedInterruptTypes::MSIX);
++    if (reserve_result.is_error() && desired_vectors > 2) {
++        desired_vectors = 2;
++        reserve_result = reserve_irqs(desired_vectors, PCI::AllowedInterruptTypes::MSIX);
++    }
++    if (reserve_result.is_error() && desired_vectors > 1) {
++        desired_vectors = 1;
++        reserve_result = reserve_irqs(desired_vectors, PCI::AllowedInterruptTypes::MSIX);
++    }
++    TRY(reserve_result);
++
++    m_msix_vector_count = desired_vectors;
++    if (desired_vectors == 1) {
++        auto irq = TRY(allocate_irq(0));
++        TRY(m_irq_handlers.try_append(TRY(PCIeTransportInterruptHandler::create(*this, parent_device, irq, PCIeTransportInterruptHandler::InterruptType::MSIXShared))));
++    } else {
++        auto config_irq = TRY(allocate_irq(0));
++        TRY(m_irq_handlers.try_append(TRY(PCIeTransportInterruptHandler::create(*this, parent_device, config_irq, PCIeTransportInterruptHandler::InterruptType::MSIXConfig))));
++
++        if (desired_vectors >= ideal_vectors) {
++            for (u16 queue_index = 0; queue_index < queue_count; ++queue_index) {
++                auto queue_irq = TRY(allocate_irq(queue_index + 1));
++                TRY(m_irq_handlers.try_append(TRY(PCIeTransportInterruptHandler::create(*this, parent_device, queue_irq, PCIeTransportInterruptHandler::InterruptType::MSIXQueue, queue_index))));
++            }
++        } else {
++            auto queue_irq = TRY(allocate_irq(1));
++            TRY(m_irq_handlers.try_append(TRY(PCIeTransportInterruptHandler::create(*this, parent_device, queue_irq, PCIeTransportInterruptHandler::InterruptType::MSIXAllQueues))));
++        }
++    }
++
++    config_write16(*m_common_cfg, COMMON_CFG_MSIX_CONFIG, 0);
++    if (config_read16(*m_common_cfg, COMMON_CFG_MSIX_CONFIG) == VIRTIO_MSI_NO_VECTOR) {
++        dbgln("{}: Failed to configure MSI-X config vector", device_name());
++        return Error::from_errno(EIO);
++    }
++
++    return {};
++}
++
++ErrorOr<void> PCIeTransportLink::setup_interrupts(Badge<VirtIO::Device>, VirtIO::Device& parent_device, u16 queue_count)
++{
++    VERIFY(m_irq_handlers.is_empty());
++    m_configured_queue_count = queue_count;
++
++    if (m_common_cfg && is_msix_capable()) {
++        auto msix_result = setup_msix_interrupts(parent_device, queue_count);
++        if (!msix_result.is_error())
++            return {};
++        if (device_identifier().interrupt_pin().value() == 0)
++            return msix_result.release_error();
++        dbgln("{}: MSI-X setup failed ({}), falling back to pin interrupts", device_name(), msix_result.error());
++        m_irq_handlers.clear();
++        m_msix_vector_count = 0;
++        disable_extended_message_signalled_interrupts();
++    }
++
++    if (device_identifier().interrupt_pin().value() == 0)
++        return Error::from_errno(ENOTSUP);
++
+     TRY(reserve_irqs(1, PCI::AllowedInterruptTypes::Pin));
+-    auto irq = MUST(allocate_irq(0));
+-    m_irq_handler = TRY(PCIeTransportInterruptHandler::create(*this, parent_device, irq));
++    auto irq = TRY(allocate_irq(0));
++    TRY(m_irq_handlers.try_append(TRY(PCIeTransportInterruptHandler::create(*this, parent_device, irq, PCIeTransportInterruptHandler::InterruptType::LegacyPin))));
++    return {};
++}
++
++ErrorOr<void> PCIeTransportLink::configure_queue_interrupt(u16 queue_index)
++{
++    if (get_interrupt_type() != PCI::InterruptType::MSIX)
++        return {};
++
++    VERIFY(m_common_cfg);
++    u16 vector = 0;
++    if (m_msix_vector_count >= static_cast<size_t>(1) + m_configured_queue_count)
++        vector = queue_index + 1;
++    else if (m_msix_vector_count >= 2)
++        vector = 1;
++
++    config_write16(*m_common_cfg, COMMON_CFG_QUEUE_MSIX_VECTOR, vector);
++    if (config_read16(*m_common_cfg, COMMON_CFG_QUEUE_MSIX_VECTOR) == VIRTIO_MSI_NO_VECTOR) {
++        dbgln("{}: Failed to configure MSI-X vector {} for queue {}", device_name(), vector, queue_index);
++        return Error::from_errno(EIO);
++    }
++
+     return {};
+ }
+ 
+@@ -78,12 +166,8 @@ PCIeTransportLink::PCIeTransportLink(PCI::DeviceIdentifier const& pci_identifier
+     dbgln("{}: Found @ {}", determine_device_class_name(), device_identifier().address());
+ }
+ 
+-ErrorOr<void> PCIeTransportLink::locate_configurations_and_resources(Badge<VirtIO::Device>, VirtIO::Device& parent_device)
++ErrorOr<void> PCIeTransportLink::locate_configurations_and_resources(Badge<VirtIO::Device>, VirtIO::Device&)
+ {
+-    TRY(create_interrupt_handler(parent_device));
+-    PCI::enable_memory_space(device_identifier());
+-    PCI::enable_bus_mastering(device_identifier());
+-
+     for (auto const& capability : device_identifier().capabilities()) {
+         if (capability.id().value() == PCI::Capabilities::ID::VendorSpecific) {
+             // We have a virtio_pci_cap
+@@ -153,19 +237,26 @@ ErrorOr<void> PCIeTransportLink::locate_configurations_and_resources(Badge<VirtI
+         auto mapping_io_window = TRY(IOWindow::create_for_pci_device_bar(device_identifier(), PCI::HeaderType0BaseRegister::BAR0));
+         m_register_bases[0] = move(mapping_io_window);
+     }
++
++    PCI::enable_memory_space(device_identifier());
++    PCI::enable_bus_mastering(device_identifier());
+     return {};
+ }
+ 
+ void PCIeTransportLink::disable_interrupts(Badge<VirtIO::Device>)
+ {
+-    disable_pin_based_interrupts();
+-    m_irq_handler->disable_irq();
++    if (get_interrupt_type() == PCI::InterruptType::PIN)
++        disable_pin_based_interrupts();
++    for (auto& handler : m_irq_handlers)
++        handler->disable_irq();
+ }
+ 
+ void PCIeTransportLink::enable_interrupts(Badge<VirtIO::Device>)
+ {
+-    m_irq_handler->enable_irq();
+-    enable_pin_based_interrupts();
++    for (auto& handler : m_irq_handlers)
++        handler->enable_irq();
++    if (get_interrupt_type() == PCI::InterruptType::PIN)
++        enable_pin_based_interrupts();
+ }
+ 
+ }
+diff --git a/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.h b/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.h
+index f1ad4e569a..83aba4ec46 100644
+--- a/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.h
++++ b/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.h
+@@ -6,7 +6,9 @@
+ 
+ #pragma once
+ 
++#include <AK/NonnullOwnPtr.h>
+ #include <AK/Types.h>
++#include <AK/Vector.h>
+ #include <Kernel/Bus/PCI/Device.h>
+ #include <Kernel/Bus/VirtIO/Transport/Entity.h>
+ #include <Kernel/Interrupts/PCIIRQHandler.h>
+@@ -27,14 +29,16 @@ private:
+ 
+     // ^TransportEntity
+     virtual ErrorOr<void> locate_configurations_and_resources(Badge<VirtIO::Device>, VirtIO::Device&) override;
++    virtual ErrorOr<void> setup_interrupts(Badge<VirtIO::Device>, VirtIO::Device&, u16 queue_count) override;
+     virtual void disable_interrupts(Badge<VirtIO::Device>) override;
+     virtual void enable_interrupts(Badge<VirtIO::Device>) override;
++    virtual ErrorOr<void> configure_queue_interrupt(u16 queue_index) override;
+ 
+-    ErrorOr<void> create_interrupt_handler(VirtIO::Device&);
++    ErrorOr<void> setup_msix_interrupts(VirtIO::Device&, u16 queue_count);
+ 
+-    // FIXME: There could be multiple IRQ (MSI-X) handlers for a VirtIO device.
+-    // Find a way to use all of them.
+-    OwnPtr<PCI::IRQHandler> m_irq_handler;
++    Vector<NonnullOwnPtr<PCI::IRQHandler>> m_irq_handlers;
++    u16 m_msix_vector_count { 0 };
++    u16 m_configured_queue_count { 0 };
+ };
+ 
+ };
+-- 
+2.43.0
+

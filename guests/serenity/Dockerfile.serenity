@@ -52,6 +52,13 @@ RUN curl -fSL -o /tmp/cmake.tar.gz \
     rm -f /tmp/cmake.tar.gz && \
     cmake --version
 
+# Apply OStopia VirtIO 1.0, MSI-X, MCFG, and HPET-less TSC/APIC patches.
+COPY --chown=builder:builder patches/ /tmp/patches/
+RUN for p in /tmp/patches/*.patch; do \
+        echo "Applying $(basename "$p")..."; \
+        patch -p1 --batch --forward < "$p"; \
+    done && rm -rf /tmp/patches
+
 # Build SerenityOS, install sysroot, build Dropbear SSH port, and assemble the
 # ext2 rootfs image rootlessly using genext2fs.
 RUN set -euo pipefail; \
@@ -67,6 +74,7 @@ RUN set -euo pipefail; \
     ninja -C Build/x86_64 install; \
     (cd Ports/dropbear && SERENITY_ARCH=x86_64 SERENITY_TOOLCHAIN=GNU ./package.sh); \
     cp Build/x86_64/Kernel/Kernel.multiboot /out/kernel; \
+    cp Build/x86_64/Kernel/EFIPrekernel/Kernel.efi /out/kernel.efi; \
     rm -rf Build/superbuild Toolchain/Local/x86_64/share/doc
 
 USER root
@@ -99,4 +107,5 @@ RUN set -euo pipefail; \
 
 FROM scratch
 COPY --from=builder /out/kernel /out/kernel
+COPY --from=builder /out/kernel.efi /out/kernel.efi
 COPY --from=builder /out/disk.raw /out/disk.raw

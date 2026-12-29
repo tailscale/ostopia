@@ -1,0 +1,242 @@
+From 546c8e7353dc767a50c9a346d4ef01475f216400 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <brad@danga.com>
+Date: Tue, 29 Dec 2026 15:39:00 +0000
+Subject: [PATCH 4/8] Kernel/VirtIO: Support modern non-transitional VirtIO PCI
+ devices
+
+Add modern non-transitional VirtIO 1.0 PCI device IDs (0x1041 net,
+0x1042 block, 0x1043 console, 0x1044 entropy) alongside transitional
+IDs in PCI::DeviceID, PCIeTransportLink, and each VirtIO driver probe.
+
+In PCIeTransportLink::locate_configurations_and_resources(), enable PCI
+memory space alongside bus mastering, ignore unknown VirtIO capability
+types (such as shared memory or vendor capabilities) per VirtIO 1.2
+section 4.1.4, and avoid remapping BARs already mapped by an earlier
+capability.
+
+Per VirtIO 1.0 section 4.1.2.1, modern VirtIO PCI devices are not
+required to carry MassStorage (0x01) or Network (0x02) PCI class codes,
+so match VirtIO block and network devices by vendor and device ID in
+StorageManagement and NetworkingManagement.
+---
+ Kernel/Bus/PCI/IDs.h                          |  4 ++++
+ .../VirtIO/Transport/PCIe/TransportLink.cpp   | 11 ++++++++--
+ Kernel/Devices/Serial/VirtIO/Console.cpp      |  6 ++++--
+ Kernel/Devices/Storage/StorageManagement.cpp  | 21 ++++++++++---------
+ .../Storage/VirtIO/VirtIOBlockController.cpp  |  6 ++++--
+ Kernel/Net/NetworkingManagement.cpp           | 11 +++++++---
+ Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp    |  6 ++++--
+ Kernel/Security/Random/VirtIO/RNG.cpp         |  6 ++++--
+ 8 files changed, 48 insertions(+), 23 deletions(-)
+
+diff --git a/Kernel/Bus/PCI/IDs.h b/Kernel/Bus/PCI/IDs.h
+index 69798698dc..05d52e4214 100644
+--- a/Kernel/Bus/PCI/IDs.h
++++ b/Kernel/Bus/PCI/IDs.h
+@@ -26,6 +26,10 @@ enum DeviceID {
+     VirtIOBlockDevice = 0x1001,
+     VirtIOConsole = 0x1003,
+     VirtIOEntropy = 0x1005,
++    VirtIONetAdapterModern = 0x1041,
++    VirtIOBlockDeviceModern = 0x1042,
++    VirtIOConsoleModern = 0x1043,
++    VirtIOEntropyModern = 0x1044,
+     VirtIOGPU = 0x1050,
+     VirtIOInput = 0x1052,
+ 
+diff --git a/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.cpp b/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.cpp
+index ac646e4df1..7251c9f252 100644
+--- a/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.cpp
++++ b/Kernel/Bus/VirtIO/Transport/PCIe/TransportLink.cpp
+@@ -43,12 +43,16 @@ StringView PCIeTransportLink::determine_device_class_name() const
+     VERIFY(id.vendor_id == PCI::VendorID::VirtIO);
+     switch (id.device_id) {
+     case PCI::DeviceID::VirtIONetAdapter:
++    case PCI::DeviceID::VirtIONetAdapterModern:
+         return "VirtIONetAdapter"sv;
+     case PCI::DeviceID::VirtIOBlockDevice:
++    case PCI::DeviceID::VirtIOBlockDeviceModern:
+         return "VirtIOBlockDevice"sv;
+     case PCI::DeviceID::VirtIOConsole:
++    case PCI::DeviceID::VirtIOConsoleModern:
+         return "VirtIOConsole"sv;
+     case PCI::DeviceID::VirtIOEntropy:
++    case PCI::DeviceID::VirtIOEntropyModern:
+         return "VirtIORNG"sv;
+     case PCI::DeviceID::VirtIOGPU:
+         return "VirtIOGPU"sv;
+@@ -77,6 +81,7 @@ PCIeTransportLink::PCIeTransportLink(PCI::DeviceIdentifier const& pci_identifier
+ ErrorOr<void> PCIeTransportLink::locate_configurations_and_resources(Badge<VirtIO::Device>, VirtIO::Device& parent_device)
+ {
+     TRY(create_interrupt_handler(parent_device));
++    PCI::enable_memory_space(device_identifier());
+     PCI::enable_bus_mastering(device_identifier());
+ 
+     for (auto const& capability : device_identifier().capabilities()) {
+@@ -99,8 +104,8 @@ ErrorOr<void> PCIeTransportLink::locate_configurations_and_resources(Badge<VirtI
+             if (raw_config_type == static_cast<u8>(ConfigurationType::PCICapabilitiesAccess))
+                 continue;
+             if (raw_config_type < static_cast<u8>(ConfigurationType::Common) || raw_config_type > static_cast<u8>(ConfigurationType::PCICapabilitiesAccess)) {
+-                dbgln("{}: Unknown capability configuration type: {}", device_name(), raw_config_type);
+-                return Error::from_errno(ENXIO);
++                dbgln_if(VIRTIO_DEBUG, "{}: Ignoring unknown capability configuration type: {}", device_name(), raw_config_type);
++                continue;
+             }
+             config.cfg_type = static_cast<ConfigurationType>(raw_config_type);
+             auto cap_length = capability.read8(0x2);
+@@ -136,6 +141,8 @@ ErrorOr<void> PCIeTransportLink::locate_configurations_and_resources(Badge<VirtI
+ 
+     if (m_use_mmio.was_set()) {
+         for (auto& cfg : m_configs) {
++            if (m_register_bases[cfg.resource_index])
++                continue;
+             auto mapping_io_window = TRY(IOWindow::create_for_pci_device_bar(device_identifier(), static_cast<PCI::HeaderType0BaseRegister>(cfg.resource_index)));
+             m_register_bases[cfg.resource_index] = move(mapping_io_window);
+         }
+diff --git a/Kernel/Devices/Serial/VirtIO/Console.cpp b/Kernel/Devices/Serial/VirtIO/Console.cpp
+index 8cd01046da..1c0c8a0f56 100644
+--- a/Kernel/Devices/Serial/VirtIO/Console.cpp
++++ b/Kernel/Devices/Serial/VirtIO/Console.cpp
+@@ -243,8 +243,10 @@ PCI_DRIVER(VirtIOConsoleDriver);
+ 
+ ErrorOr<void> VirtIOConsoleDriver::probe(PCI::DeviceIdentifier const& pci_device_identifier) const
+ {
+-    if (pci_device_identifier.hardware_id().vendor_id != PCI::VendorID::VirtIO
+-        || pci_device_identifier.hardware_id().device_id != PCI::DeviceID::VirtIOConsole)
++    auto hardware_id = pci_device_identifier.hardware_id();
++    if (hardware_id.vendor_id != PCI::VendorID::VirtIO
++        || (hardware_id.device_id != PCI::DeviceID::VirtIOConsole
++            && hardware_id.device_id != PCI::DeviceID::VirtIOConsoleModern))
+         return ENOTSUP;
+ 
+     auto console = TRY(Console::create_for_pci_instance(pci_device_identifier));
+diff --git a/Kernel/Devices/Storage/StorageManagement.cpp b/Kernel/Devices/Storage/StorageManagement.cpp
+index b2835d42eb..8d85c978b9 100644
+--- a/Kernel/Devices/Storage/StorageManagement.cpp
++++ b/Kernel/Devices/Storage/StorageManagement.cpp
+@@ -130,16 +130,6 @@ UNMAP_AFTER_INIT void StorageManagement::enumerate_pci_controllers(bool nvme_pol
+                     m_controllers.try_append(controller.release_value()).release_value_but_fixme_should_propagate_errors();
+                 }
+             }
+-            if (VirtIOBlockController::is_handled(device_identifier)) {
+-                if (virtio_controller.is_null()) {
+-                    auto controller = make_ref_counted<VirtIOBlockController>();
+-                    m_controllers.try_append(controller).release_value_but_fixme_should_propagate_errors();
+-                    virtio_controller = controller;
+-                }
+-                if (auto res = virtio_controller->add_device(device_identifier); res.is_error()) {
+-                    dmesgln("Unable to initialize VirtIO block device: {}", res.error());
+-                }
+-            }
+         };
+ 
+         auto const& handle_base_device = [&](PCI::DeviceIdentifier const& device_identifier) {
+@@ -158,6 +148,17 @@ UNMAP_AFTER_INIT void StorageManagement::enumerate_pci_controllers(bool nvme_pol
+         };
+ 
+         MUST(PCI::enumerate([&](PCI::DeviceIdentifier const& device_identifier) -> void {
++            if (VirtIOBlockController::is_handled(device_identifier)) {
++                if (virtio_controller.is_null()) {
++                    auto controller = make_ref_counted<VirtIOBlockController>();
++                    m_controllers.try_append(controller).release_value_but_fixme_should_propagate_errors();
++                    virtio_controller = controller;
++                }
++                if (auto res = virtio_controller->add_device(device_identifier); res.is_error()) {
++                    dmesgln("Unable to initialize VirtIO block device: {}", res.error());
++                }
++                return;
++            }
+             auto class_code = device_identifier.class_code();
+             if (class_code == PCI::ClassID::MassStorage) {
+                 handle_mass_storage_device(device_identifier);
+diff --git a/Kernel/Devices/Storage/VirtIO/VirtIOBlockController.cpp b/Kernel/Devices/Storage/VirtIO/VirtIOBlockController.cpp
+index f3d5a3bfab..319e06ccdb 100644
+--- a/Kernel/Devices/Storage/VirtIO/VirtIOBlockController.cpp
++++ b/Kernel/Devices/Storage/VirtIO/VirtIOBlockController.cpp
+@@ -20,8 +20,10 @@ VirtIOBlockController::VirtIOBlockController()
+ 
+ bool VirtIOBlockController::is_handled(PCI::DeviceIdentifier const& device_identifier)
+ {
+-    return device_identifier.hardware_id().vendor_id == PCI::VendorID::VirtIO
+-        && device_identifier.hardware_id().device_id == PCI::DeviceID::VirtIOBlockDevice;
++    auto hardware_id = device_identifier.hardware_id();
++    return hardware_id.vendor_id == PCI::VendorID::VirtIO
++        && (hardware_id.device_id == PCI::DeviceID::VirtIOBlockDevice
++            || hardware_id.device_id == PCI::DeviceID::VirtIOBlockDeviceModern);
+ }
+ 
+ ErrorOr<void> VirtIOBlockController::add_device(PCI::DeviceIdentifier const& device_identifier)
+diff --git a/Kernel/Net/NetworkingManagement.cpp b/Kernel/Net/NetworkingManagement.cpp
+index a16eb083e2..15d7e53e9e 100644
+--- a/Kernel/Net/NetworkingManagement.cpp
++++ b/Kernel/Net/NetworkingManagement.cpp
+@@ -7,6 +7,7 @@
+ #include <AK/Singleton.h>
+ #include <Kernel/Boot/CommandLine.h>
+ #include <Kernel/Bus/PCI/API.h>
++#include <Kernel/Bus/PCI/IDs.h>
+ #include <Kernel/Library/KString.h>
+ #include <Kernel/Memory/AnonymousVMObject.h>
+ #include <Kernel/Net/Intel/E1000NetworkAdapter.h>
+@@ -106,7 +107,7 @@ RefPtr<NetworkAdapter> NetworkingManagement::lookup_by_name(StringView name) con
+ 
+ ErrorOr<FixedStringBuffer<IFNAMSIZ>> NetworkingManagement::generate_interface_name_from_pci_address(PCI::DeviceIdentifier const& device_identifier)
+ {
+-    VERIFY(device_identifier.class_code().value() == 0x2);
++    VERIFY(device_identifier.class_code().value() == 0x2 || device_identifier.hardware_id().vendor_id == PCI::VendorID::VirtIO);
+     // Note: This stands for e - "Ethernet", p - "Port" as for PCI bus, "s" for slot as for PCI slot
+     auto name = TRY(FixedStringBuffer<IFNAMSIZ>::formatted("ep{}s{}", device_identifier.address().bus(), device_identifier.address().device()));
+     VERIFY(!NetworkingManagement::the().lookup_by_name(name.representable_view()));
+@@ -147,8 +148,12 @@ bool NetworkingManagement::initialize()
+ {
+     if (!kernel_command_line().is_physical_networking_disabled() && !PCI::Access::is_disabled()) {
+         MUST(PCI::enumerate([&](PCI::DeviceIdentifier const& device_identifier) {
+-            // Note: PCI class 2 is the class of Network devices
+-            if (device_identifier.class_code().value() != 0x02)
++            // Note: PCI class 2 is the class of Network devices. Modern VirtIO
++            // network devices are identified by PCI vendor and device ID and
++            // are not required by the VirtIO specification to use class 2.
++            auto virtio_probe = VirtIONetworkAdapter::probe(device_identifier);
++            bool is_virtio_net = !virtio_probe.is_error() && virtio_probe.value();
++            if (device_identifier.class_code().value() != 0x02 && !is_virtio_net)
+                 return;
+             auto result = determine_network_device(device_identifier);
+             if (result.is_error()) {
+diff --git a/Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp b/Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp
+index a19404112b..a68545cf6c 100644
+--- a/Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp
++++ b/Kernel/Net/VirtIO/VirtIONetworkAdapter.cpp
+@@ -93,9 +93,11 @@ static constexpr u16 MAX_INFLIGHT_PACKETS = 128;
+ 
+ UNMAP_AFTER_INIT ErrorOr<bool> VirtIONetworkAdapter::probe(PCI::DeviceIdentifier const& pci_device_identifier)
+ {
+-    if (pci_device_identifier.hardware_id().vendor_id != PCI::VendorID::VirtIO)
++    auto hardware_id = pci_device_identifier.hardware_id();
++    if (hardware_id.vendor_id != PCI::VendorID::VirtIO)
+         return false;
+-    if (pci_device_identifier.hardware_id().device_id != PCI::DeviceID::VirtIONetAdapter)
++    if (hardware_id.device_id != PCI::DeviceID::VirtIONetAdapter
++        && hardware_id.device_id != PCI::DeviceID::VirtIONetAdapterModern)
+         return false;
+     return true;
+ }
+diff --git a/Kernel/Security/Random/VirtIO/RNG.cpp b/Kernel/Security/Random/VirtIO/RNG.cpp
+index 2bd916f503..44765e91d8 100644
+--- a/Kernel/Security/Random/VirtIO/RNG.cpp
++++ b/Kernel/Security/Random/VirtIO/RNG.cpp
+@@ -78,8 +78,10 @@ PCI_DRIVER(VirtIOEntropyDriver);
+ 
+ ErrorOr<void> VirtIOEntropyDriver::probe(PCI::DeviceIdentifier const& pci_device_identifier) const
+ {
+-    if (pci_device_identifier.hardware_id().vendor_id != PCI::VendorID::VirtIO
+-        || pci_device_identifier.hardware_id().device_id != PCI::DeviceID::VirtIOEntropy)
++    auto hardware_id = pci_device_identifier.hardware_id();
++    if (hardware_id.vendor_id != PCI::VendorID::VirtIO
++        || (hardware_id.device_id != PCI::DeviceID::VirtIOEntropy
++            && hardware_id.device_id != PCI::DeviceID::VirtIOEntropyModern))
+         return ENOTSUP;
+ 
+     auto rng = TRY(RNG::create_for_pci_instance(pci_device_identifier));
+-- 
+2.43.0
+
