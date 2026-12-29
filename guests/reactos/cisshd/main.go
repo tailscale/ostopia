@@ -62,7 +62,7 @@ func main() {
 	}
 	cfg.AddHostKey(signer)
 
-	ln, err := net.Listen("tcp", *listenAddr)
+	ln, err := listenTCP(*listenAddr)
 	if err != nil {
 		log.Fatalf("cisshd: listen %s: %v", *listenAddr, err)
 	}

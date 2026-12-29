@@ -313,6 +313,25 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NitroSandboxError: "GNU/Hurd requires legacy IDE and e1000 (no modern VirtIO 1.0 drivers)",
 		}, true
 	case "reactos":
+		if spec.Arch == "amd64" {
+			return Profile{
+				SSHUser:      "Administrator",
+				SSHPassword:  "admin",
+				PoweroffCmd:  "shutdown /s /t 0",
+				RAMMB:        2048,
+				CPUs:         2,
+				SmokeCmds:    []string{"ver", "ipconfig"},
+				Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+				QEMUBoot:     BootUEFI,
+				THVKVMBoot:   BootUEFI,
+				THVNitro:     BootUEFI,
+				DiskBus:      DiskVirtioBlk,
+				NICModel:     NICVirtioNet,
+				Desktop:      true,
+				NitroGPU:     true,
+				NitroSandbox: true,
+			}, true
+		}
 		return Profile{
 			SSHUser:           "Administrator",
 			SSHPassword:       "admin",

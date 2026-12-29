@@ -175,6 +175,28 @@ func hasOpenableKVM() bool {
 	return true
 }
 
+// FindAMD64Firmware returns the path to an x86_64 OVMF UEFI firmware image
+// suitable for passing via qemu-system-x86_64 pflash, or "" if none is installed.
+func FindAMD64Firmware() string {
+	candidates := []string{
+		"/usr/share/OVMF/OVMF_CODE_4M.fd",
+		"/usr/share/OVMF/OVMF_CODE.fd",
+		"/usr/share/ovmf/OVMF.fd",
+		"/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+		"/usr/share/edk2/ovmf/OVMF_CODE.fd",
+		"/usr/share/qemu/OVMF.fd",
+		filepath.Join(InstallDir, "share", "qemu", "edk2-x86_64-code.fd"),
+		"/opt/homebrew/share/qemu/edk2-x86_64-code.fd",
+		"/usr/local/share/qemu/edk2-x86_64-code.fd",
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
 // FindARM64Firmware returns the path to an AArch64 UEFI firmware image
 // (such as edk2-aarch64-code.fd or AAVMF_CODE.fd) suitable for passing via
 // qemu-system-aarch64 -bios, or "" if none is installed.

@@ -1,0 +1,620 @@
+diff --git a/boot/bootdata/hivesys.inf b/boot/bootdata/hivesys.inf
+index fa35fef8..e01b68a8 100644
+--- a/boot/bootdata/hivesys.inf
++++ b/boot/bootdata/hivesys.inf
+@@ -93,6 +93,22 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010802","Se
+ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010802","ClassGUID",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
+ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010802\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties","MSISupported",0x00010001,0x00000001
+ 
++HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1042","Service",0x00000000,"viostor"
++HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1042","ClassGUID",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
++HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1042\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties","MSISupported",0x00010001,0x00000001
++HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1001","Service",0x00000000,"viostor"
++HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1001","ClassGUID",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
++HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1001\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties","MSISupported",0x00010001,0x00000001
++HKLM,"SYSTEM\CurrentControlSet\Services\viostor","ErrorControl",0x00010001,0x00000001
++HKLM,"SYSTEM\CurrentControlSet\Services\viostor","Group",0x00000000,"SCSI Miniport"
++HKLM,"SYSTEM\CurrentControlSet\Services\viostor","ImagePath",0x00020000,"system32\drivers\viostor.sys"
++HKLM,"SYSTEM\CurrentControlSet\Services\viostor","Start",0x00010001,0x00000000
++HKLM,"SYSTEM\CurrentControlSet\Services\viostor","Type",0x00010001,0x00000001
++HKLM,"SYSTEM\CurrentControlSet\Services\viostor","Tag",0x00010001,0x00000023
++HKLM,"SYSTEM\CurrentControlSet\Services\viostor\Parameters\PnpInterface","5",0x00010001,0x00000001
++HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1041\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties","MSISupported",0x00010001,0x00000001
++HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1000\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties","MSISupported",0x00010001,0x00000001
++
+ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0600","Service",0x00000000,"atapi"
+ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0600","ClassGUID",0x00000000,"{4D36E96A-E325-11CE-BFC1-08002BE10318}"
+ 
+diff --git a/boot/freeldr/freeldr/arch/uefi/uefimem.c b/boot/freeldr/freeldr/arch/uefi/uefimem.c
+index 0097711c..19ef21c0 100644
+--- a/boot/freeldr/freeldr/arch/uefi/uefimem.c
++++ b/boot/freeldr/freeldr/arch/uefi/uefimem.c
+@@ -185,7 +185,7 @@ UefiMemGetMemoryMap(ULONG *MemoryMapSize)
+ 
+     EntryCount = (MapSize / DescriptorSize);
+ 
+-    FreeldrMemMapSize = (sizeof(FREELDR_MEMORY_DESCRIPTOR) * EntryCount);
++    FreeldrMemMapSize = (sizeof(FREELDR_MEMORY_DESCRIPTOR) * (EntryCount + 16));
+     Status = GlobalSystemTable->BootServices->AllocatePool(EfiLoaderData,
+                                                            FreeldrMemMapSize,
+                                                            (void**)&FreeldrMem);
+diff --git a/boot/freeldr/freeldr/arch/uefi/uefivid.c b/boot/freeldr/freeldr/arch/uefi/uefivid.c
+index 4b8769cd..74e2f532 100644
+--- a/boot/freeldr/freeldr/arch/uefi/uefivid.c
++++ b/boot/freeldr/freeldr/arch/uefi/uefivid.c
+@@ -550,6 +550,8 @@ UefiInitializeGop(VOID)
+                               (PPIXEL_BITMASK)pPixelBitmask))
+     {
+         ERR("Couldn't initialize video framebuffer\n");
++        VramAddress = 0;
++        VramSize = 0;
+         Status = EFI_UNSUPPORTED;
+     }
+     else
+@@ -606,6 +608,8 @@ UefiInitializeAppleGraphics(VOID)
+                               (PPIXEL_BITMASK)pPixelBitmask))
+     {
+         ERR("Couldn't initialize video framebuffer\n");
++        VramAddress = 0;
++        VramSize = 0;
+         Status = EFI_UNSUPPORTED;
+     }
+     else
+@@ -641,18 +645,29 @@ UefiInitializeVideo(VOID)
+ VOID
+ UefiVideoClearScreen(UCHAR Attr)
+ {
++    if (!VramAddress)
++        return;
+     FbConsClearScreen(Attr);
+ }
+ 
+ VOID
+ UefiVideoPutChar(int Ch, UCHAR Attr, unsigned X, unsigned Y)
+ {
++    if (!VramAddress)
++        return;
+     FbConsPutChar(Ch, Attr, X, Y);
+ }
+ 
+ VOID
+ UefiVideoGetDisplaySize(PULONG Width, PULONG Height, PULONG Depth)
+ {
++    if (!VramAddress)
++    {
++        *Width = 80;
++        *Height = 25;
++        *Depth = 0;
++        return;
++    }
+     FbConsGetDisplaySize(Width, Height, Depth);
+ }
+ 
+@@ -666,12 +681,16 @@ UefiVideoSetDisplayMode(PCSTR DisplayMode, BOOLEAN Init)
+ ULONG
+ UefiVideoGetBufferSize(VOID)
+ {
++    if (!VramAddress)
++        return 80 * 25 * 2;
+     return FbConsGetBufferSize();
+ }
+ 
+ VOID
+ UefiVideoCopyOffScreenBufferToVRAM(PVOID Buffer)
+ {
++    if (!VramAddress)
++        return;
+     FbConsCopyOffScreenBufferToVRAM(Buffer);
+     UefiDrawBgrtLogo();
+ }
+diff --git a/boot/freeldr/freeldr/uefi.cmake b/boot/freeldr/freeldr/uefi.cmake
+index 6c52ca3a..a15b6d32 100644
+--- a/boot/freeldr/freeldr/uefi.cmake
++++ b/boot/freeldr/freeldr/uefi.cmake
+@@ -145,7 +145,7 @@ endif()
+     # We don't need hotpatching
+     remove_target_compile_option(uefildr "/hotpatch")
+ else()
+-    target_link_options(uefildr PRIVATE -Wl,--exclude-all-symbols,--file-alignment,0x200,--section-alignment,0x200)
++    target_link_options(uefildr PRIVATE -Wl,--exclude-all-symbols,--file-alignment,0x200,--section-alignment,0x1000,--disable-dynamicbase,--disable-high-entropy-va,--disable-nxcompat)
+     # Strip everything, including rossym data
+     add_custom_command(TARGET uefildr
+                     POST_BUILD
+diff --git a/drivers/network/dd/netkvm/Common/ParaNdis-Common.c b/drivers/network/dd/netkvm/Common/ParaNdis-Common.c
+index eb404f49..d08ceec3 100644
+--- a/drivers/network/dd/netkvm/Common/ParaNdis-Common.c
++++ b/drivers/network/dd/netkvm/Common/ParaNdis-Common.c
+@@ -1431,7 +1431,9 @@ BOOLEAN ParaNdis_OnLegacyInterrupt(
+     PARANDIS_ADAPTER *pContext,
+     OUT BOOLEAN *pRunDpc)
+ {
+-    ULONG status = virtio_read_isr_status(&pContext->IODevice);
++    ULONG status = pContext->bUsingMSIX
++        ? (isReceive | isTransmit)
++        : virtio_read_isr_status(&pContext->IODevice);
+ 
+     if((status == 0)                                   ||
+        (status == VIRTIO_NET_INVALID_INTERRUPT_STATUS) ||
+diff --git a/drivers/network/dd/netkvm/Common/ParaNdis-VirtIO.c b/drivers/network/dd/netkvm/Common/ParaNdis-VirtIO.c
+index 10abd4cd..aa6ddd76 100644
+--- a/drivers/network/dd/netkvm/Common/ParaNdis-VirtIO.c
++++ b/drivers/network/dd/netkvm/Common/ParaNdis-VirtIO.c
+@@ -352,9 +352,8 @@ static u16 vdev_get_msix_vector(void *context, int queue)
+     PARANDIS_ADAPTER *pContext = (PARANDIS_ADAPTER *)context;
+     u16 vector = VIRTIO_MSI_NO_VECTOR;
+ 
+-    /* we don't run on MSI support so this will never be true */
+-    if (pContext->bUsingMSIX && queue >= 0) {
+-        vector = (u16)pContext->AdapterResources.Vector;
++    if (pContext->bUsingMSIX) {
++        vector = (queue < 0) ? 0 : (u16)(queue + 1);
+     }
+ 
+     return vector;
+diff --git a/drivers/network/ndis/ndis/io.c b/drivers/network/ndis/ndis/io.c
+index f356d77a..48fdc803 100644
+--- a/drivers/network/ndis/ndis/io.c
++++ b/drivers/network/ndis/ndis/io.c
+@@ -933,6 +933,19 @@ NdisAllocateDmaChannel(OUT PNDIS_STATUS            Status,
+                                       MaximumLength);
+ }
+ 
++typedef NTSTATUS (NTAPI *PNDIS_IO_CONNECT_INTERRUPT_EX)(
++    _Inout_ PIO_CONNECT_INTERRUPT_PARAMETERS Parameters);
++
++static BOOLEAN NTAPI
++MessageServiceRoutine(
++    IN PKINTERRUPT Interrupt,
++    IN PVOID ServiceContext,
++    IN ULONG MessageId)
++{
++    UNREFERENCED_PARAMETER(MessageId);
++    return ServiceRoutine(Interrupt, ServiceContext);
++}
++
+ /*
+  * @implemented
+  */
+@@ -982,6 +995,34 @@ NdisMRegisterInterrupt(
+   Interrupt->IsrRequested = RequestIsr;
+   Interrupt->Miniport = &Adapter->NdisMiniportBlock;
+ 
++  if (Adapter->NdisMiniportBlock.PhysicalDeviceObject != NULL) {
++      UNICODE_STRING RoutineName;
++      PNDIS_IO_CONNECT_INTERRUPT_EX ConnectEx;
++
++      RtlInitUnicodeString(&RoutineName, L"IoConnectInterruptEx");
++      ConnectEx = (PNDIS_IO_CONNECT_INTERRUPT_EX)MmGetSystemRoutineAddress(&RoutineName);
++      if (ConnectEx != NULL) {
++          IO_CONNECT_INTERRUPT_PARAMETERS Params;
++          PIO_INTERRUPT_MESSAGE_INFO MsgInfo = NULL;
++
++          RtlZeroMemory(&Params, sizeof(Params));
++          Params.Version = CONNECT_MESSAGE_BASED;
++          Params.MessageBased.PhysicalDeviceObject = Adapter->NdisMiniportBlock.PhysicalDeviceObject;
++          Params.MessageBased.ConnectionContext.InterruptMessageTable = &MsgInfo;
++          Params.MessageBased.MessageServiceRoutine = MessageServiceRoutine;
++          Params.MessageBased.ServiceContext = Interrupt;
++          Params.MessageBased.SpinLock = NULL;
++          Status = ConnectEx(&Params);
++          if (NT_SUCCESS(Status) && Params.Version == CONNECT_MESSAGE_BASED &&
++              MsgInfo != NULL && MsgInfo->MessageCount > 0) {
++              Interrupt->InterruptObject = MsgInfo->MessageInfo[0].InterruptObject;
++              Adapter->NdisMiniportBlock.Interrupt = Interrupt;
++              Adapter->NdisMiniportBlock.RegisteredInterrupts++;
++              return NDIS_STATUS_SUCCESS;
++          }
++      }
++  }
++
+   MappedIRQ = HalGetInterruptVector(Adapter->NdisMiniportBlock.BusType, Adapter->NdisMiniportBlock.BusNumber,
+                                     InterruptLevel, InterruptVector, &DIrql,
+                                     &Affinity);
+diff --git a/drivers/storage/port/storport/storport.c b/drivers/storage/port/storport/storport.c
+index effbcae2..fd91c651 100644
+--- a/drivers/storage/port/storport/storport.c
++++ b/drivers/storage/port/storport/storport.c
+@@ -725,8 +725,8 @@ StorPortExtendedFunction(
+     PVOID* AllocatedPoolPointer;
+     PVOID PoolPointer;
+ 
+-    DPRINT1("StorPortExtendedFunction(%d %p ...)\n",
+-            FunctionCode, HwDeviceExtension);
++    DPRINT("StorPortExtendedFunction(%d %p ...)\n",
++           FunctionCode, HwDeviceExtension);
+ 
+     va_start(va, HwDeviceExtension);
+ 
+@@ -873,6 +873,39 @@ StorPortExtendedFunction(
+             break;
+         }
+ 
++        case ExtFunctionAcquireMSISpinLock:
++        {
++            ULONG MessageId = va_arg(va, ULONG);
++            PULONG OldIrql = va_arg(va, PULONG);
++            PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
++            if (!FdoExtension->MessageInterrupts ||
++                MessageId >= FdoExtension->MessageInfo->MessageCount ||
++                OldIrql == NULL)
++            {
++                Status = STOR_STATUS_INVALID_PARAMETER;
++                break;
++            }
++            *OldIrql = KeAcquireInterruptSpinLock(FdoExtension->MessageInfo->MessageInfo[MessageId].InterruptObject);
++            Status = STOR_STATUS_SUCCESS;
++            break;
++        }
++
++        case ExtFunctionReleaseMSISpinLock:
++        {
++            ULONG MessageId = va_arg(va, ULONG);
++            ULONG OldIrql = va_arg(va, ULONG);
++            PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
++            if (!FdoExtension->MessageInterrupts ||
++                MessageId >= FdoExtension->MessageInfo->MessageCount)
++            {
++                Status = STOR_STATUS_INVALID_PARAMETER;
++                break;
++            }
++            KeReleaseInterruptSpinLock(FdoExtension->MessageInfo->MessageInfo[MessageId].InterruptObject, (KIRQL)OldIrql);
++            Status = STOR_STATUS_SUCCESS;
++            break;
++        }
++
+         case ExtFunctionGetMessageInterruptInformation:
+         {
+             /* Describe one of the message interrupts connected for the adapter */
+diff --git a/hal/halx86/acpi/halacpi.c b/hal/halx86/acpi/halacpi.c
+index c2cde51d..9351f99a 100644
+--- a/hal/halx86/acpi/halacpi.c
++++ b/hal/halx86/acpi/halacpi.c
+@@ -105,7 +105,7 @@ HalpAcpiCopyBiosTable(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
+         /* Phase 0: Convert to pages and use the HAL heap */
+         PageCount = BYTES_TO_PAGES(Size);
+         PhysAddress.QuadPart = HalpAllocPhysicalMemory(LoaderBlock,
+-                                                       0x1000000,
++                                                       0xFFFFFFFF,
+                                                        PageCount,
+                                                        FALSE);
+         if (PhysAddress.QuadPart)
+@@ -615,7 +615,7 @@ HalpAcpiFindRsdtPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
+ 
+     /* Allocate the memory */
+     PhysicalAddress.QuadPart = HalpAllocPhysicalMemory(LoaderBlock,
+-                                                       0x1000000,
++                                                       0xFFFFFFFF,
+                                                        PageCount,
+                                                        FALSE);
+     if (PhysicalAddress.QuadPart)
+diff --git a/hal/halx86/generic/memory.c b/hal/halx86/generic/memory.c
+index 14b7f67a..7fa0278b 100644
+--- a/hal/halx86/generic/memory.c
++++ b/hal/halx86/generic/memory.c
+@@ -102,6 +102,7 @@ HalpAllocPhysicalMemory(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
+         {
+             /* Get the next descriptor */
+             FreeBlock = &HalpAllocationDescriptorArray[UsedDescriptors];
++            FreeBlock->MemoryType = MdBlock->MemoryType;
+             FreeBlock->PageCount = MdBlock->PageCount - Alignment - (ULONG)PageCount;
+             FreeBlock->BasePage = MdBlock->BasePage + Alignment + (ULONG)PageCount;
+ 
+diff --git a/ntoskrnl/ke/amd64/xstate.c b/ntoskrnl/ke/amd64/xstate.c
+index d78dd8e8..3daf978f 100644
+--- a/ntoskrnl/ke/amd64/xstate.c
++++ b/ntoskrnl/ke/amd64/xstate.c
+@@ -63,8 +63,9 @@ KiGetXStateConfiguration(
+     /* FIXME: Temporary workaround until we have dynamic kernel stack size */
+     SupportedUserMask &= ~XSTATE_MASK_LARGE_FEATURES;
+ 
+-    /* Mask the allowed components */
+-    SupportedUserMask &= XSTATE_MASK_ALLOWED;
++    /* Mask the allowed components (limit to x87|SSE|AVX so hosts with AVX-512
++     * or newer XSTATE bits do not trap XSETBV or exceed boot stack size). */
++    SupportedUserMask &= XSTATE_MASK_ALLOWED & 0x7ULL;
+ 
+     /* Read CPUID_EXTENDED_STATE sub-leaf (0x0D, 0x01) */
+     CPUID_EXTENDED_STATE_SUB_LEAF_REGS ExtStateSub;
+diff --git a/ntoskrnl/ke/processor.c b/ntoskrnl/ke/processor.c
+index 381da883..63b9440e 100644
+--- a/ntoskrnl/ke/processor.c
++++ b/ntoskrnl/ke/processor.c
+@@ -47,6 +47,23 @@ KeQueryActiveProcessors(VOID)
+     return KeActiveProcessors;
+ }
+ 
++ULONG
++NTAPI
++KeQueryActiveProcessorCount(
++    _Out_opt_ PKAFFINITY ActiveProcessors)
++{
++    if (ActiveProcessors != NULL)
++        *ActiveProcessors = KeActiveProcessors;
++    return (ULONG)KeNumberProcessors;
++}
++
++ULONG
++NTAPI
++KeQueryMaximumProcessorCount(VOID)
++{
++    return (ULONG)KeNumberProcessors;
++}
++
+ /**
+  * Retrieves the number of the current processor.
+  *
+diff --git a/ntoskrnl/ntoskrnl.spec b/ntoskrnl/ntoskrnl.spec
+index 018fb314..521fb2f8 100644
+--- a/ntoskrnl/ntoskrnl.spec
++++ b/ntoskrnl/ntoskrnl.spec
+@@ -642,7 +642,9 @@
+ @ stdcall -arch=i386,arm KeProfileInterrupt(ptr)
+ @ stdcall KeProfileInterruptWithSource(ptr long)
+ @ stdcall KePulseEvent(ptr long long)
++@ stdcall KeQueryActiveProcessorCount(ptr)
+ @ stdcall KeQueryActiveProcessors()
++@ stdcall KeQueryMaximumProcessorCount()
+ @ stdcall -arch=i386,arm KeQueryInterruptTime()
+ ;@ cdecl -arch=x86_64 KeQueryMultiThreadProcessorSet
+ ;@ cdecl -arch=x86_64 KeQueryPrcbAddress
+diff --git a/sdk/include/ndk/amd64/mmtypes.h b/sdk/include/ndk/amd64/mmtypes.h
+index eed22c6a..4eb37e57 100644
+--- a/sdk/include/ndk/amd64/mmtypes.h
++++ b/sdk/include/ndk/amd64/mmtypes.h
+@@ -75,8 +75,8 @@ typedef struct _HARDWARE_PTE
+     ULONG64 CopyOnWrite:1;
+     ULONG64 Prototype:1;
+     ULONG64 reserved0:1;
+-    ULONG64 PageFrameNumber:28;
+-    ULONG64 reserved1:12;
++    ULONG64 PageFrameNumber:36;
++    ULONG64 reserved1:4;
+     ULONG64 SoftwareWsIndex:11;
+     ULONG64 NoExecute:1;
+ } HARDWARE_PTE, *PHARDWARE_PTE;
+@@ -176,8 +176,8 @@ typedef struct _MMPTE_HARDWARE
+ #else
+     ULONG64 reserved0:1;
+ #endif
+-    ULONG64 PageFrameNumber:28;
+-    ULONG64 reserved1:12;
++    ULONG64 PageFrameNumber:36;
++    ULONG64 reserved1:4;
+ #endif
+     ULONG64 SoftwareWsIndex:11;
+     ULONG64 NoExecute:1;
+diff --git a/sdk/lib/cportlib/ns16550.c b/sdk/lib/cportlib/ns16550.c
+index 7c831290..2c04c937 100644
+--- a/sdk/lib/cportlib/ns16550.c
++++ b/sdk/lib/cportlib/ns16550.c
+@@ -107,6 +107,15 @@ ComPortTest1(
+     /* Restore the MCR */
+     WRITE_PORT_UCHAR(Address + MODEM_CONTROL_REGISTER, Mcr);
+ 
++    /* Minimal hypervisor UARTs (such as AWS Nitro) ignore MCR_LOOP; fall back
++     * to checking that LSR has THRE set and does not float high (0xFF) or read 0x00. */
++    if (!RetVal)
++    {
++        UCHAR Lsr = READ_PORT_UCHAR(Address + LINE_STATUS_REGISTER);
++        if (Lsr != 0xFF && (Lsr & SERIAL_LSR_THRE))
++            RetVal = TRUE;
++    }
++
+     return RetVal;
+ }
+ 
+diff --git a/win32ss/drivers/miniport/vbe/CMakeLists.txt b/win32ss/drivers/miniport/vbe/CMakeLists.txt
+index 3b79632d..1c74e2c5 100644
+--- a/win32ss/drivers/miniport/vbe/CMakeLists.txt
++++ b/win32ss/drivers/miniport/vbe/CMakeLists.txt
+@@ -6,7 +6,7 @@ list(APPEND SOURCE
+ 
+ add_library(vgapnp MODULE ${SOURCE} vbemp.rc)
+ set_module_type(vgapnp kernelmodedriver)
+-add_importlibs(vgapnp videoprt)
++add_importlibs(vgapnp videoprt ntoskrnl)
+ add_pch(vgapnp vbemp.h SOURCE)
+ target_link_libraries(vgapnp libcntpr)
+ 
+diff --git a/win32ss/drivers/miniport/vbe/vbemp.c b/win32ss/drivers/miniport/vbe/vbemp.c
+index 9cd265d0..4bbfb948 100644
+--- a/win32ss/drivers/miniport/vbe/vbemp.c
++++ b/win32ss/drivers/miniport/vbe/vbemp.c
+@@ -46,6 +46,9 @@ VIDEO_ACCESS_RANGE VBEAccessRange[] =
+ 
+ /* PUBLIC AND PRIVATE FUNCTIONS ***********************************************/
+ 
++extern PVOID NTAPI MmAllocateContiguousMemory(SIZE_T NumberOfBytes, PHYSICAL_ADDRESS HighestAcceptableAddress);
++extern PHYSICAL_ADDRESS NTAPI MmGetPhysicalAddress(PVOID BaseAddress);
++
+ ULONG NTAPI
+ DriverEntry(IN PVOID Context1, IN PVOID Context2)
+ {
+@@ -59,10 +62,11 @@ DriverEntry(IN PVOID Context1, IN PVOID Context2)
+    InitData.HwResetHw = VBEResetHw;
+    InitData.HwGetPowerState = VBEGetPowerState;
+    InitData.HwSetPowerState = VBESetPowerState;
+-   InitData.HwGetVideoChildDescriptor = VBEGetVideoChildDescriptor;
++   InitData.HwGetVideoChildDescriptor = NULL;
+    InitData.HwDeviceExtensionSize = sizeof(VBE_DEVICE_EXTENSION);
+-   InitData.HwLegacyResourceList = VBEAccessRange;
+-   InitData.HwLegacyResourceCount = ARRAYSIZE(VBEAccessRange);
++   InitData.HwLegacyResourceList = NULL;
++   InitData.HwLegacyResourceCount = 0;
++   InitData.AdapterInterfaceType = Internal;
+ 
+    return VideoPortInitialize(Context1, Context2, &InitData, NULL);
+ }
+@@ -83,14 +87,14 @@ VBEFindAdapter(
+    IN OUT PVIDEO_PORT_CONFIG_INFO ConfigInfo,
+    OUT PUCHAR Again)
+ {
+-   if (VideoPortIsNoVesa())
+-       return ERROR_DEV_NOT_EXIST;
+-
+    if (ConfigInfo->Length < sizeof(VIDEO_PORT_CONFIG_INFO))
+        return ERROR_INVALID_PARAMETER;
+ 
+-   ConfigInfo->VdmPhysicalVideoMemoryAddress = VBEAccessRange[2].RangeStart;
+-   ConfigInfo->VdmPhysicalVideoMemoryLength = VBEAccessRange[2].RangeLength;
++   if (!VideoPortIsNoVesa())
++   {
++       ConfigInfo->VdmPhysicalVideoMemoryAddress = VBEAccessRange[2].RangeStart;
++       ConfigInfo->VdmPhysicalVideoMemoryLength = VBEAccessRange[2].RangeLength;
++   }
+    return NO_ERROR;
+ }
+ 
+@@ -325,27 +329,21 @@ VBEInitialize(PVOID HwDeviceExtension)
+    {
+       VBEDeviceExtension->Int10Interface.Version = 0;
+       VBEDeviceExtension->Int10Interface.Size = 0;
+-      return FALSE;
++      Status = ERROR_DEV_NOT_EXIST;
+    }
+-
+-   /*
+-    * Get the Int 10 interface that we will use for allocating real
+-    * mode memory and calling the video BIOS.
+-    */
+-
+-   VBEDeviceExtension->Int10Interface.Version = VIDEO_PORT_INT10_INTERFACE_VERSION_1;
+-   VBEDeviceExtension->Int10Interface.Size = sizeof(VIDEO_PORT_INT10_INTERFACE);
+-   Status = VideoPortQueryServices(
+-      HwDeviceExtension,
+-      VideoPortServicesInt10,
+-      (PINTERFACE)&VBEDeviceExtension->Int10Interface);
+-
+-   if (Status != NO_ERROR)
++   else
+    {
+-      VideoPortDebugPrint(Error, "Failed to get Int 10 service functions (Status %x)\n", Status);
+-      return FALSE;
++      VBEDeviceExtension->Int10Interface.Version = VIDEO_PORT_INT10_INTERFACE_VERSION_1;
++      VBEDeviceExtension->Int10Interface.Size = sizeof(VIDEO_PORT_INT10_INTERFACE);
++      Status = VideoPortQueryServices(
++         HwDeviceExtension,
++         VideoPortServicesInt10,
++         (PINTERFACE)&VBEDeviceExtension->Int10Interface);
+    }
+ 
++   if (Status != NO_ERROR)
++      goto UseGopFallback;
++
+    /*
+     * Allocate a bit of memory that will be later used for VBE transport
+     * buffer. This memory must be accessible from V86 mode so it must fit
+@@ -361,8 +359,48 @@ VBEInitialize(PVOID HwDeviceExtension)
+ 
+    if (Status != NO_ERROR)
+    {
+-      VideoPortDebugPrint(Error, "Failed to allocate virtual memory (Status %x)\n", Status);
+-      return FALSE;
++UseGopFallback:
++      {
++         PHYSICAL_ADDRESS MaxAddr;
++         PVOID FbBuf;
++         ULONG FbLen = 640 * 480 * 4;
++
++         VideoPortDebugPrint(Error, "VBEMP: Int 10 unavailable (Status %x), using 640x480x32 RAM framebuffer fallback\n", Status);
++         MaxAddr.QuadPart = 0xFFFFFFFFULL;
++         FbBuf = MmAllocateContiguousMemory(FbLen, MaxAddr);
++         if (!FbBuf)
++            return FALSE;
++         VideoPortZeroMemory(FbBuf, FbLen);
++
++         VBEDeviceExtension->GopFallback = TRUE;
++         VBEDeviceExtension->GopPhys = MmGetPhysicalAddress(FbBuf);
++         VBEDeviceExtension->GopLength = FbLen;
++         VBEDeviceExtension->VbeInfo.Version = 0x0200;
++         VBEDeviceExtension->VbeInfo.TotalMemory = (USHORT)((FbLen + 65535) / 65536);
++         VBEDeviceExtension->ModeCount = 1;
++         VBEDeviceExtension->ModeNumbers = VideoPortAllocatePool(HwDeviceExtension, VpPagedPool, sizeof(USHORT), TAG_VBE);
++         VBEDeviceExtension->ModeInfo = VideoPortAllocatePool(HwDeviceExtension, VpPagedPool, sizeof(VBE_MODEINFO), TAG_VBE);
++         if (!VBEDeviceExtension->ModeNumbers || !VBEDeviceExtension->ModeInfo)
++            return FALSE;
++         VideoPortZeroMemory(VBEDeviceExtension->ModeInfo, sizeof(VBE_MODEINFO));
++         VBEDeviceExtension->ModeNumbers[0] = 0x4118;
++         VbeModeInfo = &VBEDeviceExtension->ModeInfo[0];
++         VbeModeInfo->ModeAttributes = VBE_MODEATTR_LINEAR;
++         VbeModeInfo->XResolution = 640;
++         VbeModeInfo->YResolution = 480;
++         VbeModeInfo->BytesPerScanLine = 640 * 4;
++         VbeModeInfo->NumberOfPlanes = 1;
++         VbeModeInfo->BitsPerPixel = 32;
++         VbeModeInfo->MemoryModel = VBE_MEMORYMODEL_DIRECTCOLOR;
++         VbeModeInfo->RedMaskSize = 8;
++         VbeModeInfo->RedFieldPosition = 16;
++         VbeModeInfo->GreenMaskSize = 8;
++         VbeModeInfo->GreenFieldPosition = 8;
++         VbeModeInfo->BlueMaskSize = 8;
++         VbeModeInfo->BlueFieldPosition = 0;
++         VbeModeInfo->PhysBasePtr = VBEDeviceExtension->GopPhys.LowPart;
++         return TRUE;
++      }
+    }
+ 
+    /*
+@@ -716,6 +754,13 @@ VBEGetPowerState(
+        VideoPowerControl->Length < sizeof(VIDEO_POWER_MANAGEMENT))
+       return ERROR_INVALID_FUNCTION;
+ 
++   if (VBEDeviceExtension->GopFallback)
++   {
++      VideoPowerControl->DPMSVersion = 0;
++      VideoPowerControl->PowerState = VideoPowerOn;
++      return NO_ERROR;
++   }
++
+    /*
+     * Get general power support information.
+     */
+@@ -788,7 +833,8 @@ VBESetPowerState(
+        VideoPowerControl->PowerState > VideoPowerHibernate)
+       return ERROR_INVALID_FUNCTION;
+ 
+-   if (VideoPowerControl->PowerState == VideoPowerHibernate)
++   if (VideoPowerControl->PowerState == VideoPowerHibernate ||
++       VBEDeviceExtension->GopFallback)
+       return NO_ERROR;
+ 
+    /*
+@@ -839,6 +885,12 @@ VBESetCurrentMode(
+       return ERROR_INVALID_PARAMETER;
+    }
+ 
++   if (DeviceExtension->GopFallback)
++   {
++      DeviceExtension->CurrentMode = (USHORT)ModeRequested;
++      return NO_ERROR;
++   }
++
+    VideoPortZeroMemory(&BiosRegisters, sizeof(BiosRegisters));
+    BiosRegisters.Eax = VBE_SET_VBE_MODE;
+    BiosRegisters.Ebx = DeviceExtension->ModeNumbers[ModeRequested];
+@@ -870,6 +922,9 @@ VBEResetDevice(
+ {
+    INT10_BIOS_ARGUMENTS BiosRegisters;
+ 
++   if (DeviceExtension->GopFallback)
++      return NO_ERROR;
++
+    VideoPortZeroMemory(&BiosRegisters, sizeof(BiosRegisters));
+    BiosRegisters.Eax = VBE_SET_VBE_MODE;
+    BiosRegisters.Ebx = 0x3;
+diff --git a/win32ss/drivers/miniport/vbe/vbemp.h b/win32ss/drivers/miniport/vbe/vbemp.h
+index aa65a519..622620e8 100644
+--- a/win32ss/drivers/miniport/vbe/vbemp.h
++++ b/win32ss/drivers/miniport/vbe/vbemp.h
+@@ -208,6 +208,11 @@ typedef struct
+ 
+    /* Current child been enumerated */
+    ULONG CurrentChildIndex;
++
++   /* Headless/UEFI GOP fallback when BIOS INT 10h is unavailable */
++   BOOLEAN GopFallback;
++   PHYSICAL_ADDRESS GopPhys;
++   ULONG GopLength;
+ } VBE_DEVICE_EXTENSION, *PVBE_DEVICE_EXTENSION;
+ 
+ /* edid.c */
