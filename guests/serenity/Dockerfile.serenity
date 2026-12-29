@@ -14,7 +14,7 @@ RUN apt-get update -qq && apt-get install -y -qq \
         curl ca-certificates git patch gawk bzip2 xz-utils unzip rsync \
         texinfo bison flex autoconf automake pkg-config \
         libmpfr-dev libmpc-dev libgmp-dev libssl-dev zlib1g-dev \
-        e2fsprogs genext2fs mtools parted python3 openssl sudo qemu-utils && \
+        e2fsprogs genext2fs mtools parted python3 openssl sudo qemu-utils dropbear-bin && \
     rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -s /bin/bash builder && \
@@ -91,11 +91,13 @@ RUN set -euo pipefail; \
         'set -eu' \
         'echo "/bin/Shell" >> mnt/etc/shells' \
         'mkdir -p mnt/etc/dropbear mnt/home/anon/.ssh' \
+        'dropbearkey -t ed25519 -f mnt/etc/dropbear/dropbear_ed25519_host_key' \
+        'chmod 600 mnt/etc/dropbear/dropbear_ed25519_host_key' \
         "printf '%s\n' '${SERENITY_SSH_PUBKEY}' > mnt/home/anon/.ssh/authorized_keys" \
         'chown -R 100:100 mnt/home/anon/.ssh' \
         'chmod 700 mnt/home/anon/.ssh' \
         'chmod 600 mnt/home/anon/.ssh/authorized_keys' \
-        'printf "\n[Dropbear]\nExecutable=/usr/local/bin/dropbear\nArguments=-F -E -R -p 22\nKeepAlive=true\nSystemModes=text,graphical\n" >> mnt/etc/SystemServer.ini' \
+        'printf "\n[Dropbear]\nExecutable=/usr/local/bin/dropbear\nArguments=-F -E -r /etc/dropbear/dropbear_ed25519_host_key -p 22\nKeepAlive=true\nSystemModes=text,graphical\n" >> mnt/etc/SystemServer.ini' \
         > /src/serenity/sync-local.sh; \
     chmod +x /src/serenity/sync-local.sh; \
     SERENITY_SOURCE_DIR=/src/serenity \
