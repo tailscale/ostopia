@@ -37,6 +37,10 @@ const (
 	i386ISOName        = "reactos-bootcd-0.4.17-dev-1553-g1fb3aca-x86-msvc-win-dbg.iso"
 	i386ISO7zURL       = "https://iso.reactos.org/bootcd/" + i386ISO7zName
 	i386ISO7zSHA256    = "d3e11b25189241e5de0d0c56c32743df82f5b2ab6093c6d35f8868e930ad938d"
+	// i386CISSHDRef is the prebuilt windows/386 cisshd.exe cross-compiled with
+	// portago (https://github.com/go4org/portago) and mirrored to ghcr.io.
+	i386CISSHDRef      = "ghcr.io/tailscale/ostopia/upstream-mirrors:reactos-cisshd-386-v1"
+	i386CISSHDSHA256   = "1a348605e191d63905f3f9bf8ab5c23af3e95cb5f7196e032143bbfba65411fe"
 	guestUser          = "Administrator"
 	guestPassword      = "admin"
 	unattendFreeldr    = "[FREELOADER]\r\nDefaultOS=Setup_Debug\r\nTimeOut=0\r\n\r\n[Display]\r\nTitleText=ReactOS Boot Media\r\nMinimalUI=Yes\r\n\r\n[Operating Systems]\r\nSetup_Debug=\"Setup (Debug)\"\r\n\r\n[Setup_Debug]\r\nBootType=ReactOSSetup\r\nOptions=/DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /NOGUIBOOT /SIFOPTIONSOVERRIDE\r\n"
@@ -66,20 +70,31 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	iso7zPath := filepath.Join(cacheDir, i386ISO7zName)
 	virtioISOPath := cfg.ExtraOr("virtio-iso", filepath.Join(cfg.CacheRoot, "windows-iso", "virtio-win.iso"))
 
+	downloads := []ostopia.DownloadSpec{
+		{
+			Dest:   iso7zPath,
+			URL:    i386ISO7zURL,
+			SHA256: i386ISO7zSHA256,
+		},
+		{
+			Dest: virtioISOPath,
+			URL:  virtioWinISOURL,
+		},
+	}
+	prebuiltCISSHD := ""
+	if cfg.ExtraOr("portago", "") == "" && cfg.ExtraOr("cisshd", "") == "" {
+		prebuiltCISSHD = filepath.Join(cacheDir, "reactos-cisshd-386-v1.exe")
+		downloads = append(downloads, ostopia.DownloadSpec{
+			Dest:   prebuiltCISSHD,
+			OCIRef: i386CISSHDRef,
+			SHA256: i386CISSHDSHA256,
+		})
+	}
+
 	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
 		Spec:         spec,
 		RequiredBins: []string{"xorriso", "7z", "mcopy", "mmd", "sfdisk", "docker"},
-		Downloads: []ostopia.DownloadSpec{
-			{
-				Dest:   iso7zPath,
-				URL:    i386ISO7zURL,
-				SHA256: i386ISO7zSHA256,
-			},
-			{
-				Dest: virtioISOPath,
-				URL:  virtioWinISOURL,
-			},
-		},
+		Downloads:    downloads,
 		Manifest: ostopia.ManifestSpec{
 			Spec:       spec,
 			Hypervisor: image.HypervisorQEMU,
@@ -87,13 +102,13 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		},
 		UploadFiles: []string{"disk.qcow2"},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildReactOS386(ctx, tc, cfg, cacheDir, iso7zPath, virtioISOPath, filepath.Join(vd.Dir, "disk.qcow2"))
+			return buildReactOS386(ctx, tc, cfg, cacheDir, iso7zPath, virtioISOPath, prebuiltCISSHD, filepath.Join(vd.Dir, "disk.qcow2"))
 		},
 	})
 	return nil
 }
 
-func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, cacheDir, iso7zPath, virtioISOPath, outQCOW2 string) error {
+func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, cacheDir, iso7zPath, virtioISOPath, prebuiltCISSHD, outQCOW2 string) error {
 	ovmf := qemu.FindAMD64Firmware()
 	if ovmf == "" {
 		return fmt.Errorf("OVMF firmware not found (install ovmf)")
@@ -143,12 +158,16 @@ func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.
 		return fmt.Errorf("building patched ReactOS 386 binaries: %w", err)
 	}
 
-	// Build cisshd.exe (windows/386) using portago or prebuilt path.
-	cisshdPath := cfg.ExtraOr("cisshd", filepath.Join(tmpDir, "cisshd.exe"))
-	if _, err := os.Stat(cisshdPath); err != nil {
+	// Use the mirrored prebuilt cisshd.exe unless --extra=cisshd or
+	// --extra=portago overrides it.
+	cisshdPath := cfg.ExtraOr("cisshd", prebuiltCISSHD)
+	if cisshdPath == "" {
+		cisshdPath = filepath.Join(tmpDir, "cisshd.exe")
 		if err := buildReactOSCISSHD(ctx, tc, cfg, "386", cisshdPath); err != nil {
 			return fmt.Errorf("building cisshd.exe: %w", err)
 		}
+	} else if _, err := os.Stat(cisshdPath); err != nil {
+		return fmt.Errorf("cisshd.exe not found at %s: %w", cisshdPath, err)
 	}
 
 	// Remaster the BootCD ISO with unattended setup, our non-blocking kdcom.dll,
@@ -355,7 +374,7 @@ func buildReactOSCISSHD(ctx context.Context, tc *buildy.TargetContext, cfg ostop
 		return fmt.Errorf("portago toolchain not found at %s (pass --extra=portago=... or --extra=cisshd=...)", portagoBin)
 	}
 	tc.Logf("cross-compiling cisshd.exe (windows/%s) with %s...", goarch, portagoBin)
-	cmd := exec.CommandContext(ctx, portagoBin, "build", "-buildmode=exe", "-trimpath", "-o", outPath, "./guests/reactos/cisshd")
+	cmd := exec.CommandContext(ctx, portagoBin, "build", "-buildmode=exe", "-trimpath", "-ldflags=-s -w", "-o", outPath, "./guests/reactos/cisshd")
 	var env []string
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(e, "GOROOT=") {

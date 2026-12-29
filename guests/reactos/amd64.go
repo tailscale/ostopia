@@ -43,9 +43,13 @@ const (
 	amd64ISOName        = "reactos-bootcd-0.4.17-dev-1613-g765e898-x64-msvc-win-dbg.iso"
 	amd64ISO7zURL       = "https://iso.reactos.org/bootcd/" + amd64ISO7zName
 	amd64ISO7zSHA256    = "d0c3ba5b0fa386c66ac0ca555827cbdd53f7e0af68eb4961b348953b926739f0"
-	reactosGitRepo      = "https://github.com/reactos/reactos.git"
-	reactosGitCommit    = "1fb3aca8ceebac7731f18e1fc688340bd2a68977"
-	virtioWinISOURL     = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+	// amd64CISSHDRef is the prebuilt windows/amd64 cisshd.exe cross-compiled with
+	// portago (https://github.com/go4org/portago) and mirrored to ghcr.io.
+	amd64CISSHDRef    = "ghcr.io/tailscale/ostopia/upstream-mirrors:reactos-cisshd-amd64-v1"
+	amd64CISSHDSHA256 = "65d710b09cbafd93377319eb7fff125c253ec07737477157bdeb461c417d4c1f"
+	reactosGitRepo    = "https://github.com/reactos/reactos.git"
+	reactosGitCommit  = "1fb3aca8ceebac7731f18e1fc688340bd2a68977"
+	virtioWinISOURL   = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
 )
 
 var specAMD64 = image.Spec{OS: "reactos", Version: reactosAMD64Version, Arch: "amd64"}
@@ -69,20 +73,31 @@ func (builderAMD64) Register(b *buildy.Build, cfg ostopia.Config) error {
 	iso7zPath := filepath.Join(cacheDir, amd64ISO7zName)
 	virtioISOPath := cfg.ExtraOr("virtio-iso", filepath.Join(cfg.CacheRoot, "windows-isos", "virtio-win.iso"))
 
+	downloads := []ostopia.DownloadSpec{
+		{
+			Dest:   iso7zPath,
+			URL:    amd64ISO7zURL,
+			SHA256: amd64ISO7zSHA256,
+		},
+		{
+			Dest: virtioISOPath,
+			URL:  virtioWinISOURL,
+		},
+	}
+	prebuiltCISSHD := ""
+	if cfg.ExtraOr("portago", "") == "" && cfg.ExtraOr("cisshd", "") == "" {
+		prebuiltCISSHD = filepath.Join(cacheDir, "reactos-cisshd-amd64-v1.exe")
+		downloads = append(downloads, ostopia.DownloadSpec{
+			Dest:   prebuiltCISSHD,
+			OCIRef: amd64CISSHDRef,
+			SHA256: amd64CISSHDSHA256,
+		})
+	}
+
 	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
 		Spec:         specAMD64,
 		RequiredBins: []string{"xorriso", "7z", "mcopy", "mmd", "sfdisk", "docker"},
-		Downloads: []ostopia.DownloadSpec{
-			{
-				Dest:   iso7zPath,
-				URL:    amd64ISO7zURL,
-				SHA256: amd64ISO7zSHA256,
-			},
-			{
-				Dest: virtioISOPath,
-				URL:  virtioWinISOURL,
-			},
-		},
+		Downloads:    downloads,
 		Manifest: ostopia.ManifestSpec{
 			Spec:       specAMD64,
 			Hypervisor: image.HypervisorQEMU,
@@ -90,13 +105,13 @@ func (builderAMD64) Register(b *buildy.Build, cfg ostopia.Config) error {
 		},
 		UploadFiles: []string{"disk.qcow2"},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildReactOSAMD64(ctx, tc, cfg, cacheDir, iso7zPath, virtioISOPath, filepath.Join(vd.Dir, "disk.qcow2"))
+			return buildReactOSAMD64(ctx, tc, cfg, cacheDir, iso7zPath, virtioISOPath, prebuiltCISSHD, filepath.Join(vd.Dir, "disk.qcow2"))
 		},
 	})
 	return nil
 }
 
-func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, cacheDir, iso7zPath, virtioISOPath, outQCOW2 string) error {
+func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, cacheDir, iso7zPath, virtioISOPath, prebuiltCISSHD, outQCOW2 string) error {
 	ovmf := qemu.FindAMD64Firmware()
 	if ovmf == "" {
 		return fmt.Errorf("OVMF firmware not found (install ovmf)")
@@ -146,12 +161,16 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		return fmt.Errorf("building patched ReactOS amd64 binaries: %w", err)
 	}
 
-	// Build cisshd.exe (windows/amd64) using portago or prebuilt path.
-	cisshdPath := cfg.ExtraOr("cisshd", filepath.Join(tmpDir, "cisshd.exe"))
-	if _, err := os.Stat(cisshdPath); err != nil {
+	// Use the mirrored prebuilt cisshd.exe unless --extra=cisshd or
+	// --extra=portago overrides it.
+	cisshdPath := cfg.ExtraOr("cisshd", prebuiltCISSHD)
+	if cisshdPath == "" {
+		cisshdPath = filepath.Join(tmpDir, "cisshd.exe")
 		if err := buildReactOSAMD64CISSHD(ctx, tc, cfg, cisshdPath); err != nil {
 			return fmt.Errorf("building cisshd.exe: %w", err)
 		}
+	} else if _, err := os.Stat(cisshdPath); err != nil {
+		return fmt.Errorf("cisshd.exe not found at %s: %w", cisshdPath, err)
 	}
 
 	// Remaster the BootCD ISO with unattended setup, our patched registry.inf
@@ -351,7 +370,7 @@ func buildReactOSAMD64CISSHD(ctx context.Context, tc *buildy.TargetContext, cfg 
 		return fmt.Errorf("portago toolchain not found at %s (pass --extra=portago=... or --extra=cisshd=...)", portagoBin)
 	}
 	tc.Logf("cross-compiling cisshd.exe (windows/amd64) with %s...", portagoBin)
-	cmd := exec.CommandContext(ctx, portagoBin, "build", "-buildmode=exe", "-trimpath", "-o", outPath, "./guests/reactos/cisshd")
+	cmd := exec.CommandContext(ctx, portagoBin, "build", "-buildmode=exe", "-trimpath", "-ldflags=-s -w", "-o", outPath, "./guests/reactos/cisshd")
 	var env []string
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(e, "GOROOT=") {
