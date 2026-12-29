@@ -222,8 +222,9 @@ func BuildQEMUArgs(
 	}
 	if spec.OS == "xnulinux" && cpu == qemu.ARM64CPU {
 		// xnulinux requires ARMv8.3 Pointer Authentication (PAC), which
-		// neoverse-n1 lacks; max,pauth-impdef=on provides fast PAC under TCG.
-		cpu = "max,pauth-impdef=on"
+		// neoverse-n1 lacks; -cpu max hangs EDK2 2025.11 on QEMU 10.2, while
+		// neoverse-v1 provides ARMv8.4 with fast impdef PAC under TCG.
+		cpu = "neoverse-v1,pauth-impdef=on"
 	}
 	args := []string{
 		"-name", "ostopia-" + spec.ID(),

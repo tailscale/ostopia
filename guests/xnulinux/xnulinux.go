@@ -282,8 +282,10 @@ func buildXNULinux(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Co
 	_, _, defCPU := qemu.DefaultsForArch("arm64")
 	verifyCPU := ""
 	if defCPU == qemu.ARM64CPU {
-		// xnulinux requires ARMv8.3 PAC; neoverse-n1 lacks PAC under TCG.
-		verifyCPU = "max,pauth-impdef=on"
+		// xnulinux requires ARMv8.3 PAC; neoverse-n1 lacks PAC under TCG, and
+		// -cpu max hangs EDK2 2025.11 on QEMU 10.2. neoverse-v1 provides
+		// ARMv8.4 with PAC (matching Graviton3).
+		verifyCPU = "neoverse-v1,pauth-impdef=on"
 	}
 	vm, err = qemubuild.StartVM(ctx, qemubuild.VMConfig{
 		Name:      "xnulinux-verify",
