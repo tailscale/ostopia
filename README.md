@@ -9,7 +9,7 @@ Tailscale client issues on different systems (e.g.
 [Linux DNS](https://tailscale.com/blog/sisyphean-dns-client-linux)), where we
 often need [GUI desktop support](#gui).
 
-OStopia currently includes definitions for 70 guest images, 65 of which are
+OStopia currently includes definitions for 77 guest images, 63 of which are
 [pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
 can serve cached byte ranges on demand from
 [guestnet](https://pkg.go.dev/github.com/tailscale/tb/guestnet).
