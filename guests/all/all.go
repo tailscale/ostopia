@@ -34,6 +34,7 @@ import (
 	"github.com/tailscale/ostopia/guests/ubuntu"
 	"github.com/tailscale/ostopia/guests/void"
 	"github.com/tailscale/ostopia/guests/windows"
+	"github.com/tailscale/ostopia/guests/xnulinux"
 )
 
 // Options customizes how [RegisterAll] constructs built-in builders.
@@ -114,6 +115,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(redox.New())
 	r.Register(redox.NewDesktop())
 	r.Register(serenity.New())
+	r.Register(xnulinux.New())
 }
 
 // NewRegistry returns a new [*ostopia.Registry] populated with all built-in

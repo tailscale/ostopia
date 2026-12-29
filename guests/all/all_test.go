@@ -92,6 +92,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"serenity-rolling-amd64",
 		"windows-server-2022-amd64",
 		"windows-server-2025-amd64",
+		"xnulinux-2026.12-arm64",
 	}
 
 	gotIDs := r.IDs()
@@ -156,6 +157,8 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"macos-sequoia":            "macos-15-arm64",
 		"linux-s390x":              "linux-ubuntu-26.04-s390x",
 		"9front":                   "plan9-9front-amd64",
+		"xnulinux":                 "xnulinux-2026.12-arm64",
+		"puredarwin":               "xnulinux-2026.12-arm64",
 		"plan9":                    "plan9-9legacy-386",
 		"netbsd":                   "netbsd-11.1-amd64",
 		"hurd":                     "hurd-debian-2025-amd64",

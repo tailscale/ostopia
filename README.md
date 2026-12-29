@@ -91,6 +91,7 @@ Virtualization.framework.
   * Server: amd64
   * Desktop (orbital login): amd64
 * [Debian](https://www.debian.org/) [GNU/Hurd](https://www.gnu.org/software/hurd/) 2025: amd64
+* [xnulinux](https://github.com/AFK-surf/xnulinux) (open-source XNU + [PureDarwin](https://github.com/AFK-surf/PureDarwin), no Apple proprietary pieces): arm64
 
 [^qemu]: Runs only under QEMU TCG emulation (no KVM available for this
   architecture on any host we support).

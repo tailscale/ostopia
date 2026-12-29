@@ -220,6 +220,11 @@ func BuildQEMUArgs(
 		}
 		machine += ",highmem-ecam=off"
 	}
+	if spec.OS == "xnulinux" && cpu == qemu.ARM64CPU {
+		// xnulinux requires ARMv8.3 Pointer Authentication (PAC), which
+		// neoverse-n1 lacks; max,pauth-impdef=on provides fast PAC under TCG.
+		cpu = "max,pauth-impdef=on"
+	}
 	args := []string{
 		"-name", "ostopia-" + spec.ID(),
 		"-machine", machine,

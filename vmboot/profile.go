@@ -335,6 +335,27 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NitroGPU:     true,
 			NitroSandbox: true,
 		}, true
+	case "xnulinux":
+		return Profile{
+			SSHUser:     "darwin",
+			SSHPassword: "admin",
+			PoweroffCmd: "sudo systemctl poweroff",
+			RAMMB:       6144,
+			CPUs:        4,
+			SmokeCmds: []string{
+				"xnu-exec -wait-hello 240 -- /bin/sh -c 'uname -a'",
+				"xnu-exec -- /bin/sh -c 'id; ls /'",
+				"uname -a",
+				"df -h /",
+			},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootUEFI,
+			THVKVMBoot:   BootUEFI,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			NitroSandbox: true,
+		}, true
 	case "freedos":
 		return Profile{
 			RAMMB:             64,
