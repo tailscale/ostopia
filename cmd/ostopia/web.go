@@ -519,6 +519,11 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		if prof, ok := vmboot.ProfileFor(spec); ok {
 			vncPass = prof.VNCPassword
 			hasSerial = !prof.NoSerial
+			if prof.NoSSH {
+				// Guests without an SSH server (such as FreeDOS) always open
+				// their interactive VNC display in the playground.
+				wantGUI = true
+			}
 		}
 
 		if !s.remoteOnly {

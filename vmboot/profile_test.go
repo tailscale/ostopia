@@ -18,13 +18,13 @@ func TestEveryRegisteredGuestHasProfile(t *testing.T) {
 			t.Errorf("missing vmboot.Profile for registered image %q", id)
 			continue
 		}
-		if prof.SSHUser == "" {
+		if !prof.NoSSH && prof.SSHUser == "" {
 			t.Errorf("profile for %q has empty SSHUser", id)
 		}
 		if len(prof.Backends) == 0 {
 			t.Errorf("profile for %q has no supported backends", id)
 		}
-		if len(prof.SmokeCmds) == 0 {
+		if !prof.NoSSH && len(prof.SmokeCmds) == 0 {
 			t.Errorf("profile for %q has no smoke commands", id)
 		}
 		if prof.NitroSandbox && prof.NitroSandboxError != "" {

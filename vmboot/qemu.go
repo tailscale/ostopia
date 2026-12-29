@@ -20,6 +20,7 @@ import (
 	"github.com/tailscale/ostopia/qemubuild"
 	"github.com/tailscale/ostopia/vmm/qemu"
 	"github.com/tailscale/tb/guestbd"
+	"golang.org/x/crypto/ssh"
 )
 
 func bootQEMU(
@@ -73,12 +74,15 @@ func bootQEMU(
 	}
 
 	sshPort := wantSSHPort
-	if sshPort <= 0 {
+	if !prof.NoSSH && sshPort <= 0 {
 		sshPort, err = qemubuild.FreeTCPPort()
 		if err != nil {
 			runCleanups()
 			return nil, err
 		}
+	}
+	if prof.NoSSH {
+		sshPort = 0
 	}
 	serialLog := filepath.Join(tmpDir, "serial.log")
 
@@ -119,11 +123,19 @@ func bootQEMU(
 		cancelDial()
 	}()
 
-	addr := fmt.Sprintf("127.0.0.1:%d", sshPort)
-	sc, bootDur, err := DialSSHReady(dialCtx, start, func(dctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(dctx, "tcp", addr)
-	}, prof, logf)
+	var (
+		sc      *ssh.Client
+		bootDur time.Duration
+	)
+	if prof.NoSSH {
+		bootDur, err = WaitForSerialReady(dialCtx, start, serialLog, prof.SerialReady)
+	} else {
+		addr := fmt.Sprintf("127.0.0.1:%d", sshPort)
+		sc, bootDur, err = DialSSHReady(dialCtx, start, func(dctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(dctx, "tcp", addr)
+		}, prof, logf)
+	}
 	if err != nil {
 		select {
 		case qerr := <-exited:
@@ -144,11 +156,16 @@ func bootQEMU(
 		SSHPort:   sshPort,
 		SSHClient: sc,
 		closeFn: func() error {
-			GracefulPoweroff(sc, prof.PoweroffCmd)
-			_ = sc.Close()
-			select {
-			case <-exited:
-			case <-time.After(10 * time.Second):
+			if sc != nil {
+				GracefulPoweroff(sc, prof.PoweroffCmd)
+				_ = sc.Close()
+				select {
+				case <-exited:
+				case <-time.After(10 * time.Second):
+					vm.Kill()
+					<-exited
+				}
+			} else {
 				vm.Kill()
 				<-exited
 			}
@@ -229,8 +246,8 @@ func BuildQEMUArgs(
 			"-device", "virtio-rng-pci",
 		)
 	}
-	if spec.OS == "reactos" {
-		// ReactOS always needs VGA (Bochs VBE) even when running headless.
+	if spec.OS == "reactos" || spec.OS == "freedos" {
+		// ReactOS and FreeDOS always need standard VGA even when running headless.
 		args = append(args, "-device", "VGA")
 	}
 	if (spec.Arch == "arm64" || spec.Arch == "riscv64") && !hasRNG {
@@ -254,6 +271,8 @@ func BuildQEMUArgs(
 				"-device", "usb-kbd",
 				"-device", "usb-tablet",
 			)
+		case "freedos":
+			// FreeDOS uses standard VGA (configured above) and pc's built-in PS/2 keyboard and mouse.
 		case "reactos":
 			// ReactOS configures VGA above and attaches piix3-usb-uhci after
 			// virtio-net-pci below so PCI slot numbering stays stable.
@@ -345,6 +364,8 @@ func BuildQEMUArgs(
 	}
 
 	switch prof.NICModel {
+	case NICNone:
+		// Guest does not require a network interface.
 	case NICE1000:
 		args = append(args,
 			"-device", "e1000,netdev=net0",

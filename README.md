@@ -79,6 +79,7 @@ Virtualization.framework.
 ### Other systems
 
 * [Android (BlissOS 20.2)](https://blissos.org/): amd64
+* [FreeDOS 1.4](https://www.freedos.org/): 386 (VNC playground, no SSH)
 * [Google Fuchsia 34](https://fuchsia.dev/): amd64, arm64
 * [Haiku r1beta6](https://www.haiku-os.org/) ([#22937](https://github.com/tailscale/tailscale/issues/22937)): amd64
 * [IBM AIX 7.3](https://www.ibm.com/products/aix)[^byo] ([#11361](https://github.com/tailscale/tailscale/issues/11361)): ppc64

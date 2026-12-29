@@ -67,6 +67,7 @@ on:
           - haiku-r1beta6-amd64
           - reactos-0.4.16-386
           - reactos-0.4.17-amd64
+          - freedos-1.4-386
           - redox-0.9.0-amd64
           - redox-desktop-0.9.0-amd64
           - serenity-rolling-amd64

@@ -300,6 +300,25 @@ func DialSSHReady(
 	}
 }
 
+// WaitForSerialReady polls serialLog until marker appears or ctx expires.
+// When marker is empty, it returns immediately.
+func WaitForSerialReady(ctx context.Context, start time.Time, serialLog, marker string) (time.Duration, error) {
+	if marker == "" {
+		return time.Since(start), nil
+	}
+	want := []byte(marker)
+	for {
+		if b, err := os.ReadFile(serialLog); err == nil && strings.Contains(string(b), string(want)) {
+			return time.Since(start), nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("serial readiness marker %q not seen before timeout", marker)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // GracefulPoweroff sends poweroffCmd over sc with a short timeout so abrupt
 // guest poweroff does not block shutdown.
 func GracefulPoweroff(sc *ssh.Client, poweroffCmd string) {

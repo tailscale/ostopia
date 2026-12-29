@@ -16,6 +16,7 @@ import (
 	"github.com/tailscale/ostopia/guests/chimera"
 	"github.com/tailscale/ostopia/guests/cloudinit"
 	"github.com/tailscale/ostopia/guests/dragonfly"
+	"github.com/tailscale/ostopia/guests/freedos"
 	"github.com/tailscale/ostopia/guests/fuchsia"
 	"github.com/tailscale/ostopia/guests/guix"
 	"github.com/tailscale/ostopia/guests/haiku"
@@ -105,6 +106,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(hurd.New())
 	r.Register(aix.NewWithOptions(o.AIX))
 	r.Register(android.New())
+	r.Register(freedos.New())
 	r.Register(fuchsia.New())
 	r.Register(fuchsia.NewARM64())
 	r.Register(reactos.New())

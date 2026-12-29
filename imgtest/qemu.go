@@ -101,6 +101,32 @@ func runQEMU(ctx context.Context, img *image.Image, imgDir string, diskSrc guest
 		}
 	}()
 
+	if prof.NoSSH {
+		dur, werr := vmboot.WaitForSerialReady(checkCtx, start, serialLog, prof.SerialReady)
+		if werr != nil {
+			if ctx.Err() == nil {
+				select {
+				case qerr := <-exited:
+					exited <- qerr
+					werr = vmboot.FormatQEMUEarlyExit(qerr, qemuOut.String())
+				default:
+				}
+			}
+			res.SerialTail = vmboot.ReadSerialTail(serialLog, 2048)
+			return werr
+		}
+		res.BootToSSH = dur
+		res.Uname = prof.SerialReady
+		if beRec != nil {
+			p, berr := beRec.WriteArchive(imgDir, img, res.BootToSSH, logf)
+			if berr != nil {
+				return berr
+			}
+			res.BootExtentsPath = p
+		}
+		return nil
+	}
+
 	addr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 	err = dialAndRunChecks(checkCtx, start, func(dctx context.Context) (net.Conn, error) {
 		var d net.Dialer

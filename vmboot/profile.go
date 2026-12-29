@@ -43,6 +43,7 @@ const (
 	NICE1000     NICModel = "e1000"
 	NICVirtioCCW NICModel = "virtio-ccw"
 	NICSpaprVLAN NICModel = "spapr-vlan"
+	NICNone      NICModel = "none"
 )
 
 // Profile describes how to boot and smoke-test a specific guest OS image across
@@ -73,6 +74,8 @@ type Profile struct {
 	NitroGPU    bool   // enable headless_gpu=on for Android under Nitro
 	Desktop     bool   // supports graphical desktop (always or on demand via --gui)
 	NoSerial    bool   // guest does not emit a serial console
+	NoSSH       bool   // guest has no SSH server (interactive VNC console only)
+	SerialReady string // optional serial output substring signaling boot readiness when NoSSH is set
 
 	// NitroSandbox reports whether this image has been verified to boot to SSH
 	// on AWS Nitro Sandboxes via thv-nitro. When NitroSandbox is false,
@@ -346,6 +349,20 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NICModel:          NICVirtioNet,
 			Desktop:           true,
 			NitroSandboxError: "ReactOS 32-bit BIOS boot requires IDE disk (Nitro Sandboxes has no legacy BIOS or IDE)",
+		}, true
+	case "freedos":
+		return Profile{
+			RAMMB:             64,
+			CPUs:              1,
+			Backends:          []Backend{BackendQEMU},
+			QEMUBoot:          BootBIOS,
+			DiskBus:           DiskIDE,
+			NICModel:          NICNone,
+			Desktop:           true,
+			NoSerial:          true,
+			NoSSH:             true,
+			SerialReady:       "FREEDOS_READY",
+			NitroSandboxError: "FreeDOS is 16-bit real-mode BIOS-only (no UEFI, VirtIO, or SSH)",
 		}, true
 	case "serenity":
 		signer, _ := serenity.CISSHKeyPair()
