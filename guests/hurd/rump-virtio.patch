@@ -1,0 +1,291 @@
+--- a/buildrump.sh/src/sys/dev/pci/virtio_pci.c	2026-12-29 06:12:57.009052096 +0000
++++ b/buildrump.sh/src/sys/dev/pci/virtio_pci.c	2026-12-29 06:47:49.000000000 +0000
+@@ -206,6 +206,14 @@
+ virtio_pci_match(device_t parent, cfdata_t match, void *aux)
+ {
+ 	const struct pci_attach_args * const pa = aux;
++#ifdef VIO_FILTER_BLK
++	if (PCI_PRODUCT(pa->pa_id) != 0x1001 && PCI_PRODUCT(pa->pa_id) != 0x1042)
++		return 0;
++#endif
++#ifdef VIO_FILTER_NET
++	if (PCI_PRODUCT(pa->pa_id) != 0x1000 && PCI_PRODUCT(pa->pa_id) != 0x1041)
++		return 0;
++#endif
+ 
+ 	switch (PCI_VENDOR(pa->pa_id)) {
+ 	case PCI_VENDOR_QUMRANET:
+--- a/buildrump.sh/src/sys/dev/pci/pci_stub.c	2026-12-21 19:57:36.000000000 +0000
++++ b/buildrump.sh/src/sys/dev/pci/pci_stub.c	2026-12-29 07:42:16.504832966 +0000
+@@ -60,21 +60,59 @@
+ }
+ 
+ #ifndef __HAVE_PCI_MSI_MSIX
++#include <sys/atomic.h>
++extern int rumpcomp_pci_msix_map(unsigned, unsigned, unsigned, unsigned, unsigned);
++#define RUMP_MSIX_COOKIE_FLAG 0x40000000U
++
+ pci_intr_type_t
+ pci_intr_type(pci_chipset_tag_t pc, pci_intr_handle_t ih)
+ {
+ 
+-	return PCI_INTR_TYPE_INTX;
++	return (ih & RUMP_MSIX_COOKIE_FLAG) ? PCI_INTR_TYPE_MSIX : PCI_INTR_TYPE_INTX;
+ }
+ 
+ int
+ pci_intr_alloc(const struct pci_attach_args *pa, pci_intr_handle_t **ihps,
+     int *counts, pci_intr_type_t max_type)
+ {
++	static unsigned int msix_cookie;
++	int want_msix = (counts == NULL)
++	    ? (max_type >= PCI_INTR_TYPE_MSIX ? 2 : 0)
++	    : counts[PCI_INTR_TYPE_MSIX];
++	int avail_msix = pci_msix_count(pa->pa_pc, pa->pa_tag);
++
++	/* Prefer MSI-X whenever the device exposes >= 2 vectors (dedicates per-device LAPIC GSIs and supports INTx-less Nitro). */
++	if (want_msix > 0 && avail_msix >= 2) {
++		int n = MIN(want_msix, avail_msix);
++		pci_intr_handle_t *pih;
++		if (n > 4)
++			n = 4;
++		pih = kmem_alloc(sizeof(*pih) * n, KM_SLEEP);
++		for (int i = 0; i < n; i++) {
++			unsigned c = atomic_inc_uint_nv(&msix_cookie) | RUMP_MSIX_COOKIE_FLAG;
++			if (rumpcomp_pci_msix_map(pa->pa_bus, pa->pa_device, pa->pa_function, i, c) != 0) {
++				kmem_free(pih, sizeof(*pih) * n);
++				goto fallback_intx;
++			}
++			pih[i] = c;
++		}
++		if (counts != NULL) {
++			counts[PCI_INTR_TYPE_MSIX] = n;
++			counts[PCI_INTR_TYPE_MSI] = 0;
++			counts[PCI_INTR_TYPE_INTX] = 0;
++		}
++		*ihps = pih;
++		return 0;
++	}
+ 
++fallback_intx:
+ 	if (counts != NULL && counts[PCI_INTR_TYPE_INTX] == 0)
+ 		return EINVAL;
+-
++	if (counts != NULL) {
++		counts[PCI_INTR_TYPE_MSIX] = 0;
++		counts[PCI_INTR_TYPE_MSI] = 0;
++		counts[PCI_INTR_TYPE_INTX] = 1;
++	}
+ 	return pci_intx_alloc(pa, ihps);
+ }
+ 
+@@ -82,7 +120,7 @@
+ pci_intr_release(pci_chipset_tag_t pc, pci_intr_handle_t *pih, int count)
+ {
+ 
+-	kmem_free(pih, sizeof(*pih));
++	kmem_free(pih, sizeof(*pih) * (count > 0 ? count : 1));
+ }
+ 
+ int
+--- a/buildrump.sh/src/sys/rump/dev/lib/libpci/pci_user.h	2026-12-29 08:08:14.113064868 +0000
++++ b/buildrump.sh/src/sys/rump/dev/lib/libpci/pci_user.h	2026-12-29 06:20:50.688746619 +0000
+@@ -17,6 +17,7 @@
+ int rumpcomp_pci_confwrite(unsigned, unsigned, unsigned, int, unsigned int);
+ 
+ int rumpcomp_pci_irq_map(unsigned, unsigned, unsigned, int, unsigned);
++int rumpcomp_pci_msix_map(unsigned, unsigned, unsigned, unsigned, unsigned);
+ void *rumpcomp_pci_irq_establish(unsigned, int (*)(void *), void *);
+ 
+ /* XXX: needs work: support boundary-restricted allocations */
+--- a/pci-userspace/src-gnu/pci_user-gnu.c	2026-12-29 08:08:14.113158867 +0000
++++ b/pci-userspace/src-gnu/pci_user-gnu.c	2026-12-29 07:42:16.504744801 +0000
+@@ -139,8 +139,8 @@
+ static int
+ compare_devices (const void *_dev_1, const void *_dev_2)
+ {
+-  struct pci_device *dev_1 = (struct pci_device *)_dev_1;
+-  struct pci_device *dev_2 = (struct pci_device *)_dev_2;
++  const struct pci_device *dev_1 = *(const struct pci_device * const *)_dev_1;
++  const struct pci_device *dev_2 = *(const struct pci_device * const *)_dev_2;
+ 
+   if (dev_1->domain != dev_2->domain)
+     return (dev_1->domain > dev_2->domain ? 1 : - 1);
+@@ -199,9 +199,11 @@
+ 	 */
+ 	for (i = 0; i < numdevs; i++) {
+ 		for (residx = 0; residx < 6; residx++) {
+-			if (pci_devices[i]->regions[residx].size == 0)
++			uintptr_t base = (uintptr_t)pci_devices[i]->regions[residx].base_addr;
++			uintptr_t sz = (uintptr_t)pci_devices[i]->regions[residx].size;
++			if (sz == 0)
+ 				continue;
+-			if ((uintptr_t)pci_devices[i]->regions[residx].base_addr == address)
++			if (address >= base && address + len <= base + sz)
+ 				goto found;
+ 		}
+ 	}
+@@ -209,8 +211,10 @@
+ 
+ found:
+ 
++	/* Do not populate regions[residx].memory: libpciaccess skips
++	 * sub-range map_range() calls whenever regions[region].memory != NULL,
++	 * breaking VirtIO 1.0 devices that place multiple caps + MSI-X in one BAR. */
+ 	pci_device_map_range(pci_devices[i], addr, len, 1, &ret);
+-	pci_devices[i]->regions[residx].memory = ret;
+ 	return ret;
+ }
+ 
+@@ -362,6 +366,97 @@
+ 	return 0;
+ }
+ 
++int
++rumpcomp_pci_msix_map(unsigned bus, unsigned dev, unsigned fun,
++	unsigned vec_idx, unsigned cookie)
++{
++	struct pci_device *pdev = NULL;
++	uint8_t cap = 0;
++	uint32_t tbl_reg = 0;
++	uint16_t ctrl = 0, cmd = 0;
++	int i, bir, gsi;
++	uintptr_t tbl_off, bar_base;
++	void *tbl_va = NULL;
++	volatile uint32_t *entry;
++
++	pci_userspace_init();
++
++	for (i = 0; i < numdevs; i++) {
++		if (pci_devices[i]->bus == bus &&
++		    pci_devices[i]->dev == dev &&
++		    pci_devices[i]->func == fun) {
++			pdev = pci_devices[i];
++			break;
++		}
++	}
++	if (!pdev) {
++		fprintf(stderr, "msix_map: no pdev %u:%u.%u\n", bus, dev, fun);
++		return ENOENT;
++	}
++
++	/* Walk PCI capabilities to find MSI-X (0x11). */
++	pci_device_cfg_read_u8(pdev, &cap, 0x34);
++	cap &= 0xfc;
++	while (cap != 0) {
++		uint8_t id = 0, next = 0;
++		pci_device_cfg_read_u8(pdev, &id, cap);
++		if (id == 0x11)
++			break;
++		pci_device_cfg_read_u8(pdev, &next, cap + 1);
++		cap = next & 0xfc;
++	}
++	if (cap == 0)
++		return ENOENT;
++
++	pci_device_cfg_read_u32(pdev, &tbl_reg, cap + 4);
++	bir = tbl_reg & 7;
++	tbl_off = tbl_reg & ~7U;
++	if (bir >= 6 || pdev->regions[bir].size == 0) {
++		fprintf(stderr, "msix_map %u:%u.%u: cap=0x%x bir=%u off=0x%x sz=0x%lx\n",
++		    bus, dev, fun, cap, bir, tbl_off, (unsigned long)(bir < 6 ? pdev->regions[bir].size : 0));
++		return ENOENT;
++	}
++
++	/* Enable PCI memory space, bus mastering, and disable legacy INTx. */
++	pci_device_cfg_read_u16(pdev, &cmd, 0x04);
++	if ((cmd & 0x0406) != 0x0406)
++		pci_device_cfg_write_u16(pdev, cmd | 0x0406, 0x04);
++
++	/* Map the MSI-X table page and program LAPIC vector (IOAPIC_INT_BASE = 0x30). */
++	bar_base = (uintptr_t)pdev->regions[bir].base_addr;
++	{
++		uint32_t page_off = tbl_off & ~0xFFFU;
++		uint32_t in_page = tbl_off & 0xFFFU;
++		size_t map_sz = pdev->regions[bir].size - page_off;
++		if (map_sz > 4096)
++			map_sz = 4096;
++		int mr = pci_device_map_range(pdev, bar_base + page_off, map_sz,
++		    PCI_DEV_MAP_FLAG_WRITABLE, &tbl_va);
++		if (mr != 0 || !tbl_va) {
++			fprintf(stderr, "msix_map %u:%u.%u: map_range(bir=%u base=0x%lx off=0x%x sz=0x%lx) rc=%d va=%p\n",
++			    bus, dev, fun, bir, (unsigned long)bar_base, page_off, (unsigned long)map_sz, mr, tbl_va);
++			return ENOMEM;
++		}
++
++		/* Deterministic GSI slot in 32..63 so rumpdisk and rumpnet never collide. */
++		gsi = 32 + (int)((((bus ^ dev) & 7U) * 4U) + (vec_idx & 3U));
++		entry = (volatile uint32_t *)((char *)tbl_va + in_page + (vec_idx * 16));
++		entry[0] = 0xFEE00000U;
++		entry[1] = 0;
++		entry[2] = 0x30U + (uint32_t)gsi;
++		entry[3] = 0; /* unmasked */
++		__sync_synchronize();
++		pci_device_unmap_range(pdev, tbl_va, map_sz);
++	}
++
++	/* Enable MSI-X (bit 15) and clear Function Mask (bit 14). */
++	pci_device_cfg_read_u16(pdev, &ctrl, cap + 2);
++	ctrl = (ctrl | 0x8000U) & ~0x4000U;
++	pci_device_cfg_write_u16(pdev, ctrl, cap + 2);
++
++	return rumpcomp_pci_irq_map(bus, dev, fun, gsi, cookie);
++}
++
+ void *
+ rumpcomp_pci_irq_establish(unsigned cookie, int (*handler)(void *), void *data)
+ {
+@@ -387,19 +482,30 @@
+ 	irq->w.raw_handler = handler;
+ 	irq->w.raw_data = data;
+ 	
+-	/* We can do better by trying acpi, but with fallback */
+-	irq->irqhelp = irqhelp_install_interrupt_handler(-1, irq->bus, irq->dev, irq->fun, wrapped_handler, &irq->w);
+-	if (irq->irqhelp) {
+-		irq->intrline = irq->irqhelp->gsi;
+-	} else {
+-		MACH_PRINT("acpi_get_pci_irq failed, continue with intrline\n");
++	/* MSI-X slots (>= 32) bind directly to gnumach LAPIC vectors without ACPI _PRT. */
++	if (irq->intrline >= 32) {
+ 		irq->irqhelp = irqhelp_install_interrupt_handler(irq->intrline, -1, -1, -1, wrapped_handler, &irq->w);
+ 		if (!irq->irqhelp) {
+-			MACH_PRINT("irqhelp failed to register handler\n");
++			MACH_PRINT("irqhelp failed to register MSI-X handler\n");
+ 			free(irq);
+ 			rumpuser_component_schedule(cookie2);
+ 			return NULL;
+ 		}
++	} else {
++		/* We can do better by trying acpi, but with fallback */
++		irq->irqhelp = irqhelp_install_interrupt_handler(-1, irq->bus, irq->dev, irq->fun, wrapped_handler, &irq->w);
++		if (irq->irqhelp) {
++			irq->intrline = irq->irqhelp->gsi;
++		} else {
++			MACH_PRINT("acpi_get_pci_irq failed, continue with intrline\n");
++			irq->irqhelp = irqhelp_install_interrupt_handler(irq->intrline, -1, -1, -1, wrapped_handler, &irq->w);
++			if (!irq->irqhelp) {
++				MACH_PRINT("irqhelp failed to register handler\n");
++				free(irq);
++				rumpuser_component_schedule(cookie2);
++				return NULL;
++			}
++		}
+ 	}
+ 
+ 	sem_init(&irq->sema, 0, 0);
+--- a/buildrump.sh/src/sys/rump/dev/lib/libvirtio_ld/ld_at_virtio.c
++++ b/buildrump.sh/src/sys/rump/dev/lib/libvirtio_ld/ld_at_virtio.c
+@@ -40,11 +40,12 @@
+ 
+ #include "ioconf.c"
+ 
++static devmajor_t bmaj = -1, cmaj = -1;
++
+ RUMP_COMPONENT(RUMP_COMPONENT_DEV)
+ {
+ 	extern const struct bdevsw ld_bdevsw;
+ 	extern const struct cdevsw ld_cdevsw;
+-	devmajor_t bmaj = -1, cmaj = -1;
+ 	int error;
+ 
+ 	if ((error = devsw_attach("ld", &ld_bdevsw, &bmaj,

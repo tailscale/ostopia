@@ -303,17 +303,19 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 		}, true
 	case "hurd":
 		return Profile{
-			SSHUser:           "hurd",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "sudo poweroff",
-			RAMMB:             2048,
-			CPUs:              1,
-			SmokeCmds:         []string{"uname -a", "df -h /", "git --version", "sudo true"},
-			Backends:          []Backend{BackendQEMU},
-			QEMUBoot:          BootBIOS,
-			DiskBus:           DiskIDE,
-			NICModel:          NICE1000,
-			NitroSandboxError: "GNU/Hurd requires legacy IDE and e1000 (no modern VirtIO 1.0 drivers)",
+			SSHUser:      "hurd",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "sudo poweroff",
+			RAMMB:        2048,
+			CPUs:         1,
+			SmokeCmds:    []string{"uname -a", "df -h /", "git --version", "sudo true"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootUEFI,
+			THVKVMBoot:   BootUEFI,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			NitroSandbox: true,
 		}, true
 	case "reactos":
 		if spec.Arch == "amd64" {

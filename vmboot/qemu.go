@@ -352,7 +352,7 @@ func BuildQEMUArgs(
 		if spec.OS == "plan9" && spec.Arch == "arm64" {
 			// 9front's 9qemu arm64 kernel requires modern non-transitional VirtIO PCI.
 			blkDev = "virtio-blk-pci-non-transitional,drive=hd0"
-		} else if spec.OS == "reactos" && spec.Arch == "amd64" {
+		} else if (spec.OS == "reactos" && spec.Arch == "amd64") || spec.OS == "hurd" {
 			// Match thv-kvm and Nitro's VirtIO 1.0 Modern PCI device ID (1af4:1042)
 			// and mark the disk bootable for OVMF.
 			blkDev = "virtio-blk-pci,drive=hd0,disable-legacy=on,bootindex=1"
@@ -378,7 +378,7 @@ func BuildQEMUArgs(
 		)
 	default:
 		nicDev := "virtio-net-pci,netdev=net0"
-		if spec.OS == "reactos" {
+		if spec.OS == "reactos" || spec.OS == "hurd" {
 			// Match thv-kvm's VirtIO 1.0 Modern PCI device ID (1af4:1041).
 			nicDev = "virtio-net-pci,netdev=net0,disable-legacy=on"
 		} else if spec.OS == "plan9" && spec.Arch == "arm64" {

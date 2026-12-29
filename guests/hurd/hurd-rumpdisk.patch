@@ -1,0 +1,21 @@
+diff --git a/rumpdisk/block-rump.c b/rumpdisk/block-rump.c
+index aa4a387..8b4ee7d 100644
+--- a/rumpdisk/block-rump.c
++++ b/rumpdisk/block-rump.c
+@@ -47,7 +47,7 @@
+ #define BLKRRPART  0x125F     /* re-read partition table */
+ 
+ #define DISK_NAME_LEN 32
+-#define MAX_DISK_DEV 2
++#define MAX_DISK_DEV 3
+ 
+ #ifdef _RUMP_SATA
+ #define RUMP_TYPE_STRING "rump SATA/IDE"
+@@ -125,6 +125,7 @@ is_disk_device (const char *name)
+   const char *allowed_devs[MAX_DISK_DEV] = {
+ #ifdef _RUMP_SATA
+     "wd",
++    "ld",
+ #else
+     "sd",
+ #endif

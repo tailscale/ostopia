@@ -1,0 +1,137 @@
+diff --git a/i386/i386at/ioapic.c b/i386/i386at/ioapic.c
+index 4b4c128..d6c0523 100644
+--- a/i386/i386at/ioapic.c
++++ b/i386/i386at/ioapic.c
+@@ -226,30 +226,44 @@ static void timer_expiry_callback(void *arg)
+ static uint32_t
+ timer_measure_10x_apic_hz(void)
+ {
+-    volatile int done = 0;
+     uint32_t start = 0xffffffff;
+-    timeout_data_t tmp_timer;
+-    tmp_timer.fcn = timer_expiry_callback;
+-    tmp_timer.param = (void *)&done;
+-    tmp_timer.set = 0;
+ 
+     printf("timer calibration...");
+ 
+-    /* Set APIC timer */
+-    lapic->init_count.r = start;
+-
+-    /* Delay for 10 ticks (10 * 1/hz seconds) */
+-    set_timeout(&tmp_timer, 10);
+-    do {
+-        cpu_pause();
+-    } while (!done);
+-
+-    /* Stop APIC timer */
++    /* Prefer KVM/hypervisor CPUID timing leaf (0x40000010) or Intel crystal leaf (0x15)
++     * so we never depend on legacy 8254 PIT or HPET counter polling. */
++    {
++        uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
++        uint32_t apic_khz = 0;
++        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x40000000));
++        if (eax >= 0x40000010) {
++            __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x40000010));
++            apic_khz = ebx;
++        }
++        if (apic_khz == 0) {
++            __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0));
++            if (eax >= 0x15) {
++                __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x15));
++                if (ecx != 0)
++                    apic_khz = ecx / 1000;
++            }
++        }
++        if (apic_khz != 0) {
++            lapic->lvt_timer.r |= LAPIC_DISABLE;
++            printf(" done (cpuid %u kHz)\n", apic_khz);
++            return (uint32_t)(((uint64_t)apic_khz * 1000ULL / 2ULL) * 10ULL / (uint64_t)hz);
++        }
++    }
++    if (hpet_addr != 0 && hpclock_get_counter_period_nsec() != 0) {
++        lapic->init_count.r = start;
++        hpet_mdelay((10 * 1000) / hz);
++        lapic->lvt_timer.r |= LAPIC_DISABLE;
++        printf(" done (hpet)\n");
++        return start - lapic->cur_count.r;
++    }
+     lapic->lvt_timer.r |= LAPIC_DISABLE;
+-
+-    printf(" done\n");
+-
+-    return start - lapic->cur_count.r;
++    printf(" done (default 1 GHz)\n");
++    return (uint32_t)((1000000000ULL / 2ULL) * 10ULL / (uint64_t)hz);
+ }
+ 
+ void
+@@ -288,10 +302,14 @@ lapic_enable_timer(void)
+     printf("LAPIC timer configured on cpu%d\n", cpu_number());
+ }
+ 
++static int ioapic_total_gsis = 24;
++
+ void
+ ioapic_toggle(int pin, int mask)
+ {
+     int apic = 0;
++    if (pin >= ioapic_total_gsis)
++        return;
+     ioapic_toggle_entry(apic, pin, mask);
+ }
+ 
+@@ -302,7 +320,7 @@ ioapic_irq_eoi(int pin)
+     int apic = 0;
+     union ioapic_route_entry_union oldentry, entry;
+ 
+-    if (pin == 0)
++    if (pin == 0 || pin >= ioapic_total_gsis)
+         goto skip_specific_eoi;
+ 
+     spl_t s = simple_lock_irq(&ioapic_lock);
+@@ -487,6 +505,12 @@ ioapic_configure(void)
+         printf("IOAPIC 1 configured with GSI %d-%d\n", ngsis, ngsis + ngsis2 - 1);
+     }
+ 
++    ioapic_total_gsis = ngsis + ngsis2;
++    for (pin = ioapic_total_gsis; pin < NINTR; pin++) {
++        irqinfo[pin].vector = IOAPIC_INT_BASE + pin;
++        irqinfo[pin].trigger = IOAPIC_EDGE_TRIGGERED;
++    }
++
+     /* Start the IO APIC receiving interrupts */
+     lapic_setup();
+     lapic_enable();
+diff --git a/i386/i386at/kd.c b/i386/i386at/kd.c
+index 6f6816e..42d1db0 100644
+--- a/i386/i386at/kd.c
++++ b/i386/i386at/kd.c
+@@ -122,6 +122,7 @@ static void kd_noopreset(void);
+ #include <i386/pat.h>
+ #include <i386at/fb_disp.h>
+ #include <mach/machine/multiboot.h>
++#include <stdbool.h>
+ 
+ static boolean_t kd_fb_init (void);
+ static void kd_fb_charput (csrpos_t pos, char ch, char chattr);
+diff --git a/i386/i386at/model_dep.c b/i386/i386at/model_dep.c
+index 1bca82e..24b6d6d 100644
+--- a/i386/i386at/model_dep.c
++++ b/i386/i386at/model_dep.c
+@@ -933,11 +933,11 @@ void
+ startrtclock(void)
+ {
+ #ifdef APIC
+-	unmask_irq(timer_pin);
++	/* Drive hardclock from the LAPIC periodic timer on CPU 0 as well so
++	 * PIT-less hypervisors (Cloud Hypervisor / AWS Nitro) tick cleanly. */
+ 	calibrate_lapic_timer();
+-	if (cpu_number() != 0) {
+-		lapic_enable_timer();
+-	}
++	mask_irq(timer_pin);
++	lapic_enable_timer();
+ #else
+ 	clkstart();
+ #ifndef MACH_HYP

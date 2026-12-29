@@ -1,20 +1,24 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Package hurd builds a Debian GNU/Hurd (amd64) QCOW2 image for QEMU-based CI
-// VMs from Debian's official preinstalled Hurd amd64 disk image.
+// Package hurd builds a Debian GNU/Hurd (amd64) QCOW2 image supporting QEMU
+// UEFI, thv-kvm (Cloud Hypervisor), and AWS Nitro Sandboxes from Debian's
+// official preinstalled Hurd amd64 disk image.
 //
-// It expands the single MBR ext2 root partition offline, injects an ephemeral
-// build SSH key and serial console GRUB config with debugfs (requiring no root
-// privileges), boots the image under QEMU (IDE disk for rumpdisk wd0 and e1000
-// NIC for netdde), creates the CI user with passwordless sudo, installs common
-// tools, persists serial console and zero GRUB timeout, verifies the result on
-// a second boot over password SSH, and converts the disk to QCOW2.
+// It expands the MBR ext2 root partition offline, appends a 64 MiB FAT32 ESP
+// containing a standalone grub-efi-amd64 Multiboot2 loader (BOOTX64.EFI),
+// injects an ephemeral build SSH key with debugfs (requiring no root
+// privileges), boots once under QEMU BIOS/IDE/e1000 to build patched GNU Mach
+// (CPUID/HPET PIT-less LAPIC timer + LAPIC MSI-X vectors), 256-bus
+// libpciaccess + pci-arbiter, and VirtIO 1.0 + MSI-X rumpdisk/rumpnet servers,
+// then verifies the final image under QEMU Q35 OVMF UEFI with pure modern
+// VirtIO 1.0 devices (disable-legacy=on) before converting to QCOW2.
 package hurd
 
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -36,6 +40,18 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+//go:embed gnumach-nitro.patch
+var gnumachNitroPatch []byte
+
+//go:embed libpciaccess-256bus.patch
+var libpciaccess256BusPatch []byte
+
+//go:embed hurd-rumpdisk.patch
+var hurdRumpdiskPatch []byte
+
+//go:embed rump-virtio.patch
+var rumpVirtioPatch []byte
+
 const (
 	hurdRelease = "2025"
 	hurdDate    = "20250807"
@@ -43,17 +59,30 @@ const (
 	imageURL    = "https://cdimage.debian.org/cdimage/ports/stable/hurd-amd64/" + imageName + ".gz"
 	imageSHA256 = "7df64bd90d364029752347dece0799996ef67f257d19d1fe8f325cccadd3255c"
 
+	// Pinned upstream commits for our VirtIO 1.0 + MSI-X + Nitro patches.
+	gnumachRepo      = "https://salsa.debian.org/hurd-team/gnumach.git"
+	gnumachCommit    = "c5d4c6d8a7ba7fa7cb169477120000963c40ac30"
+	pciaccessRepo    = "https://gitlab.freedesktop.org/xorg/lib/libpciaccess.git"
+	pciaccessCommit  = "242f9f1c03d41e6537478c47b106c751bb0a2077"
+	hurdRepo         = "https://salsa.debian.org/hurd-team/hurd.git"
+	hurdCommit       = "1b50c3860efbd203790cb6abe1aa57ccc41e25e1"
+	rumpkernelRepo   = "https://salsa.debian.org/hurd-team/rumpkernel.git"
+	rumpkernelCommit = "02250e134766cff28dc9bca68d3810d861569a58"
+
 	// guestUser and guestPassword are the CI guest's login credentials.
 	guestUser     = "hurd"
 	guestPassword = "admin"
 
 	// mbrSectorSize is the 512-byte sector size used in MBR partition entries.
 	mbrSectorSize = 512
+
+	// espSizeMB is the FAT32 EFI System Partition size appended as MBR part 2.
+	espSizeMB = 64
 )
 
 type builder struct{}
 
-// New returns the builder for the Debian GNU/Hurd amd64 QEMU guest image.
+// New returns the builder for the Debian GNU/Hurd amd64 guest image.
 func New() ostopia.Builder { return builder{} }
 
 func (builder) Spec() image.Spec {
@@ -68,8 +97,12 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	baseImg := filepath.Join(cfg.CacheRoot, "hurd-image", hurdDate, imageName)
 
 	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
-		Spec:         spec,
-		RequiredBins: []string{"debugfs", "e2fsck", "resize2fs"},
+		Spec: spec,
+		RequiredBins: []string{
+			"debugfs", "e2fsck", "resize2fs",
+			"git", "patch", "autoreconf",
+			"grub-mkstandalone", "mkfs.vfat", "mmd", "mcopy",
+		},
 		Downloads: []ostopia.DownloadSpec{{
 			Dest:       baseImg,
 			URL:        imageURL,
@@ -90,6 +123,11 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 }
 
 func buildHurd(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseImg, outQCOW2 string) error {
+	ovmf := qemu.FindAMD64Firmware()
+	if ovmf == "" {
+		return errors.New("OVMF amd64 firmware not found (install ovmf)")
+	}
+
 	tmpDir, err := os.MkdirTemp("", "hurd-build-*")
 	if err != nil {
 		return err
@@ -101,8 +139,14 @@ func buildHurd(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config
 		return err
 	}
 	ramMB := cfg.ExtraOr("ram", "2048")
-	// Debian Hurd's default kernel is gnumach-1.8-amd64-up.gz (uniprocessor).
+	// Debian Hurd's kernel is uniprocessor by default.
 	cpus := cfg.ExtraOr("cpus", "1")
+
+	tc.Logf("preparing patched gnumach, libpciaccess, hurd, and rumpkernel sources...")
+	srcTarPath, err := prepareSourcesTarball(ctx, tc, cfg.CacheRoot, tmpDir)
+	if err != nil {
+		return fmt.Errorf("preparing sources: %w", err)
+	}
 
 	workRaw := filepath.Join(tmpDir, "disk.img")
 	signer, authorizedKey, err := qemubuild.EphemeralSSHKey()
@@ -110,12 +154,12 @@ func buildHurd(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config
 		return err
 	}
 
-	tc.Logf("expanding root partition to %d GiB and injecting build SSH key via debugfs...", diskSizeGB)
+	tc.Logf("expanding root partition to %d GiB, adding UEFI Multiboot2 ESP, and injecting build SSH key...", diskSizeGB)
 	if err := prepareDiskOffline(ctx, tc, tmpDir, baseImg, workRaw, diskSizeGB, authorizedKey); err != nil {
 		return err
 	}
 
-	startHurd := func(name, serialLog string) (*qemubuild.VM, int, error) {
+	startBIOS := func(name, serialLog string) (*qemubuild.VM, int, error) {
 		port, err := qemubuild.FreeTCPPort()
 		if err != nil {
 			return nil, 0, err
@@ -137,9 +181,33 @@ func buildHurd(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config
 		return vm, port, err
 	}
 
-	tc.Logf("booting Debian GNU/Hurd for initial configuration...")
+	startUEFIVirtIO := func(name, serialLog string) (*qemubuild.VM, int, error) {
+		port, err := qemubuild.FreeTCPPort()
+		if err != nil {
+			return nil, 0, err
+		}
+		args := []string{
+			"-name", name,
+			"-machine", "type=q35,accel=kvm",
+			"-cpu", qemu.CPU,
+			"-smp", cpus,
+			"-m", ramMB,
+			"-nodefaults",
+			"-drive", fmt.Sprintf("if=pflash,format=raw,readonly=on,file=%s", ovmf),
+			"-drive", fmt.Sprintf("file=%s,format=raw,if=none,id=hd0,cache=writeback", workRaw),
+			"-device", "virtio-blk-pci,drive=hd0,disable-legacy=on,bootindex=1",
+			"-device", "virtio-net-pci,netdev=net0,disable-legacy=on",
+			"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", port),
+			"-serial", "file:" + serialLog,
+			"-display", "none",
+		}
+		vm, err := qemubuild.StartRawVM(ctx, "qemu-system-x86_64", args, serialLog, tc.Output(), tc.Logf)
+		return vm, port, err
+	}
+
+	tc.Logf("booting Debian GNU/Hurd (BIOS/IDE/e1000) to build VirtIO 1.0 + Nitro stack...")
 	serialLog := filepath.Join(tmpDir, "serial.log")
-	vm, port, err := startHurd("hurd-build", serialLog)
+	vm, port, err := startBIOS("hurd-build", serialLog)
 	if err != nil {
 		return err
 	}
@@ -150,8 +218,736 @@ func buildHurd(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config
 		return err
 	}
 
-	setupScript := `
+	tc.Logf("streaming patched source tarball into Hurd VM...")
+	if err := uploadTarball(sc, srcTarPath, "/root/src-build", tc.Logf); err != nil {
+		sc.Close()
+		vm.Kill()
+		return fmt.Errorf("uploading sources: %w", err)
+	}
+
+	tc.Logf("building gnumach, libpciaccess, rump VirtIO 1.0/MSI-X, pci-arbiter, rumpdisk, and rumpnet inside Hurd...")
+	if err := qemubuild.SSHRunStdin(sc, "sh -eu", guestBuildScript(), tc.Logf); err != nil {
+		sc.Close()
+		vm.Kill()
+		return fmt.Errorf("guest build script failed: %w", err)
+	}
+
+	tc.Logf("shutting down Hurd build VM...")
+	_ = qemubuild.SSHRun(sc, "poweroff", tc.Logf)
+	sc.Close()
+	if err := vm.Wait(3 * time.Minute); err != nil {
+		tc.Logf("Hurd build QEMU exited with: %v", err)
+	}
+
+	tc.Logf("verifying Hurd image under QEMU Q35 OVMF UEFI + pure modern VirtIO 1.0 (disable-legacy=on)...")
+	start := time.Now()
+	verifyLog := filepath.Join(tmpDir, "verify-serial.log")
+	vm, port, err = startUEFIVirtIO("hurd-verify", verifyLog)
+	if err != nil {
+		return err
+	}
+	sc, err = qemubuild.WaitForSSH(ctx, port, guestUser, []ssh.AuthMethod{ssh.Password(guestPassword)}, 5*time.Minute, tc.Logf)
+	if err != nil {
+		vm.Kill()
+		return fmt.Errorf("verify UEFI VirtIO 1.0 SSH: %w", err)
+	}
+	tc.Logf("verify UEFI VirtIO 1.0 SSH ready after %v", time.Since(start).Round(time.Millisecond))
+
+	for _, c := range []string{
+		"uname -a",
+		"df -h / | grep -q /dev/ld0s1 && df -h /",
+		"git --version",
+		"curl --version | head -n 1",
+		"sudo true",
+		"ifconfig -a | grep -q /dev/vioif0 && ifconfig -a",
+	} {
+		tc.Logf("  $ %s", c)
+		if err := qemubuild.SSHRun(sc, c, tc.Logf); err != nil {
+			sc.Close()
+			vm.Kill()
+			return fmt.Errorf("verify check %q failed: %w", c, err)
+		}
+	}
+	_ = qemubuild.SSHRun(sc, "sudo poweroff", tc.Logf)
+	sc.Close()
+	// Under UEFI without legacy BIOS acpi.static, gnumach flushes ext2fs and
+	// prints "Shutdown completed successfully" before entering a halt loop.
+	stopAfterHalt(vm, verifyLog, 30*time.Second, tc.Logf)
+
+	tc.Logf("converting raw image -> %s...", outQCOW2)
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-c", "-f", "raw", "-O", "qcow2", "-o", "compression_type=zstd", workRaw, outQCOW2); err != nil {
+		return err
+	}
+	fi, err := os.Stat(outQCOW2)
+	if err != nil {
+		return err
+	}
+	tc.Logf("built %s (%s)", outQCOW2, qemubuild.FormatSize(fi.Size()))
+	return nil
+}
+
+// stopAfterHalt waits for vm to either exit on its own or print GNU Mach's
+// clean shutdown marker to serialLog, then terminates QEMU so the raw disk
+// lock is released cleanly.
+func stopAfterHalt(vm *qemubuild.VM, serialLog string, timeout time.Duration, logf func(string, ...any)) {
+	done := make(chan error, 1)
+	go func() {
+		done <- vm.Wait(timeout)
+	}()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				logf("Hurd verify QEMU exited with: %v", err)
+			}
+			return
+		case <-tick.C:
+			b, err := os.ReadFile(serialLog)
+			if err == nil && bytes.Contains(b, []byte("Shutdown completed successfully")) {
+				vm.Kill()
+				<-done
+				return
+			}
+		case <-deadline.C:
+			vm.Kill()
+			<-done
+			return
+		}
+	}
+}
+
+// uploadTarball streams localTar into remoteDir inside the guest over SSH.
+func uploadTarball(sc *ssh.Client, localTar, remoteDir string, logf func(string, ...any)) error {
+	f, err := os.Open(localTar)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	sess, err := sc.NewSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	sess.Stdin = f
+	var out bytes.Buffer
+	sess.Stdout = &out
+	sess.Stderr = &out
+	cmd := fmt.Sprintf("rm -rf %s && mkdir -p %s && tar -xzf - -C %s", remoteDir, remoteDir, remoteDir)
+	if err := sess.Run(cmd); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
+	}
+	if s := strings.TrimSpace(out.String()); s != "" {
+		logf("%s", s)
+	}
+	return nil
+}
+
+// ensureGitRepo fetches a pinned commit into cacheDir using a shallow git repo.
+// When sparsePaths is non-empty, only those paths are checked out.
+func ensureGitRepo(ctx context.Context, tc *buildy.TargetContext, cacheDir, repoURL, commit string, sparsePaths []string) error {
+	if _, err := os.Stat(filepath.Join(cacheDir, ".git")); os.IsNotExist(err) {
+		if err := os.MkdirAll(filepath.Dir(cacheDir), 0755); err != nil {
+			return err
+		}
+		if err := tc.Command(ctx, "git", "init", cacheDir); err != nil {
+			return err
+		}
+		if err := tc.Command(ctx, "git", "-C", cacheDir, "remote", "add", "origin", repoURL); err != nil {
+			return err
+		}
+	}
+	if len(sparsePaths) > 0 {
+		if err := tc.Command(ctx, "git", "-C", cacheDir, "config", "core.sparseCheckout", "true"); err != nil {
+			return err
+		}
+		args := append([]string{"-C", cacheDir, "sparse-checkout", "set", "--no-cone"}, sparsePaths...)
+		if err := tc.Command(ctx, "git", args...); err != nil {
+			return err
+		}
+	}
+	if err := exec.CommandContext(ctx, "git", "-C", cacheDir, "cat-file", "-e", commit+"^{commit}").Run(); err != nil {
+		args := []string{"-C", cacheDir, "fetch", "--depth=1"}
+		if len(sparsePaths) > 0 {
+			args = append(args, "--filter=blob:none")
+		}
+		args = append(args, "origin", commit)
+		if err := tc.Command(ctx, "git", args...); err != nil {
+			return err
+		}
+	}
+	return tc.Command(ctx, "git", "-C", cacheDir, "checkout", "--force", commit)
+}
+
+// prepareSourcesTarball clones the pinned upstream sources on the host, applies
+// Debian's rumpkernel patches and our embedded Nitro/VirtIO patches, runs
+// autoreconf on gnumach, and packs only the required files into a compact
+// gzipped tarball for fast streaming into the 1-CPU Hurd VM.
+func prepareSourcesTarball(ctx context.Context, tc *buildy.TargetContext, cacheRoot, tmpDir string) (string, error) {
+	srcCache := filepath.Join(cacheRoot, "hurd-src")
+	gnumachCache := filepath.Join(srcCache, "gnumach")
+	pciaccessCache := filepath.Join(srcCache, "libpciaccess")
+	hurdCache := filepath.Join(srcCache, "hurd")
+	rumpCache := filepath.Join(srcCache, "rumpkernel")
+
+	if err := ensureGitRepo(ctx, tc, gnumachCache, gnumachRepo, gnumachCommit, nil); err != nil {
+		return "", fmt.Errorf("fetching gnumach: %w", err)
+	}
+	if err := ensureGitRepo(ctx, tc, pciaccessCache, pciaccessRepo, pciaccessCommit, nil); err != nil {
+		return "", fmt.Errorf("fetching libpciaccess: %w", err)
+	}
+	if err := ensureGitRepo(ctx, tc, hurdCache, hurdRepo, hurdCommit, nil); err != nil {
+		return "", fmt.Errorf("fetching hurd: %w", err)
+	}
+	rumpSparse := []string{
+		"/debian/patches/**",
+		"/pci-userspace/src-gnu/**",
+		"/buildrump.sh/src/common/include/**",
+		"/buildrump.sh/src/lib/librumpuser/**",
+		"/buildrump.sh/src/sys/sys/**",
+		"/buildrump.sh/src/sys/net/**",
+		"/buildrump.sh/src/sys/netinet/**",
+		"/buildrump.sh/src/sys/netinet6/**",
+		"/buildrump.sh/src/sys/altq/**",
+		"/buildrump.sh/src/sys/secmodel/**",
+		"/buildrump.sh/src/sys/miscfs/**",
+		"/buildrump.sh/src/sys/uvm/**",
+		"/buildrump.sh/src/sys/lib/libkern/**",
+		"/buildrump.sh/src/sys/kern/**",
+		"/buildrump.sh/src/sys/dev/**",
+		"/buildrump.sh/src/sys/arch/amd64/include/**",
+		"/buildrump.sh/src/sys/arch/x86/include/**",
+		"/buildrump.sh/src/sys/rump/include/**",
+		"/buildrump.sh/src/sys/rump/librump/rumpkern/**",
+		"/buildrump.sh/src/sys/rump/dev/lib/component_simple.c",
+		"/buildrump.sh/src/sys/rump/dev/lib/libpci/**",
+		"/buildrump.sh/src/sys/rump/dev/lib/libvirtio_ld/**",
+	}
+	if err := ensureGitRepo(ctx, tc, rumpCache, rumpkernelRepo, rumpkernelCommit, rumpSparse); err != nil {
+		return "", fmt.Errorf("fetching rumpkernel: %w", err)
+	}
+
+	stage := filepath.Join(tmpDir, "src-stage")
+	for _, sub := range []string{"gnumach", "libpciaccess", "hurd", "rump-virtio"} {
+		if err := os.MkdirAll(filepath.Join(stage, sub), 0755); err != nil {
+			return "", err
+		}
+	}
+
+	archiveTo := func(repo, dest string, paths ...string) error {
+		args := []string{"-C", repo, "archive", "HEAD"}
+		if len(paths) > 0 {
+			args = append(args, "--")
+			args = append(args, paths...)
+		}
+		gitCmd := exec.CommandContext(ctx, "git", args...)
+		tarCmd := exec.CommandContext(ctx, "tar", "-xf", "-", "-C", dest)
+		pipe, err := gitCmd.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		tarCmd.Stdin = pipe
+		var gitErr, tarErr bytes.Buffer
+		gitCmd.Stderr = &gitErr
+		tarCmd.Stderr = &tarErr
+		if err := tarCmd.Start(); err != nil {
+			return err
+		}
+		if err := gitCmd.Run(); err != nil {
+			return fmt.Errorf("git archive %s: %w (%s)", repo, err, gitErr.String())
+		}
+		if err := tarCmd.Wait(); err != nil {
+			return fmt.Errorf("tar extract %s: %w (%s)", repo, err, tarErr.String())
+		}
+		return nil
+	}
+
+	if err := archiveTo(gnumachCache, filepath.Join(stage, "gnumach")); err != nil {
+		return "", err
+	}
+	if err := archiveTo(pciaccessCache, filepath.Join(stage, "libpciaccess")); err != nil {
+		return "", err
+	}
+	if err := archiveTo(hurdCache, filepath.Join(stage, "hurd"),
+		"hurd", "libnetfs", "libports", "libshouldbeinlibc", "libmachdev",
+		"libfshelp", "libiohelp", "libtrivfs",
+		"pci-arbiter", "rumpdisk", "rumpnet"); err != nil {
+		return "", err
+	}
+	if err := archiveTo(rumpCache, filepath.Join(stage, "rump-virtio"),
+		"debian/patches",
+		"pci-userspace/src-gnu",
+		"buildrump.sh/src/common/include",
+		"buildrump.sh/src/lib/librumpuser",
+		"buildrump.sh/src/sys/sys",
+		"buildrump.sh/src/sys/net",
+		"buildrump.sh/src/sys/netinet",
+		"buildrump.sh/src/sys/netinet6",
+		"buildrump.sh/src/sys/altq",
+		"buildrump.sh/src/sys/secmodel",
+		"buildrump.sh/src/sys/miscfs",
+		"buildrump.sh/src/sys/uvm",
+		"buildrump.sh/src/sys/lib/libkern",
+		"buildrump.sh/src/sys/dev/dev_verbose.h",
+		"buildrump.sh/src/sys/dev/ld.c",
+		"buildrump.sh/src/sys/dev/ldvar.h",
+		"buildrump.sh/src/sys/dev/dkvar.h",
+		"buildrump.sh/src/sys/dev/dksubr.c",
+		"buildrump.sh/src/sys/dev/pci/pcireg.h",
+		"buildrump.sh/src/sys/dev/pci/pcivar.h",
+		"buildrump.sh/src/sys/dev/pci/pcidevs.h",
+		"buildrump.sh/src/sys/dev/pci/pciio.h",
+		"buildrump.sh/src/sys/dev/pci/pci_calls.h",
+		"buildrump.sh/src/sys/dev/pci/pci_verbose.h",
+		"buildrump.sh/src/sys/dev/pci/pci_resource.h",
+		"buildrump.sh/src/sys/dev/pci/pciconf.h",
+		"buildrump.sh/src/sys/dev/pci/pci_stub.c",
+		"buildrump.sh/src/sys/dev/pci/virtio.c",
+		"buildrump.sh/src/sys/dev/pci/virtioreg.h",
+		"buildrump.sh/src/sys/dev/pci/virtiovar.h",
+		"buildrump.sh/src/sys/dev/pci/virtio_pci.c",
+		"buildrump.sh/src/sys/dev/pci/virtio_pcireg.h",
+		"buildrump.sh/src/sys/dev/pci/ld_virtio.c",
+		"buildrump.sh/src/sys/dev/pci/if_vioif.c",
+		"buildrump.sh/src/sys/arch/amd64/include",
+		"buildrump.sh/src/sys/arch/x86/include",
+		"buildrump.sh/src/sys/rump/include",
+		"buildrump.sh/src/sys/rump/librump/rumpkern",
+		"buildrump.sh/src/sys/rump/dev/lib/component_simple.c",
+		"buildrump.sh/src/sys/rump/dev/lib/libpci",
+		"buildrump.sh/src/sys/rump/dev/lib/libvirtio_ld"); err != nil {
+		return "", err
+	}
+
+	applyPatch := func(dir string, patchData []byte) error {
+		cmd := exec.CommandContext(ctx, "patch", "-p1", "--batch", "--forward")
+		cmd.Dir = dir
+		cmd.Stdin = bytes.NewReader(patchData)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("patch in %s: %w\n%s", dir, err, out.String())
+		}
+		return nil
+	}
+
+	if err := applyPatch(filepath.Join(stage, "gnumach"), gnumachNitroPatch); err != nil {
+		return "", err
+	}
+	if err := applyPatch(filepath.Join(stage, "libpciaccess"), libpciaccess256BusPatch); err != nil {
+		return "", err
+	}
+	if err := applyPatch(filepath.Join(stage, "hurd"), hurdRumpdiskPatch); err != nil {
+		return "", err
+	}
+
+	// Apply Debian's rumpkernel patch series to our extracted files (skipping
+	// no-virtio-rump.diff which disables VirtIO), then apply our rump-virtio.patch.
+	rumpStage := filepath.Join(stage, "rump-virtio")
+	if err := applyDebianRumpSeries(ctx, rumpStage); err != nil {
+		return "", err
+	}
+	if err := applyPatch(rumpStage, rumpVirtioPatch); err != nil {
+		return "", err
+	}
+	_ = os.RemoveAll(filepath.Join(rumpStage, "debian"))
+
+	// Run autoreconf on the Linux host so gnumach ./configure is ready immediately inside Hurd.
+	reconf := exec.CommandContext(ctx, "autoreconf", "-fi")
+	reconf.Dir = filepath.Join(stage, "gnumach")
+	if out, err := reconf.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("autoreconf gnumach: %w\n%s", err, string(out))
+	}
+
+	tarPath := filepath.Join(tmpDir, "hurd-src.tar.gz")
+	if err := tc.Command(ctx, "tar", "-czf", tarPath, "-C", stage, "."); err != nil {
+		return "", err
+	}
+	return tarPath, nil
+}
+
+// applyDebianRumpSeries applies the hunks from Debian's rumpkernel patch series
+// that touch our extracted files, omitting no-virtio-rump.diff.
+func applyDebianRumpSeries(ctx context.Context, rumpDir string) error {
+	seriesPath := filepath.Join(rumpDir, "debian", "patches", "series")
+	raw, err := os.ReadFile(seriesPath)
+	if err != nil {
+		return err
+	}
+	targets := []string{"pci_stub.c", "pci_user.h", "pci_user-gnu.c", "pci_at_mainbus.c", "ld_at_virtio.c", "virtio_pci.c", "sys/bus.h"}
+	for _, line := range strings.Split(string(raw), "\n") {
+		p := strings.TrimSpace(line)
+		if p == "" || strings.HasPrefix(p, "#") || p == "no-virtio-rump.diff" {
+			continue
+		}
+		pb, err := os.ReadFile(filepath.Join(rumpDir, "debian", "patches", p))
+		if err != nil {
+			return err
+		}
+		filtered := filterPatchByFiles(string(pb), targets)
+		if filtered == "" {
+			continue
+		}
+		cmd := exec.CommandContext(ctx, "patch", "-p1", "--batch", "--forward")
+		cmd.Dir = rumpDir
+		cmd.Stdin = strings.NewReader(filtered)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("applying Debian patch %s: %w\n%s", p, err, out.String())
+		}
+	}
+	return nil
+}
+
+// filterPatchByFiles keeps only unified-diff file sections whose header names
+// one of targetNames.
+func filterPatchByFiles(patchText string, targetNames []string) string {
+	lines := strings.SplitAfter(patchText, "\n")
+	var sections [][]string
+	var cur []string
+	for _, ln := range lines {
+		isHeader := strings.HasPrefix(ln, "diff ") || strings.HasPrefix(ln, "--- ")
+		if isHeader && len(cur) > 0 {
+			prev := cur[len(cur)-1]
+			if !(strings.HasPrefix(ln, "--- ") && (strings.HasPrefix(prev, "diff ") || strings.HasPrefix(prev, "index "))) {
+				sections = append(sections, cur)
+				cur = nil
+			}
+		}
+		cur = append(cur, ln)
+	}
+	if len(cur) > 0 {
+		sections = append(sections, cur)
+	}
+	var b strings.Builder
+	for _, sec := range sections {
+		head := sec[0]
+		if len(sec) > 1 {
+			head += sec[1]
+		}
+		if len(sec) > 2 {
+			head += sec[2]
+		}
+		matched := false
+		for _, t := range targetNames {
+			if strings.Contains(head, t) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			for _, ln := range sec {
+				b.WriteString(ln)
+			}
+		}
+	}
+	return b.String()
+}
+
+// guestBuildScript returns the shell script run inside the Hurd VM to compile
+// patched GNU Mach, 256-bus libpciaccess, VirtIO 1.0 + MSI-X rump libraries,
+// pci-arbiter.static, rumpdisk.static, and rumpnet, and configure the guest.
+func guestBuildScript() string {
+	return `
 set -eu
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+	build-essential mig librump-dev librumpdev-disk-dev librumpdev-if-dev librumpnet-dev \
+	libpciaccess-dev hurd-dev zlib1g-dev \
+	git curl ca-certificates sudo
+
+SRC=/root/src-build
+
+echo "=== 1. Building patched GNU Mach (LAPIC timer + MSI-X vectors + HPET fallback) ==="
+mkdir -p /root/build-gnumach
+cd /root/build-gnumach
+"$SRC/gnumach/configure" --quiet --host=x86_64-gnu --enable-apic --enable-kdb --disable-linux-groups
+make -s -j2 gnumach
+gzip -c gnumach > /boot/gnumach-virtio-amd64.gz
+
+echo "=== 2. Building 256-bus libpciaccess ==="
+cd "$SRC/libpciaccess"
+BP=/root/build-pciaccess
+rm -rf "$BP" && mkdir -p "$BP"
+cat > "$BP/config.h" << "EOF"
+#define HAVE_INTTYPES_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STRING_H 1
+#define HAVE_ERR_H 1
+#define HAVE_MTRR 0
+#define PCIIDS_PATH "/usr/share/misc"
+EOF
+PCI_SRCS="src/common_bridge.c src/common_capability.c src/common_device_name.c src/common_init.c src/common_interface.c src/common_io.c src/common_iterator.c src/common_map.c src/common_vgaarb_stub.c src/hurd_pci.c src/x86_pci.c"
+PCI_OBJS=""
+for f in $PCI_SRCS; do
+	o="$BP/$(basename "$f" .c).o"
+	gcc -O2 -fPIC -DHAVE_CONFIG_H -D_GNU_SOURCE -I"$BP" -Iinclude -Isrc -c "$f" -o "$o"
+	PCI_OBJS="$PCI_OBJS $o"
+done
+ar rcs /usr/lib/x86_64-gnu/libpciaccess.a.new $PCI_OBJS
+mv /usr/lib/x86_64-gnu/libpciaccess.a.new /usr/lib/x86_64-gnu/libpciaccess.a
+gcc -shared -Wl,-soname,libpciaccess.so.0 $PCI_OBJS -o /usr/lib/x86_64-gnu/libpciaccess.so.0.11.1.new -lmachuser -lhurduser
+mv /usr/lib/x86_64-gnu/libpciaccess.so.0.11.1.new /usr/lib/x86_64-gnu/libpciaccess.so.0.11.1
+ldconfig
+
+echo "=== 3. Building VirtIO 1.0 + MSI-X rump libraries ==="
+R="$SRC/rump-virtio"
+S="$R/buildrump.sh/src/sys"
+B=/root/build-rump
+rm -rf "$B" && mkdir -p "$B/inc/opt" "$B/userinc/rump" "$B/pci" "$B/virtio" "$B/ld" "$B/vioif"
+ln -s "$S/arch/amd64/include" "$B/inc/machine"
+ln -s "$S/arch/amd64/include" "$B/inc/amd64"
+ln -s "$S/arch/x86/include" "$B/inc/x86"
+cp "$R/buildrump.sh/src/lib/librumpuser/"*.h "$B/userinc/rump/"
+for h in opt_pci.h opt_virtio.h opt_net_mpsafe.h opt_rumpkernel.h opt_modular.h opt_multiprocessor.h opt_ddb.h opt_ktrace.h opt_rnd_printf.h; do
+	touch "$B/inc/opt/$h"
+done
+echo "#define NRND 1" > "$B/inc/opt/rnd.h"
+
+cat > "$B/virtio/ioconf.c" << "EOF"
+static const struct cfiattrdata virtiocf_iattrdata = {
+    "virtio", 0, { { NULL, NULL, 0 } }
+};
+static const struct cfiattrdata * const virtio_attrs[] = { &virtiocf_iattrdata, NULL };
+CFDRIVER_DECL(virtio, DV_DULL, virtio_attrs);
+extern struct cfattach virtio_pci_ca;
+static struct cfattach * const virtio_cfattachinit[] = { &virtio_pci_ca, NULL };
+static const struct cfattachinit cfattach_ioconf_virtio[] = {
+    { "virtio", virtio_cfattachinit },
+    { NULL, NULL }
+};
+static struct cfdriver * const cfdriver_ioconf_virtio[] = { &virtio_cd, NULL };
+static const struct cfparent pspec0 = { "pci", "pci", DVUNIT_ANY };
+static int loc0[] = { -1, -1 };
+static struct cfdata cfdata_ioconf_virtio[] = {
+    { "virtio", "virtio_pci", 0, FSTATE_STAR, loc0, 0, &pspec0 },
+    { NULL, NULL, 0, 0, NULL, 0, NULL }
+};
+EOF
+
+cat > "$B/ld/ioconf.c" << "EOF"
+static const struct cfiattrdata * const ld_attrs[] = { NULL };
+CFDRIVER_DECL(ld, DV_DISK, ld_attrs);
+extern struct cfattach ld_virtio_ca;
+static struct cfattach * const ld_cfattachinit[] = { &ld_virtio_ca, NULL };
+static const struct cfattachinit cfattach_ioconf_ld_virtio[] = {
+    { "ld", ld_cfattachinit },
+    { NULL, NULL }
+};
+static struct cfdriver * const cfdriver_ioconf_ld_virtio[] = { &ld_cd, NULL };
+static const struct cfparent pspec0 = { "virtio", "virtio", DVUNIT_ANY };
+static int loc0[] = { -1 };
+static struct cfdata cfdata_ioconf_ld_virtio[] = {
+    { "ld", "ld_virtio", 0, FSTATE_STAR, loc0, 0, &pspec0 },
+    { NULL, NULL, 0, 0, NULL, 0, NULL }
+};
+EOF
+echo 'extern struct cfdriver ld_cd;' > "$B/ld/ioconf.h"
+
+cat > "$B/vioif/ioconf.c" << "EOF"
+static const struct cfiattrdata * const vioif_attrs[] = { NULL };
+CFDRIVER_DECL(vioif, DV_IFNET, vioif_attrs);
+extern struct cfattach vioif_ca;
+static struct cfattach * const vioif_cfattachinit[] = { &vioif_ca, NULL };
+static const struct cfattachinit cfattach_ioconf_vioif[] = {
+    { "vioif", vioif_cfattachinit },
+    { NULL, NULL }
+};
+static struct cfdriver * const cfdriver_ioconf_vioif[] = { &vioif_cd, NULL };
+static const struct cfparent pspec0 = { "virtio", "virtio", DVUNIT_ANY };
+static int loc0[] = { -1 };
+static struct cfdata cfdata_ioconf_vioif[] = {
+    { "vioif", "vioif", 0, FSTATE_STAR, loc0, 0, &pspec0 },
+    { NULL, NULL, 0, 0, NULL, 0, NULL }
+};
+EOF
+echo 'extern struct cfdriver vioif_cd;' > "$B/vioif/ioconf.h"
+
+# Put sys/rump/include BEFORE arch/amd64/include so machine/cpu.h uses rump curlwp
+# instead of bare-metal %gs:0xac0.
+RUMP_CFLAGS="-O2 -fPIC -ffreestanding -fno-strict-aliasing -fno-delete-null-pointer-checks -nostdinc \
+  -D_KERNEL -D_RUMPKERNEL -D__NetBSD__ -D__amd64__ -D__x86_64__ -D_LP64 \
+  -DMAXUSERS=32 -DDIAGNOSTIC -DNO_PCI_MSI_MSIX=yes -Dintr_handle_t=uint64_t \
+  -DPRIuBUSSIZE=\"lu\" -DPRIxBUSSIZE=\"lx\" -DPRIxBUSADDR=\"lx\" -DPRIuBUSADDR=\"lu\" \
+  -I$S/rump/include -I$S/rump/include/opt -I$S/rump/librump/rumpkern \
+  -I$B/inc -I$B/inc/opt -I$R/buildrump.sh/src/common/include \
+  -I$S/rump/dev/lib/libpci -I$R/pci-userspace/src-gnu \
+  -I$S/arch -I$S -I/usr/lib/gcc/x86_64-gnu/14/include \
+  -Wno-implicit-function-declaration -Wno-unused -Wno-pointer-sign"
+
+symren() {
+	obj="$1"
+	nm -go "$obj" | awk '$NF !~ /^(rump|RUMP|__|_GLOBAL_OFFSET_TABLE)/ { print $NF, "rumpns_" $NF }' | sort -u > "$obj.ren"
+	if [ -s "$obj.ren" ]; then objcopy --redefine-syms="$obj.ren" "$obj"; fi
+	rm -f "$obj.ren"
+}
+
+cat > "$B/pci/ioconf.c" << "EOF"
+static const struct cfiattrdata pcicf_iattrdata = {
+    "pci", 2, { { "dev", "-1", -1 }, { "function", "-1", -1 } }
+};
+static const struct cfiattrdata * const pci_attrs[] = { &pcicf_iattrdata, NULL };
+CFDRIVER_DECL(pci, DV_DULL, pci_attrs);
+extern struct cfattach pci_ca;
+static struct cfattach * const pci_cfattachinit[] = { &pci_ca, NULL };
+static const struct cfattachinit cfattach_ioconf_pci[] = {
+    { "pci", pci_cfattachinit },
+    { NULL, NULL }
+};
+static struct cfdriver * const cfdriver_ioconf_pci[] = { &pci_cd, NULL };
+static const struct cfparent pspec0 = { "pcibus", "mainbus", DVUNIT_ANY };
+static int loc0[] = { -1 };
+static struct cfdata cfdata_ioconf_pci[] = {
+    { "pci", "pci", 0, FSTATE_STAR, loc0, 0, &pspec0 },
+    { NULL, NULL, 0, 0, NULL, 0, NULL }
+};
+EOF
+
+echo '#include <mach/gnumach.defs>' | gcc -E -x c - -o - | mig -cc cat - /dev/null -subrprefix __ -user "$B/pci/gnumachUser.c" -server /dev/null -header "$B/pci/gnumach_U.h"
+echo '#include <mach_debug/mach_debug.defs>' | gcc -E -x c - -o - | mig -cc cat - /dev/null -subrprefix __ -user "$B/pci/mach_debugUser.c" -server /dev/null -header "$B/pci/mach_debug_U.h"
+gcc $RUMP_CFLAGS -I"$B/pci" -c "$S/dev/pci/pci_stub.c" -o "$B/pci/pci_stub.o"
+symren "$B/pci/pci_stub.o"
+gcc $RUMP_CFLAGS -DRUMP_USE_CTOR -I"$B/pci" -c "$S/rump/dev/lib/libpci/pci_at_mainbus.c" -o "$B/pci/pci_at_mainbus.o"
+symren "$B/pci/pci_at_mainbus.o"
+gcc -O2 -fPIC -D_GNU_SOURCE -I"$B/pci" -I"$B/userinc" -I"$R/pci-userspace/src-gnu" -I"$S/rump/include" -I"$S/rump/dev/lib/libpci" -I/usr/include -c "$R/pci-userspace/src-gnu/pci_user-gnu.c" -o "$B/pci/pci_user-gnu.o"
+
+ar d /usr/lib/librumpdev_pci_pic.a pci_stub.o pci_stub.pico pci_at_mainbus.o pci_at_mainbus.pico pci_user-gnu.o pci_user-gnu.pico 2>/dev/null || true
+ar r /usr/lib/librumpdev_pci_pic.a "$B/pci/pci_stub.o" "$B/pci/pci_at_mainbus.o" "$B/pci/pci_user-gnu.o"
+cp /usr/lib/librumpdev_pci_pic.a /usr/lib/librumpdev_pci.a
+gcc -shared -Wl,-soname,librumpdev_pci.so.0 -Wl,--whole-archive /usr/lib/librumpdev_pci_pic.a -Wl,--no-whole-archive -o /usr/lib/librumpdev_pci.so.0.0 -lpciaccess -lirqhelp -lpthread
+ln -sf librumpdev_pci.so.0.0 /usr/lib/librumpdev_pci.so.0
+ln -sf librumpdev_pci.so.0.0 /usr/lib/librumpdev_pci.so
+
+gcc $RUMP_CFLAGS -DRUMP_USE_CTOR -I"$B/virtio" -DIOCONF=virtio -c "$S/rump/dev/lib/component_simple.c" -o "$B/virtio/component_simple.o"
+gcc $RUMP_CFLAGS -I"$B/virtio" -c "$S/dev/pci/virtio.c" -o "$B/virtio/virtio.o"
+gcc $RUMP_CFLAGS -DVIO_FILTER_BLK -I"$B/virtio" -c "$S/dev/pci/virtio_pci.c" -o "$B/virtio/virtio_pci_blk.o"
+gcc $RUMP_CFLAGS -DVIO_FILTER_NET -I"$B/virtio" -c "$S/dev/pci/virtio_pci.c" -o "$B/virtio/virtio_pci_net.o"
+for o in "$B/virtio/"*.o; do symren "$o"; done
+
+ar rcs /usr/lib/librumpdev_pci_virtio_blk_pic.a "$B/virtio/component_simple.o" "$B/virtio/virtio.o" "$B/virtio/virtio_pci_blk.o"
+cp /usr/lib/librumpdev_pci_virtio_blk_pic.a /usr/lib/librumpdev_pci_virtio_blk.a
+gcc -shared -Wl,-soname,librumpdev_pci_virtio_blk.so.0 -Wl,--whole-archive /usr/lib/librumpdev_pci_virtio_blk_pic.a -Wl,--no-whole-archive -o /usr/lib/librumpdev_pci_virtio_blk.so.0.0
+ln -sf librumpdev_pci_virtio_blk.so.0.0 /usr/lib/librumpdev_pci_virtio_blk.so.0
+ln -sf librumpdev_pci_virtio_blk.so.0.0 /usr/lib/librumpdev_pci_virtio_blk.so
+
+ar rcs /usr/lib/librumpdev_pci_virtio_net_pic.a "$B/virtio/component_simple.o" "$B/virtio/virtio.o" "$B/virtio/virtio_pci_net.o"
+cp /usr/lib/librumpdev_pci_virtio_net_pic.a /usr/lib/librumpdev_pci_virtio_net.a
+gcc -shared -Wl,-soname,librumpdev_pci_virtio_net.so.0 -Wl,--whole-archive /usr/lib/librumpdev_pci_virtio_net_pic.a -Wl,--no-whole-archive -o /usr/lib/librumpdev_pci_virtio_net.so.0.0
+ln -sf librumpdev_pci_virtio_net.so.0.0 /usr/lib/librumpdev_pci_virtio_net.so.0
+ln -sf librumpdev_pci_virtio_net.so.0.0 /usr/lib/librumpdev_pci_virtio_net.so
+
+gcc $RUMP_CFLAGS -DRUMP_USE_CTOR -I"$B/ld" -c "$S/rump/dev/lib/libvirtio_ld/ld_at_virtio.c" -o "$B/ld/ld_at_virtio.o"
+gcc $RUMP_CFLAGS -I"$B/ld" -c "$S/dev/ld.c" -o "$B/ld/ld.o"
+gcc $RUMP_CFLAGS -I"$B/ld" -c "$S/dev/pci/ld_virtio.c" -o "$B/ld/ld_virtio.o"
+for o in "$B/ld/"*.o; do symren "$o"; done
+ar rcs /usr/lib/librumpdev_virtio_ld_pic.a "$B/ld/ld_at_virtio.o" "$B/ld/ld.o" "$B/ld/ld_virtio.o"
+cp /usr/lib/librumpdev_virtio_ld_pic.a /usr/lib/librumpdev_virtio_ld.a
+gcc -shared -Wl,-soname,librumpdev_virtio_ld.so.0 -Wl,--whole-archive /usr/lib/librumpdev_virtio_ld_pic.a -Wl,--no-whole-archive -o /usr/lib/librumpdev_virtio_ld.so.0.0
+ln -sf librumpdev_virtio_ld.so.0.0 /usr/lib/librumpdev_virtio_ld.so.0
+ln -sf librumpdev_virtio_ld.so.0.0 /usr/lib/librumpdev_virtio_ld.so
+
+gcc $RUMP_CFLAGS -DRUMP_USE_CTOR -I"$B/vioif" -DIOCONF=vioif -c "$S/rump/dev/lib/component_simple.c" -o "$B/vioif/component_simple.o"
+gcc $RUMP_CFLAGS -I"$B/vioif" -c "$S/dev/pci/if_vioif.c" -o "$B/vioif/if_vioif.o"
+for o in "$B/vioif/"*.o; do symren "$o"; done
+ar rcs /usr/lib/librumpdev_virtio_if_vioif_pic.a "$B/vioif/component_simple.o" "$B/vioif/if_vioif.o"
+cp /usr/lib/librumpdev_virtio_if_vioif_pic.a /usr/lib/librumpdev_virtio_if_vioif.a
+gcc -shared -Wl,-soname,librumpdev_virtio_if_vioif.so.0 -Wl,--whole-archive /usr/lib/librumpdev_virtio_if_vioif_pic.a -Wl,--no-whole-archive -o /usr/lib/librumpdev_virtio_if_vioif.so.0.0
+ln -sf librumpdev_virtio_if_vioif.so.0.0 /usr/lib/librumpdev_virtio_if_vioif.so.0
+ln -sf librumpdev_virtio_if_vioif.so.0.0 /usr/lib/librumpdev_virtio_if_vioif.so
+ldconfig
+
+echo "=== 4. Building /hurd/pci-arbiter.static, /hurd/rumpdisk.static, and /hurd/rumpnet ==="
+H="$SRC/hurd"
+cat > "$H/version.h" << "EOF"
+#define HURD_VERSION "0.9"
+#define STANDARD_HURD_VERSION(program) #program " (GNU Hurd) " HURD_VERSION
+#define STANDARD_HURD_VERSION_GNU(program) STANDARD_HURD_VERSION(program)
+EOF
+
+cd "$H/pci-arbiter"
+mkdir -p inc/libports inc/libnetfs
+gcc -E -x c -imacros "$H/libports/mig-mutate.h" -DSERVERPREFIX=S_ -DHURD_SERVER=1 -I"$H" -I"$H/hurd" -I/usr/include "$H/hurd/interrupt.defs" \
+	| mig -cc cat - /dev/null -prefix ports_ -sheader "inc/libports/interrupt_S.h" -server /dev/null -user /dev/null
+gcc -E -x c -imacros "$H/libports/mig-mutate.h" -DSERVERPREFIX=S_ -DHURD_SERVER=1 -I"$H" -I"$H/hurd" -I"$SRC/gnumach/include" -I/usr/include "$SRC/gnumach/include/mach/notify.defs" \
+	| mig -cc cat - /dev/null -prefix ports_ -sheader "inc/libports/notify_S.h" -server /dev/null -user /dev/null
+for d in ifsock io fsys fs; do
+	gcc -E -x c -imacros "$H/libnetfs/mutations.h" -DSERVERPREFIX=S_ -DHURD_SERVER=1 -I"$H" -I"$H/hurd" -I/usr/include "$H/hurd/$d.defs" \
+		| mig -cc cat - /dev/null -prefix netfs_ -sheader "inc/libnetfs/${d}_S.h" -server /dev/null -user /dev/null
+done
+gcc -E -x c -imacros mig-mutate.h -DSERVERPREFIX=S_ -DHURD_SERVER=1 -D_GNU_SOURCE -I. -I"$H" -I"$H/hurd" -I/usr/include "$H/hurd/pci.defs" \
+	| mig -cc cat - /dev/null -sheader pci_S.h -server pciServer.c -user /dev/null
+gcc -E -x c -DSERVERPREFIX=S_ -DHURD_SERVER=1 -D_GNU_SOURCE -I. -I"$H" -I"$H/hurd" -I/usr/include "$H/hurd/startup_notify.defs" \
+	| mig -cc cat - /dev/null -sheader startup_notify_S.h -server startup_notifyServer.c -user /dev/null
+
+PA_OBJS=""
+for f in main.c pci-ops.c netfs_impl.c pcifs.c ncache.c options.c func_files.c device_map.c pciServer.c startup_notifyServer.c; do
+	o="${f%.c}.o"
+	gcc -O2 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -I. -Iinc -I"$H" -I"$H/libnetfs" -I"$H/libports" -I"$H/libshouldbeinlibc" -I/usr/include -c "$f" -o "$o"
+	PA_OBJS="$PA_OBJS $o"
+done
+gcc -O2 -static $PA_OBJS -o /hurd/pci-arbiter.static.new \
+	-Wl,--start-group \
+	-lnetfs -lports -lshouldbeinlibc -liohelp -lihash -lfshelp -ltrivfs -lmachdev \
+	-lpciaccess -lpthread -lmachuser -lhurduser -lrt -ldl -lc \
+	-Wl,--end-group
+mv /hurd/pci-arbiter.static.new /hurd/pci-arbiter.static
+chmod 0755 /hurd/pci-arbiter.static
+
+gcc -O2 $PA_OBJS -o /hurd/pci-arbiter.new \
+	-lnetfs -lports -lshouldbeinlibc -liohelp -lihash -lfshelp -ltrivfs -lmachdev \
+	-lpciaccess -lpthread -lmachuser -lhurduser
+mv /hurd/pci-arbiter.new /hurd/pci-arbiter
+chmod 0755 /hurd/pci-arbiter
+
+cd "$H/rumpdisk"
+gcc -O2 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -D_RUMP_SATA -I. -I"$H" -I/usr/include -c main.c -o main.disk.o
+gcc -O2 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -D_RUMP_SATA -I. -I"$H" -I/usr/include -c block-rump.c -o block-rump.disk.o
+gcc -O2 -static main.disk.o block-rump.disk.o -o /hurd/rumpdisk.static.new \
+	-Wl,--start-group \
+	-lmachdev -lports -ltrivfs -lshouldbeinlibc -liohelp -lihash -lfshelp -lirqhelp \
+	-lrumpdev_scsipi_pic \
+	-Wl,--whole-archive -lrumpvfs_nofifofs_pic -lrumpdev_virtio_ld_pic -lrumpdev_pci_virtio_blk_pic \
+	-lrumpdev_ahcisata_pic -lrumpdev_piixide_pic -lrumpdev_ata_pic \
+	-lrumpdev_disk_pic -lrumpdev_pci_pic -lrumpdev_pic -lrumpvfs_pic -lrump_pic -lrumpuser_pic -Wl,--no-whole-archive \
+	-lpthread -lpciaccess -lmachuser -lhurduser -lrt -ldl -lc \
+	-Wl,--end-group
+mv /hurd/rumpdisk.static.new /hurd/rumpdisk.static
+chmod 0755 /hurd/rumpdisk.static
+
+cd "$H/rumpnet"
+gcc -O2 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -I. -I"$H" -I/usr/include -c main.c -o main.o
+gcc -O2 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -I. -I"$H" -I/usr/include -c net-rump.c -o net-rump.o
+gcc -O2 main.o net-rump.o -o /hurd/rumpnet.new \
+	-lmachdev -lports -ltrivfs -lshouldbeinlibc -liohelp -lihash -lfshelp -lirqhelp \
+	-Wl,--no-as-needed -lrumpdev_virtio_if_vioif -lrumpdev_pci_virtio_net -lrumpdev_pci_if_wm \
+	-lrump -lrumpuser -lrumpdev -lrumpdev_miiphy -lrumpdev_pci -lrumpvfs -lrumpvfs_nofifofs \
+	-lrumpnet -lrumpnet_net -lrumpnet_netinet -lrumpnet_local -lrumpdev_bpf -Wl,--as-needed \
+	-lpthread -lpciaccess -ldl -lmachuser -lhurduser
+mv /hurd/rumpnet.new /hurd/rumpnet
+chmod 0755 /hurd/rumpnet
+
+echo "=== 5. Configuring Hurd VirtIO 1.0 translators, networking, and CI user ==="
+settrans -cp /dev/ld0 /hurd/storeio -T typed device:@/dev/rumpdisk:ld0
+settrans -cp /dev/ld0s1 /hurd/storeio -T typed part:1:device:@/dev/rumpdisk:ld0
+settrans -cp /dev/rumpnet /hurd/rumpnet
+settrans -cp /dev/vioif0 /hurd/devnode -M /dev/rumpnet vioif0
+
+sed -i -E 's#^/dev/(hd0s1|wd0s1)#/dev/ld0s1#' /etc/fstab
+sed -i 's|/dev/eth0|/dev/vioif0|g' /etc/network/interfaces
+rm -f /etc/network/if-up.d/ntpdate
+if [ -f /etc/default/hurd-console ]; then
+	sed -i 's/^ENABLE=.*/ENABLE=false/' /etc/default/hurd-console
+fi
 
 # Create the CI user with passwordless sudo. Avoid useradd -m copying xattrs
 # from /etc/skel, which Hurd's ext2fs rejects with EOPNOTSUPP.
@@ -167,102 +963,35 @@ mkdir -p /etc/sudoers.d
 printf '%s ALL=(ALL) NOPASSWD: ALL\n' '` + guestUser + `' > /etc/sudoers.d/90-ci
 chmod 0440 /etc/sudoers.d/90-ci
 
-# Lock the prebuilt passwordless demo and root accounts.
 passwd -l demo 2>/dev/null || true
 passwd -l root 2>/dev/null || true
 
-# Install common dev utilities from the pinned snapshot apt repository.
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends git curl ca-certificates
-apt-get clean
-rm -rf /var/lib/apt/lists/*
-
-# Persist serial console and zero GRUB countdown.
+# Persist serial console and zero GRUB countdown for BIOS fallback too.
 sed -i -E \
 	-e 's/^#?GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' \
 	-e 's/^#?GRUB_CMDLINE_GNUMACH=.*/GRUB_CMDLINE_GNUMACH="console=com0"/' \
 	/etc/default/grub
 grep -q '^GRUB_TIMEOUT=' /etc/default/grub || echo 'GRUB_TIMEOUT=0' >> /etc/default/grub
 grep -q '^GRUB_CMDLINE_GNUMACH=' /etc/default/grub || echo 'GRUB_CMDLINE_GNUMACH="console=com0"' >> /etc/default/grub
-update-grub
+update-grub || true
 
-# Enable serial console getty on com0 if not already present.
-if ! grep -q 'getty.*com0' /etc/inittab; then
-	echo 'T0:23:respawn:/sbin/getty -L com0 115200 vt100' >> /etc/inittab
-fi
-
-# Configure sshd for password auth as the CI user, remove temporary root build access.
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication yes\nUseDNS no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/10-ci.conf
 rm -f /etc/ssh/sshd_config.d/00-build.conf /root/.ssh/authorized_keys
+
+# Clean build scratch trees and apt caches so the final image stays compact.
+rm -rf /root/src-build /root/build-gnumach /root/build-pciaccess /root/build-rump
+apt-get clean
+rm -rf /var/lib/apt/lists/*
 sync
 `
-	tc.Logf("running Hurd setup script over SSH...")
-	if err := qemubuild.SSHRunStdin(sc, "sh -eu", setupScript, tc.Logf); err != nil {
-		sc.Close()
-		vm.Kill()
-		return fmt.Errorf("setup script failed: %w", err)
-	}
-
-	tc.Logf("shutting down Hurd VM...")
-	_ = qemubuild.SSHRun(sc, "poweroff", tc.Logf)
-	sc.Close()
-	if err := vm.Wait(3 * time.Minute); err != nil {
-		tc.Logf("Hurd QEMU exited with: %v", err)
-	}
-
-	tc.Logf("booting Hurd image a second time to verify...")
-	start := time.Now()
-	verifyLog := filepath.Join(tmpDir, "verify-serial.log")
-	vm, port, err = startHurd("hurd-verify", verifyLog)
-	if err != nil {
-		return err
-	}
-	sc, err = qemubuild.WaitForSSH(ctx, port, guestUser, []ssh.AuthMethod{ssh.Password(guestPassword)}, 5*time.Minute, tc.Logf)
-	if err != nil {
-		vm.Kill()
-		return fmt.Errorf("verify SSH: %w", err)
-	}
-	tc.Logf("verify SSH ready after %v", time.Since(start).Round(time.Millisecond))
-
-	for _, c := range []string{
-		"uname -a",
-		"df -h /",
-		"git --version",
-		"curl --version | head -n 1",
-		"sudo true",
-		"ifconfig -a",
-	} {
-		tc.Logf("  $ %s", c)
-		if err := qemubuild.SSHRun(sc, c, tc.Logf); err != nil {
-			sc.Close()
-			vm.Kill()
-			return fmt.Errorf("verify check %q failed: %w", c, err)
-		}
-	}
-	_ = qemubuild.SSHRun(sc, "sudo poweroff", tc.Logf)
-	sc.Close()
-	if err := vm.Wait(3 * time.Minute); err != nil {
-		tc.Logf("Hurd verify QEMU exited with: %v", err)
-	}
-
-	tc.Logf("converting raw image -> %s...", outQCOW2)
-	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-c", "-f", "raw", "-O", "qcow2", "-o", "compression_type=zstd", workRaw, outQCOW2); err != nil {
-		return err
-	}
-	fi, err := os.Stat(outQCOW2)
-	if err != nil {
-		return err
-	}
-	tc.Logf("built %s (%s)", outQCOW2, qemubuild.FormatSize(fi.Size()))
-	return nil
 }
 
-// prepareDiskOffline creates a sparse rawDisk of diskSizeGB from baseImg,
-// expands partition 1, injects serial console settings into
-// /boot/grub/grub.cfg, and installs the temporary root SSH key and sshd_config
-// drop-in using debugfs without requiring root.
+// prepareDiskOffline creates a sparse rawDisk of diskSizeGB + espSizeMB from
+// baseImg, expands MBR partition 1, extracts its ext2 UUID, builds a standalone
+// UEFI Multiboot2 grub-efi-amd64 BOOTX64.EFI into a 64 MiB FAT32 ESP appended
+// as MBR partition 2 (type 0xef), patches BIOS /boot/grub/grub.cfg, and injects
+// the temporary root SSH key using debugfs without requiring root privileges.
 func prepareDiskOffline(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseImg, rawDisk string, diskSizeGB int64, authorizedKey string) error {
 	src, err := os.Open(baseImg)
 	if err != nil {
@@ -283,14 +1012,19 @@ func prepareDiskOffline(ctx context.Context, tc *buildy.TargetContext, tmpDir, b
 		return fmt.Errorf("unexpected MBR partition 1: start=%d sectors=%d", p1Start, p1Sectors)
 	}
 
-	targetBytes := diskSizeGB << 30
+	rootEndBytes := diskSizeGB << 30
+	espBytes := int64(espSizeMB) << 20
+	totalBytes := rootEndBytes + espBytes
+
 	p1Offset := int64(p1Start) * mbrSectorSize
 	p1OldBytes := int64(p1Sectors) * mbrSectorSize
-	newP1Bytes := targetBytes - p1Offset
+	newP1Bytes := rootEndBytes - p1Offset
 	newP1Sectors := uint64(newP1Bytes / mbrSectorSize)
 	if newP1Sectors < p1Sectors {
 		return fmt.Errorf("target disk size %d GiB is smaller than base partition", diskSizeGB)
 	}
+	espStartSec := uint32(rootEndBytes / mbrSectorSize)
+	espSectors := uint32(espBytes / mbrSectorSize)
 
 	// Copy the pre-partition region (MBR + GRUB core.img) into rawDisk.
 	dst, err := os.Create(rawDisk)
@@ -306,11 +1040,20 @@ func prepareDiskOffline(ctx context.Context, tc *buildy.TargetContext, tmpDir, b
 		return fmt.Errorf("copying MBR/bootloader: %w", err)
 	}
 	binary.LittleEndian.PutUint32(mbr[446+12:446+16], uint32(newP1Sectors))
+	// Append MBR partition 2 (type 0xef, FAT32 EFI System Partition).
+	p2 := mbr[446+16 : 446+32]
+	p2[0] = 0x00
+	p2[1], p2[2], p2[3] = 0xfe, 0xff, 0xff
+	p2[4] = 0xef
+	p2[5], p2[6], p2[7] = 0xfe, 0xff, 0xff
+	binary.LittleEndian.PutUint32(p2[8:12], espStartSec)
+	binary.LittleEndian.PutUint32(p2[12:16], espSectors)
+
 	if _, err := dst.WriteAt(mbr[:], 0); err != nil {
 		dst.Close()
 		return fmt.Errorf("updating MBR: %w", err)
 	}
-	if err := dst.Truncate(targetBytes); err != nil {
+	if err := dst.Truncate(totalBytes); err != nil {
 		dst.Close()
 		return err
 	}
@@ -355,7 +1098,23 @@ func prepareDiskOffline(ctx context.Context, tc *buildy.TargetContext, tmpDir, b
 		return fmt.Errorf("resize2fs: %w", err)
 	}
 
-	// Read and patch /boot/grub/grub.cfg to enable com0 serial console and zero timeout.
+	// Extract the ext2 root filesystem UUID so BOOTX64.EFI finds partition 1 reliably.
+	statsOut, err := exec.CommandContext(ctx, debugfsBin, "-R", "stats", p1Path).Output()
+	if err != nil {
+		return fmt.Errorf("reading ext2 stats via debugfs: %w", err)
+	}
+	rootUUID := extractExt2UUID(string(statsOut))
+	if rootUUID == "" {
+		return errors.New("could not determine ext2 root filesystem UUID")
+	}
+
+	// Build standalone UEFI Multiboot2 BOOTX64.EFI and write the FAT32 ESP.
+	espPath := filepath.Join(tmpDir, "esp.img")
+	if err := buildUEFIESP(ctx, tc, tmpDir, espPath, rootUUID); err != nil {
+		return fmt.Errorf("building UEFI ESP: %w", err)
+	}
+
+	// Read and patch BIOS /boot/grub/grub.cfg for the initial IDE build boot.
 	grubOut, err := exec.CommandContext(ctx, debugfsBin, "-R", "cat /boot/grub/grub.cfg", p1Path).Output()
 	if err != nil {
 		return fmt.Errorf("reading /boot/grub/grub.cfg via debugfs: %w", err)
@@ -406,7 +1165,8 @@ func prepareDiskOffline(ctx context.Context, tc *buildy.TargetContext, tmpDir, b
 		return fmt.Errorf("debugfs injection failed: %w\n%s", err, dbgOut.String())
 	}
 
-	// Copy only non-hole extents of p1.ext2 back into rawDisk at p1Offset.
+	// Copy only non-hole extents of p1.ext2 back into rawDisk at p1Offset,
+	// then write esp.img at rootEndBytes.
 	in, err := os.Open(p1Path)
 	if err != nil {
 		return err
@@ -420,7 +1180,82 @@ func prepareDiskOffline(ctx context.Context, tc *buildy.TargetContext, tmpDir, b
 	if err := copySparseRange(in, 0, newP1Bytes, out, p1Offset); err != nil {
 		return fmt.Errorf("writing partition 1 back: %w", err)
 	}
+	espIn, err := os.Open(espPath)
+	if err != nil {
+		return err
+	}
+	defer espIn.Close()
+	if err := copySparseRange(espIn, 0, espBytes, out, rootEndBytes); err != nil {
+		return fmt.Errorf("writing UEFI ESP: %w", err)
+	}
 	return nil
+}
+
+// buildUEFIESP formats a 64 MiB FAT32 filesystem image containing a standalone
+// grub-efi-amd64 Multiboot2 loader at /EFI/BOOT/BOOTX64.EFI.
+func buildUEFIESP(ctx context.Context, tc *buildy.TargetContext, tmpDir, espPath, rootUUID string) error {
+	grubCfg := fmt.Sprintf(`serial --unit=0 --speed=115200
+terminal_input serial
+terminal_output serial
+set timeout=0
+set default=0
+menuentry 'GNU/Hurd VirtIO 1.0' {
+	insmod part_msdos
+	insmod part_gpt
+	insmod ext2
+	insmod multiboot2
+	insmod gzio
+	search --no-floppy --fs-uuid --set=root %s
+	echo 'Loading GNU Mach (Multiboot2)...'
+	multiboot2 /boot/gnumach-virtio-amd64.gz root=part:1:device:ld0 console=com0
+	echo 'Loading Hurd servers...'
+	module2 /hurd/pci-arbiter.static pci-arbiter --host-priv-port='${host-port}' --device-master-port='${device-port}' --next-task='${disk-task}' '$(pci-task=task-create)' '$(task-resume)'
+	module2 /hurd/rumpdisk.static rumpdisk --next-task='${fs-task}' '$(disk-task=task-create)'
+	module2 /hurd/ext2fs.static ext2fs --readonly --multiboot-command-line='${kernel-command-line}' --exec-server-task='${exec-task}' -T typed '${root}' '$(fs-task=task-create)'
+	module2 /lib/ld-x86-64.so.1 exec /hurd/exec '$(exec-task=task-create)'
+}
+`, rootUUID)
+	cfgPath := filepath.Join(tmpDir, "grub-efi.cfg")
+	if err := os.WriteFile(cfgPath, []byte(grubCfg), 0644); err != nil {
+		return err
+	}
+	efiPath := filepath.Join(tmpDir, "BOOTX64.EFI")
+	if err := tc.Command(ctx, "grub-mkstandalone",
+		"-O", "x86_64-efi",
+		"-o", efiPath,
+		"--modules=part_msdos part_gpt fat ext2 multiboot2 gzio search search_fs_uuid serial terminal normal boot",
+		"boot/grub/grub.cfg="+cfgPath); err != nil {
+		return err
+	}
+	f, err := os.Create(espPath)
+	if err != nil {
+		return err
+	}
+	if err := f.Truncate(int64(espSizeMB) << 20); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	// Use 1 sector per cluster so 64 MiB FAT32 has >= 65525 clusters for EDK2 FatDxe.
+	if err := tc.Command(ctx, resolveSbinTool("mkfs.vfat"), "-F", "32", "-s", "1", "-n", "EFI", espPath); err != nil {
+		return err
+	}
+	if err := tc.Command(ctx, "mmd", "-i", espPath, "::/EFI", "::/EFI/BOOT"); err != nil {
+		return err
+	}
+	return tc.Command(ctx, "mcopy", "-i", espPath, efiPath, "::/EFI/BOOT/BOOTX64.EFI")
+}
+
+var ext2UUIDRE = regexp.MustCompile(`(?m)^Filesystem UUID:\s+([0-9a-fA-F-]+)\s*$`)
+
+func extractExt2UUID(statsOutput string) string {
+	m := ext2UUIDRE.FindStringSubmatch(statsOutput)
+	if len(m) < 2 {
+		return ""
+	}
+	return strings.TrimSpace(m[1])
 }
 
 // copySparseRange copies non-zero data from src [srcOff, srcOff+length) into
