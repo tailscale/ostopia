@@ -586,7 +586,7 @@ diff -ruN a/sys/src/9/arm64/gic.c b/sys/src/9/arm64/gic.c
 +gicmsixenable(Pcidev *pci, void (*f)(Ureg*, void*), void *a)
 +{
 +	Vctl *v;
-+	int cap, ctl, bir, i, n, nev;
++	int cap, ctl, bir, i, n;
 +	u32int *t, devid, lpi;
 +	uvlong off, pa, db;
 +	uchar *itt;
@@ -626,12 +626,12 @@ diff -ruN a/sys/src/9/arm64/gic.c b/sys/src/9/arm64/gic.c
 +
 +	/* IORT identity-maps PCI Requester ID -> ITS DeviceID. */
 +	devid = (u32int)((BUSBNO(pci->tbdf)<<8) | (BUSDNO(pci->tbdf)<<3) | BUSFNO(pci->tbdf));
-+	nev = n < 32 ? n : 32;
-+
-+	/* MAPD (size=4 => 32 EventIDs), MAPTI each EventID -> lpi, INV, SYNC. */
++	/*
++	 * Map only EventID 0 -> lpi and write EventID 0 into every MSI-X table
++	 * entry (ARM IHI 0069H.b 5.2.10 forbids mapping multiple EventIDs to one LPI).
++	 */
 +	itspush(0x08ULL | ((u64int)devid << 32), 4ULL, (1ULL<<63) | (PADDR(itt) & ~0xFFULL), 0);
-+	for(i = 0; i < nev; i++)
-+		itspush(0x0AULL | ((u64int)devid << 32), (u64int)i | ((u64int)lpi << 32), 0, 0);
++	itspush(0x0AULL | ((u64int)devid << 32), ((u64int)lpi << 32), 0, 0);
 +	itspush(0x0CULL | ((u64int)devid << 32), 0, 0, 0);
 +	itspush(0x05ULL, 0, itstarget0 << 16, 0);
 +	unlock(&vctllock);
@@ -640,7 +640,7 @@ diff -ruN a/sys/src/9/arm64/gic.c b/sys/src/9/arm64/gic.c
 +	for(i = 0; i < n; i++){
 +		t[4*i + 0] = (u32int)db;
 +		t[4*i + 1] = (u32int)(db >> 32);
-+		t[4*i + 2] = (u32int)(i < nev ? i : 0);
++		t[4*i + 2] = 0;
 +		t[4*i + 3] = 0;
 +	}
 +	coherence();
