@@ -78,6 +78,7 @@ type VMConfig struct {
 	SeedISO   string // optional CD-ROM ISO path
 	SSHPort   int    // optional host port forwarded to guest :22
 	SerialLog string // optional path to capture serial console output
+	UEFI      bool   // boot amd64 with OVMF UEFI firmware instead of SeaBIOS
 	ExtraArgs []string
 	Out       io.Writer
 	Logf      func(string, ...any)
@@ -144,6 +145,13 @@ func StartVM(ctx context.Context, cfg VMConfig) (*VM, error) {
 		// Provide hardware entropy for UEFI (EFI_RNG_PROTOCOL) and Linux
 		// (virtio-rng), especially under TCG emulation.
 		args = append(args, "-device", "virtio-rng-pci")
+	}
+	if cfg.UEFI && (cfg.Arch == "" || cfg.Arch == "amd64") && !hasArgFlag(cfg.ExtraArgs, "-bios") && !hasArgFlag(cfg.ExtraArgs, "-kernel") {
+		fw := qemu.FindAMD64Firmware()
+		if fw == "" {
+			return nil, fmt.Errorf("amd64 UEFI firmware not found (install ovmf)")
+		}
+		args = append(args, "-drive", fmt.Sprintf("if=pflash,format=raw,readonly=on,file=%s", fw))
 	}
 	if cfg.Arch == "arm64" && !hasArgFlag(cfg.ExtraArgs, "-bios") && !hasArgFlag(cfg.ExtraArgs, "-kernel") {
 		fw := qemu.FindARM64Firmware()

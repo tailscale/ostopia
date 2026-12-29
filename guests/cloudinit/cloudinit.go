@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package cloudinit defines the cloud-init-based QEMU guest OS builders
-// (Alpine, Amazon Linux, Arch, Debian, Fedora, Rocky Linux 8, Ubuntu Desktop,
-// illumos, FreeBSD, and s390x Linux).
+// (Alpine, Amazon Linux, Arch, Debian, Fedora, Rocky Linux 8/9/10, Ubuntu
+// Desktop, illumos, FreeBSD, and s390x Linux).
 package cloudinit
 
 import "github.com/tailscale/ostopia"
@@ -34,6 +34,10 @@ func RegisterAll(r *ostopia.Registry) {
 	r.Register(FedoraARM64())
 	r.Register(Rocky8())
 	r.Register(Rocky8ARM64())
+	r.Register(Rocky9())
+	r.Register(Rocky9ARM64())
+	r.Register(Rocky10())
+	r.Register(Rocky10ARM64())
 	r.Register(UbuntuDesktop2604())
 	r.Register(UbuntuDesktop2604ARM64())
 	r.Register(UbuntuDesktop2610())

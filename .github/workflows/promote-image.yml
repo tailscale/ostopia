@@ -38,6 +38,10 @@ on:
           - linux-guix-1.5.0-arm64
           - linux-rocky-8-amd64
           - linux-rocky-8-arm64
+          - linux-rocky-9-amd64
+          - linux-rocky-9-arm64
+          - linux-rocky-10-amd64
+          - linux-rocky-10-arm64
           - linux-nixos-26.11-amd64
           - linux-nixos-26.11-arm64
           - linux-void-rolling-amd64
@@ -138,6 +142,10 @@ jobs:
               linux-guix-1.5.0-arm64
               linux-rocky-8-amd64
               linux-rocky-8-arm64
+              linux-rocky-9-amd64
+              linux-rocky-9-arm64
+              linux-rocky-10-amd64
+              linux-rocky-10-arm64
               linux-nixos-26.11-amd64
               linux-nixos-26.11-arm64
               linux-void-rolling-amd64

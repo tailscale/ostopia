@@ -28,6 +28,7 @@ type CloudInitSpec struct {
 	DefaultDisk    string
 	DefaultRAM     string
 	DefaultCPUs    string
+	UEFI           bool     // boot amd64 with OVMF UEFI firmware instead of SeaBIOS
 	BuildExtraArgs []string // extra QEMU args for the initial cloud-init boot only
 
 	User           string
@@ -178,6 +179,7 @@ func (c *CloudInitBuilder) build(ctx context.Context, tc *buildy.TargetContext, 
 		SeedISO:   ciISO,
 		SSHPort:   sshPort,
 		SerialLog: filepath.Join(tmpDir, "serial.log"),
+		UEFI:      spec.UEFI,
 		ExtraArgs: spec.BuildExtraArgs,
 		Out:       tc.Output(),
 		Logf:      tc.Logf,
@@ -290,6 +292,7 @@ func (c *CloudInitBuilder) build(ctx context.Context, tc *buildy.TargetContext, 
 			Disk:      workDisk,
 			SSHPort:   verifyPort,
 			SerialLog: filepath.Join(tmpDir, "verify-serial.log"),
+			UEFI:      spec.UEFI,
 			Out:       tc.Output(),
 			Logf:      tc.Logf,
 		})

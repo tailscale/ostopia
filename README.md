@@ -36,7 +36,7 @@ can serve cached byte ranges on demand from
 * [GNU Guix 1.5.0](https://guix.gnu.org/): amd64, arm64
 * [NixOS 26.11](https://nixos.org/): amd64, arm64
 * [OpenWrt 25.12](https://openwrt.org/): amd64, arm64
-* [Rocky Linux 8.10](https://rockylinux.org/): amd64, arm64
+* [Rocky Linux](https://rockylinux.org/): 8.10, 9.9, 10.3 (amd64, arm64)
 * [Ubuntu](https://ubuntu.com/)
   * 24.04 (noble): Server, amd64 + arm64
   * 26.04 (resolute) LTS: Server, amd64 + arm64

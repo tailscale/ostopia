@@ -518,7 +518,7 @@ func linuxProfile(spec image.Spec) Profile {
 		user = "void"
 		poweroff = "sudo poweroff"
 	case "rocky":
-		if spec.Arch != "arm64" {
+		if spec.Version == "8" && spec.Arch != "arm64" {
 			thvKVM = BootBIOS
 		}
 	case "debian-desktop":
@@ -538,7 +538,12 @@ func linuxProfile(spec image.Spec) Profile {
 	smokeCmds := []string{"uname -a", "df -h /"}
 	nitroOK := false
 	nitroErr := "unverified on Nitro Sandboxes"
-	if spec.Distro == "rocky" && spec.Arch == "arm64" {
+	if spec.Distro == "rocky" && spec.Version != "8" {
+		// Rocky Linux 9 and 10 GenericCloud-Base images are GPT UEFI-only on
+		// both amd64 and arm64.
+		qemuBoot = BootUEFI
+	}
+	if spec.Distro == "rocky" && spec.Version == "8" && spec.Arch == "arm64" {
 		// Rocky 8 arm64 ships an extracted uncompressed EFI-stub Image and
 		// initramfs for QEMU and thv-kvm to bypass its old shim/grub2-efi-aa64
 		// NX crash on modern EDK2 firmware (CLOUDHV_EFI.fd and 2025.11+ AAVMF).

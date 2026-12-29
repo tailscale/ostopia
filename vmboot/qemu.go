@@ -356,6 +356,9 @@ func BuildQEMUArgs(
 			// Match thv-kvm and Nitro's VirtIO 1.0 Modern PCI device ID (1af4:1042)
 			// and mark the disk bootable for OVMF.
 			blkDev = "virtio-blk-pci,drive=hd0,disable-legacy=on,bootindex=1"
+		} else if (spec.Arch == "amd64" || spec.Arch == "386") && prof.QEMUBoot == BootUEFI {
+			// Mark the VirtIO disk bootable so OVMF boots it before EFI Shell.
+			blkDev = "virtio-blk-pci,drive=hd0,bootindex=1"
 		}
 		args = append(args,
 			"-drive", diskDriveArg,
