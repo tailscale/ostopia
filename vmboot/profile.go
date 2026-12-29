@@ -101,28 +101,22 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "linux":
 		return linuxProfile(spec), true
 	case "windows":
-		nitroOK := spec.Version == "2022"
-		nitroErr := ""
-		if !nitroOK {
-			nitroErr = "unverified on Nitro Sandboxes (BYO image)"
-		}
 		return Profile{
-			SSHUser:           "Administrator",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "Stop-Computer -Force",
-			RAMMB:             4096,
-			CPUs:              4,
-			SmokeCmds:         []string{`cmd /c ver`, `git --version`},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:          BootBIOS,
-			THVKVMBoot:        BootBIOS,
-			THVNitro:          BootUEFI,
-			DiskBus:           DiskVirtioSCSI,
-			NICModel:          NICVirtioNet,
-			THVHyperV:         true,
-			Desktop:           true,
-			NitroSandbox:      nitroOK,
-			NitroSandboxError: nitroErr,
+			SSHUser:      "Administrator",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "Stop-Computer -Force",
+			RAMMB:        4096,
+			CPUs:         4,
+			SmokeCmds:    []string{`cmd /c ver`, `git --version`},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootBIOS,
+			THVKVMBoot:   BootBIOS,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioSCSI,
+			NICModel:     NICVirtioNet,
+			THVHyperV:    true,
+			Desktop:      true,
+			NitroSandbox: true,
 		}, true
 	case "freebsd":
 		qemuBoot := BootBIOS
