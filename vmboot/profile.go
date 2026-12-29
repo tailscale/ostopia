@@ -152,29 +152,24 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "openbsd":
 		qemuBoot := BootBIOS
 		thvKVM := BootBIOS
-		nitroOK := true
-		nitroErr := ""
 		if spec.Arch == "arm64" {
 			qemuBoot = BootUEFI
 			thvKVM = BootUEFI
-			nitroOK = false
-			nitroErr = "upstream OpenBSD 8.0 arm64 acpipci_iort_map_msi() reads pci2 struct device as acpipci_softc under Nitro's 3-tier PCIe switch (ppb2) and crashes to ddb>"
 		}
 		return Profile{
-			SSHUser:           "openbsd",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "doas halt -p",
-			RAMMB:             2048,
-			CPUs:              2,
-			SmokeCmds:         []string{"uname -a", "df -h /"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:          qemuBoot,
-			THVKVMBoot:        thvKVM,
-			THVNitro:          BootUEFI,
-			DiskBus:           DiskVirtioBlk,
-			NICModel:          NICVirtioNet,
-			NitroSandbox:      nitroOK,
-			NitroSandboxError: nitroErr,
+			SSHUser:      "openbsd",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "doas halt -p",
+			RAMMB:        2048,
+			CPUs:         2,
+			SmokeCmds:    []string{"uname -a", "df -h /"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     qemuBoot,
+			THVKVMBoot:   thvKVM,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			NitroSandbox: true,
 		}, true
 	case "dragonfly":
 		return Profile{
@@ -239,13 +234,13 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			bus = DiskVirtioBlk
 			if spec.Arch == "arm64" {
 				smoke = []string{"/arm64/bin/cicheck"}
-				backends = []Backend{BackendQEMU}
-				qemuBoot = BootDirectKernel
-				thvKVM = ""
-				thvNitro = ""
+				backends = []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro}
+				qemuBoot = BootUEFI
+				thvKVM = BootUEFI
+				thvNitro = BootUEFI
 				desktop = false
-				nitroOK = false
-				nitroErr = "9front arm64 9qemu kernel targets QEMU virt fixed MMIO/INTx (no UEFI/ACPI or GICv3 ITS MSI-X)"
+				nitroOK = true
+				nitroErr = ""
 			} else {
 				smoke = []string{"/amd64/bin/cicheck"}
 			}

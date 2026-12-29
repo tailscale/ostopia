@@ -1,0 +1,1634 @@
+arm64, boot/efi: add UEFI, ACPI (MADT/SPCR/MCFG/GTDT/FADT), 16550 MMIO UART, and GICv3 ITS MSI-X support
+
+Allows 9front/arm64 (9qemu) to boot via bootaa64.efi on standard ARM64 SBSA/ACPI
+UEFI platforms (including QEMU AAVMF with 64-bit highmem PCIe ECAM, Cloud
+Hypervisor / thv-kvm, and AWS Nitro Sandboxes) while preserving backwards
+compatibility with direct U-Boot / QEMU -kernel 9qemu.u boots:
+
+- sys/src/boot/efi/{aa64.s,efi.c,sub.c}:
+  * Fix aa64.s jump() to read arg2 (BOOTARGS) from 0x08(FP) per 7c arm64 ABI.
+  * Fix R_MAGIC (arm64) kernel loading in sub.c to mask with 0x7FFFFFFF
+    (preserving 0x40100000 KTZERO) and align .data to 7l's 64 KiB segment boundary.
+  * Retry ExitBootServices() once with a refreshed memory map key (UEFI 2.10),
+    and coalesce EfiBootServices{Code,Data} into usable RAM in *e820=.
+- sys/src/9/arm64/{acpi.c,l.s,mem.c,main.c,clock.c,uartqemu.c,gic.c,pciqemu.c,trap.c}:
+  * Copy bootaa64.efi BOOTARGS from R0 to CONFADDR before enabling MMU; add smccall.
+  * Fix INITMAP in mem.c so physical vs virtual end evaluates consistently when
+    7l uses R28-relative ADD for 4K-aligned end; parse *e820= to avoid ACPI/UEFI tables.
+  * Keep EL1 exception vector table in .bss (INITMAP, PXN=0) instead of PTEPXN heap.
+  * Add flat ACPI table parser (FADT, MADT, SPCR, MCFG, GTDT), 8-bit 16550 MMIO
+    UART support alongside PL011 (RX-only IRQ mask on PL011), GICv3 redistributor
+    wake and ITS MSI-X (LPI) delivery, multi-root-bus MCFG ECAM scanning preserving
+    firmware BARs, and PMUVer-guarded / overflow-safe early arch_timer support.
+- sys/src/9/port/{ethervirtio10.c,sdvirtio10.c,virtio10mem.c}:
+  * Enable VirtIO 1.0 MSI-X (config vector 0, queue i vector i+1) and 32-bit split
+    64-bit MMIO accesses.
+
+diff -ruN a/sys/src/9/arm64/acpi.c b/sys/src/9/arm64/acpi.c
+--- a/sys/src/9/arm64/acpi.c	1970-01-01 00:00:00.000000000 +0000
++++ b/sys/src/9/arm64/acpi.c	2026-12-28 23:11:02.101740257 +0000
+@@ -0,0 +1,213 @@
++#include "u.h"
++#include "../port/lib.h"
++#include "mem.h"
++#include "dat.h"
++#include "fns.h"
++#include "io.h"
++
++Acpiinfo acpi = {
++	.pscihvc	= 1,
++	.gicd		= 0x08000000ULL,
++	.gicr		= 0x080a0000ULL,
++	.gicrlen	= MAXMACH * 0x20000ULL,
++	.timerirq	= IRQcntvns,
++	.uarttype	= 0,
++	.uartbase	= 0x09000000ULL,
++	.uartirq	= IRQuart,
++};
++
++static u16int
++get16(uchar *p)
++{
++	return (u16int)p[0] | (u16int)p[1]<<8;
++}
++
++static u32int
++get32(uchar *p)
++{
++	return (u32int)p[0] | (u32int)p[1]<<8 | (u32int)p[2]<<16 | (u32int)p[3]<<24;
++}
++
++static u64int
++get64(uchar *p)
++{
++	return (u64int)get32(p) | (u64int)get32(p+4)<<32;
++}
++
++static void
++parsefadt(uchar *p, u32int len)
++{
++	if(len >= 131)
++		acpi.pscihvc = (get16(p + 129) & 2) != 0;
++}
++
++static void
++parsemadt(uchar *p, u32int len)
++{
++	uchar *e, *q;
++	int typ, slen, gotgicr;
++
++	if(len < 44)
++		return;
++	gotgicr = 0;
++	e = p + len;
++	for(q = p + 44; q + 2 <= e; q += slen){
++		typ = q[0];
++		slen = q[1];
++		if(slen < 2 || q + slen > e)
++			break;
++		switch(typ){
++		case 0x0B:	/* GICC */
++			if(slen >= 76 && (get32(q + 12) & 1) != 0){
++				if(acpi.ncpu < MAXMACH)
++					acpi.mpidr[acpi.ncpu++] = get64(q + 68);
++			}
++			break;
++		case 0x0C:	/* GICD */
++			if(slen >= 24)
++				acpi.gicd = get64(q + 8);
++			break;
++		case 0x0E:	/* GICR */
++			if(slen >= 16 && !gotgicr){
++				gotgicr = 1;
++				acpi.gicr = get64(q + 4);
++				acpi.gicrlen = get32(q + 12);
++			}
++			break;
++		case 0x0F:	/* GIC ITS */
++			if(slen >= 20 && acpi.gits == 0)
++				acpi.gits = get64(q + 8);
++			break;
++		}
++	}
++}
++
++static void
++parsespcr(uchar *p, u32int len)
++{
++	uvlong addr;
++	u32int gsiv;
++	int itype;
++
++	if(len < 58)
++		return;
++	itype = p[36];
++	if(p[40] != 0)	/* only MMIO GAS supported on arm64 */
++		return;
++	addr = get64(p + 44);
++	gsiv = get32(p + 54);
++	if(addr == 0)
++		return;
++	acpi.uartbase = addr;
++	if(gsiv != 0)
++		acpi.uartirq = gsiv;
++	/* Interface type 3 is ARM PL011; 0/1/18 are 16550-compatible MMIO. */
++	acpi.uarttype = (itype == 3) ? 0 : 1;
++}
++
++static void
++parsemcfg(uchar *p, u32int len)
++{
++	uchar *q, *e;
++	Acpimcfg *mc;
++
++	if(len < 44)
++		return;
++	e = p + len;
++	for(q = p + 44; q + 16 <= e; q += 16){
++		if(acpi.nmcfg >= nelem(acpi.mcfg))
++			break;
++		mc = &acpi.mcfg[acpi.nmcfg++];
++		mc->base = get64(q + 0);
++		mc->seg = get16(q + 8);
++		mc->sbus = q[10];
++		mc->ebus = q[11];
++	}
++}
++
++static void
++parsegtdt(uchar *p, u32int len)
++{
++	u32int gsiv;
++
++	if(len >= 68){
++		gsiv = get32(p + 64);
++		if(gsiv != 0)
++			acpi.timerirq = gsiv;
++	}
++}
++
++static void
++parsetable(uvlong pa)
++{
++	uchar *hdr, *tab;
++	u32int len;
++
++	if(pa == 0)
++		return;
++	hdr = vmap(pa, 36);
++	if(hdr == nil)
++		return;
++	len = get32(hdr + 4);
++	if(len < 36 || len > 1024*1024)
++		return;
++	tab = vmap(pa, len);
++	if(tab == nil)
++		return;
++	if(memcmp(tab, "FACP", 4) == 0)
++		parsefadt(tab, len);
++	else if(memcmp(tab, "APIC", 4) == 0)
++		parsemadt(tab, len);
++	else if(memcmp(tab, "SPCR", 4) == 0)
++		parsespcr(tab, len);
++	else if(memcmp(tab, "MCFG", 4) == 0)
++		parsemcfg(tab, len);
++	else if(memcmp(tab, "GTDT", 4) == 0)
++		parsegtdt(tab, len);
++}
++
++void
++acpiinit(void)
++{
++	char *s;
++	uvlong rsdppa, sdtpa;
++	uchar *rsdp, *sdt;
++	u32int len, i, n;
++	int rev;
++
++	if((s = getconf("*acpi")) == nil)
++		return;
++	rsdppa = strtoull(s, 0, 0);
++	if(rsdppa == 0)
++		return;
++	rsdp = vmap(rsdppa, 64);
++	if(rsdp == nil || memcmp(rsdp, "RSD PTR ", 8) != 0)
++		return;
++	rev = rsdp[15];
++	if(rev >= 2)
++		sdtpa = get64(rsdp + 24);
++	else
++		sdtpa = get32(rsdp + 16);
++	if(sdtpa == 0)
++		return;
++	sdt = vmap(sdtpa, 36);
++	if(sdt == nil)
++		return;
++	len = get32(sdt + 4);
++	if(len < 36 || len > 64*1024)
++		return;
++	sdt = vmap(sdtpa, len);
++	if(sdt == nil)
++		return;
++
++	acpi.active = 1;
++	if(memcmp(sdt, "XSDT", 4) == 0){
++		n = (len - 36) / 8;
++		for(i = 0; i < n; i++)
++			parsetable(get64(sdt + 36 + i*8));
++	} else if(memcmp(sdt, "RSDT", 4) == 0){
++		n = (len - 36) / 4;
++		for(i = 0; i < n; i++)
++			parsetable(get32(sdt + 36 + i*4));
++	}
++}
+diff -ruN a/sys/src/9/arm64/clock.c b/sys/src/9/arm64/clock.c
+--- a/sys/src/9/arm64/clock.c	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/clock.c	2026-12-28 23:44:39.593674571 +0000
+@@ -29,9 +29,15 @@
+ void
+ clockinit(void)
+ {
+-	syswr(PMCR_EL0, 1<<6 | 7);
+-	syswr(PMCNTENSET, 1<<31);
+-	syswr(PMUSERENR_EL0, 1<<2);
++	uvlong dfr0;
++
++	/* Only touch PMU registers when the CPU/hypervisor implements a PMU. */
++	dfr0 = (sysrd(ID_AA64DFR0_EL1) >> 8) & 0xF;
++	if(dfr0 != 0 && dfr0 != 0xF){
++		syswr(PMCR_EL0, 1<<6 | 7);
++		syswr(PMCNTENSET, 1<<31);
++		syswr(PMUSERENR_EL0, 1<<2);
++	}
+ 	syswr(CNTKCTL_EL1, 1<<1);
+ 
+ 	syswr(CNTV_TVAL_EL0, ~0UL);
+@@ -48,7 +54,7 @@
+ 	 */
+ 	m->cyclefreq = freq;
+ 
+-	intrenable(IRQcntvns, localclockintr, nil, BUSUNKNOWN, "clock");
++	intrenable(acpi.timerirq, localclockintr, nil, BUSUNKNOWN, "clock");
+ }
+ 
+ void
+@@ -65,6 +71,8 @@
+ uvlong
+ fastticks(uvlong *hz)
+ {
++	if(freq == 0)
++		freq = sysrd(CNTFRQ_EL0);
+ 	if(hz)
+ 		*hz = freq;
+ 	return sysrd(CNTVCT_EL0);
+@@ -81,7 +89,9 @@
+ {
+ 	uvlong hz;
+ 	uvlong t = fastticks(&hz);
+-	return (t * 1000000ULL) / hz;
++	if(hz == 0)
++		return 0;
++	return (t / hz) * 1000000ULL + ((t % hz) * 1000000ULL) / hz;
+ }
+ 
+ void
+diff -ruN a/sys/src/9/arm64/dat.h b/sys/src/9/arm64/dat.h
+--- a/sys/src/9/arm64/dat.h	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/dat.h	2026-12-28 23:10:13.063253568 +0000
+@@ -18,6 +18,8 @@
+ 	GpioEdge,
+ };
+ 
++typedef struct Acpiinfo	Acpiinfo;
++typedef struct Acpimcfg	Acpimcfg;
+ typedef struct Conf	Conf;
+ typedef struct Confmem	Confmem;
+ typedef struct FPalloc	FPalloc;
+@@ -174,6 +176,32 @@
+ extern register Mach* m;			/* R27 */
+ extern register Proc* up;			/* R26 */
+ 
++struct Acpimcfg {
++	uvlong	base;
++	int	seg;
++	int	sbus;
++	int	ebus;
++};
++
++struct Acpiinfo {
++	int	active;
++	int	pscihvc;		/* 1 = HVC, 0 = SMC */
++	uvlong	gicd;
++	uvlong	gicr;
++	uvlong	gicrlen;
++	uvlong	gits;
++	int	ncpu;
++	uvlong	mpidr[MAXMACH];
++	int	timerirq;
++	int	uarttype;		/* 0 = PL011, 1 = 16550 MMIO */
++	uvlong	uartbase;
++	int	uartirq;
++	int	nmcfg;
++	Acpimcfg mcfg[8];
++};
++
++extern Acpiinfo acpi;
++
+ /*
+  *  a parsed plan9.ini line
+  */
+diff -ruN a/sys/src/9/arm64/fns.h b/sys/src/9/arm64/fns.h
+--- a/sys/src/9/arm64/fns.h	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/fns.h	2026-12-28 23:10:15.589278537 +0000
+@@ -19,6 +19,10 @@
+ extern void fpsaveregs(void*);
+ extern void fploadregs(void*);
+ extern void hvccall(Ureg*);
++extern void smccall(Ureg*);
++
++/* acpi */
++extern void acpiinit(void);
+ 
+ extern void setttbr(uintptr pa);
+ extern uintptr getfar(void);
+@@ -118,6 +122,7 @@
+ extern void intrsoff(void);
+ extern void intrenable(int, void (*)(Ureg*, void*), void*, int, char*);
+ extern void intrdisable(int, void (*)(Ureg*, void*), void*, int, char*);
++extern int gicmsixenable(Pcidev*, void (*)(Ureg*, void*), void*);
+ extern int irq(Ureg*);
+ extern void fiq(Ureg*);
+ 
+diff -ruN a/sys/src/9/arm64/gic.c b/sys/src/9/arm64/gic.c
+--- a/sys/src/9/arm64/gic.c	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/gic.c	2026-12-29 01:03:57.304616397 +0000
+@@ -37,20 +37,6 @@
+ 	GICD_CPENDSGIR0	= 0xF10/4,	/* RW, SGI Clear-Pending Registers (0xF10-0xF1C) */
+ 	GICD_SPENDSGIR0	= 0xF20/4,	/* RW, SGI Set-Pending Registers (0xF20-0xF2C) */
+ 
+-	GICD_PIDR4	= 0xFD0/4,	/* RO, Perpheral ID Registers */
+-	GICD_PIDR5	= 0xFD4/4,
+-	GICD_PIDR6	= 0xFD8/4,
+-	GICD_PIDR7	= 0xFDC/4,
+-	GICD_PIDR0	= 0xFE0/4,
+-	GICD_PIDR1	= 0xFE4/4,
+-	GICD_PIDR2	= 0xFE8/4,
+-	GICD_PIDR3	= 0xFEC/4,
+-
+-	GICD_CIDR0	= 0xFF0/4,	/* RO, Component ID Registers */
+-	GICD_CIDR1	= 0xFF4/4,
+-	GICD_CIDR2	= 0xFF8/4,
+-	GICD_CIDR3	= 0xFFC/4,
+-
+ 	RD_base		= 0x00000,
+ 	GICR_CTLR	= (RD_base+0x000)/4,
+ 	GICR_IIDR	= (RD_base+0x004)/4,
+@@ -78,6 +64,18 @@
+ 	GICR_ICFGR1	= (SGI_base+0xC04)/4,
+ 	GICR_IGRPMODR0	= (SGI_base+0xD00)/4,
+ 	GICR_NSACR	= (SGI_base+0xE00)/4,
++
++	/* GICv3 ITS register offsets (bytes) */
++	GITS_CTLR	= 0x0000,
++	GITS_TYPER	= 0x0008,
++	GITS_CBASER	= 0x0080,
++	GITS_CWRITER	= 0x0088,
++	GITS_CREADR	= 0x0090,
++	GITS_BASER0	= 0x0100,
++	GITS_TRANSLATER	= 0x10040,
++
++	ITS_CMDQ_SZ	= 64*1024,
++	ITS_LPI_BASE	= 8192,
+ };
+ 
+ typedef struct Vctl Vctl;
+@@ -92,14 +90,41 @@
+ static Lock vctllock;
+ static Vctl *vctl[MAXMACH][32], *vfiq;
+ static u32int *dregs = (u32int*)VIRTIO;
++static u32int *rbase = (u32int*)(VIRTIO + 0xa0000);
++
++/* GICv3 ITS state */
++static uchar *itsregs;
++static u64int *itscmdq;
++static uvlong itscmdw;
++static uvlong itstarget0;
++static u32int nextlpi = ITS_LPI_BASE;
++static int itsready;
++
++static u64int
++rd64(void *p)
++{
++	return *(volatile u64int*)p;
++}
++
++static void
++wr64(void *p, u64int v)
++{
++	*(volatile u64int*)p = v;
++}
+ 
+ static u32int*
+ getrregs(int machno)
+ {
+-	u32int *rregs = (u32int*)(VIRTIO + 0xa0000);
++	u32int *rregs = rbase;
++	uvlong mpidr;
++	u32int aff;
+ 
++	mpidr = (acpi.active && machno < acpi.ncpu) ? acpi.mpidr[machno] : (uvlong)machno;
++	aff = (u32int)((mpidr & 0xFFFFFFULL) | ((mpidr >> 8) & 0xFF000000ULL));
+ 	for(;;){
+-		if((rregs[GICR_TYPER] & 0xFFFF00) == (machno << 8))
++		if(((rregs[GICR_TYPER] >> 8) & 0xFFFF) == (u32int)machno)
++			return rregs;
++		if(rregs[GICR_TYPER + 1] == aff)
+ 			return rregs;
+ 		if(rregs[GICR_TYPER] & (1<<4))
+ 			break;
+@@ -108,6 +133,206 @@
+ 	panic("getrregs: no re-distributor for cpu %d\n", machno);
+ }
+ 
++static void
++itspush(u64int dw0, u64int dw1, u64int dw2, u64int dw3)
++{
++	u64int *slot;
++	int i;
++
++	slot = (u64int*)((uchar*)itscmdq + itscmdw);
++	slot[0] = dw0;
++	slot[1] = dw1;
++	slot[2] = dw2;
++	slot[3] = dw3;
++	cachedwbinvse(slot, 32);
++	coherence();
++	itscmdw = (itscmdw + 32) & (ITS_CMDQ_SZ - 1);
++	wr64(itsregs + GITS_CWRITER, itscmdw);
++	coherence();
++	for(i = 0; i < 1000000; i++){
++		if((rd64(itsregs + GITS_CREADR) & ~1ULL) == itscmdw)
++			break;
++	}
++}
++
++static void
++gic_its_init(u32int *rregs)
++{
++	uchar *prop, *pend, *tbl, *leaf;
++	u64int typer, val, wval, rval, idbits;
++	int i, typ, esz, psz, pgsz;
++
++	if(acpi.gits == 0)
++		return;
++	itsregs = vmap(acpi.gits, 0x20000);
++	if(itsregs == nil)
++		return;
++
++	/* Configure LPI property and pending tables on CPU 0's redistributor. */
++	idbits = ((dregs[GICD_TYPER] >> 19) & 0x1F) + 1;
++	if(idbits > 16)
++		idbits = 16;
++	if(idbits < 14)
++		idbits = 14;
++
++	prop = xspanalloc(64*1024, 64*1024, 0);
++	pend = xspanalloc(64*1024, 64*1024, 0);
++	if(prop == nil || pend == nil)
++		return;
++	/* Priority 0xa0 | Enable (bit 0) for every LPI. */
++	memset(prop, 0xa1, 64*1024);
++	memset(pend, 0, 64*1024);
++	cachedwbinvse(prop, 64*1024);
++	cachedwbinvse(pend, 64*1024);
++
++	rregs[GICR_CTLR] &= ~1U;
++	coherence();
++	while(rregs[GICR_CTLR] & (1<<3))
++		;
++	wr64(&rregs[GICR_PROPBASER], PADDR(prop) | (1ULL<<10) | (7ULL<<7) | (idbits - 1));
++	wr64(&rregs[GICR_PENDBASER], PADDR(pend) | (1ULL<<10) | (7ULL<<7) | (1ULL<<62));
++	coherence();
++	rregs[GICR_CTLR] |= 1U;
++	coherence();
++
++	/* Disable ITS before programming CBASER and BASERs. */
++	*(u32int*)(itsregs + GITS_CTLR) = 0;
++	coherence();
++
++	itscmdq = xspanalloc(ITS_CMDQ_SZ, 64*1024, 0);
++	if(itscmdq == nil)
++		return;
++	memset(itscmdq, 0, ITS_CMDQ_SZ);
++	cachedwbinvse(itscmdq, ITS_CMDQ_SZ);
++	itscmdw = 0;
++	wr64(itsregs + GITS_CBASER, (1ULL<<63) | (7ULL<<59) | PADDR(itscmdq) | (1ULL<<10) | ((ITS_CMDQ_SZ/4096) - 1));
++	wr64(itsregs + GITS_CWRITER, 0);
++	coherence();
++
++	/* Allocate Device (type 1) and Collection (type 4) tables. */
++	for(i = 0; i < 8; i++){
++		val = rd64(itsregs + GITS_BASER0 + i*8);
++		typ = (int)((val >> 56) & 7);
++		if(typ != 1 && typ != 4)
++			continue;
++		esz = (int)(((val >> 48) & 0x1F) + 1);
++		USED(esz);
++		/* Try 64 KiB page size first, then fall back to 4 KiB. */
++		psz = 2;
++		pgsz = 64*1024;
++		tbl = xspanalloc(pgsz, pgsz, 0);
++		if(tbl == nil)
++			return;
++		memset(tbl, 0, pgsz);
++		cachedwbinvse(tbl, pgsz);
++		wval = (1ULL<<63) | (7ULL<<59) | (val & (0x1FULL<<48)) | PADDR(tbl) | (1ULL<<10) | ((u64int)psz<<8) | 0;
++		wr64(itsregs + GITS_BASER0 + i*8, wval);
++		coherence();
++		rval = rd64(itsregs + GITS_BASER0 + i*8);
++		if(((rval >> 8) & 3) != (u64int)psz){
++			/* Hardware did not accept 64K page size; use whatever it kept. */
++			psz = (int)((rval >> 8) & 3);
++			wval = (1ULL<<63) | (7ULL<<59) | (val & (0x1FULL<<48)) | PADDR(tbl) | (1ULL<<10) | ((u64int)psz<<8) | 0;
++			wr64(itsregs + GITS_BASER0 + i*8, wval);
++			coherence();
++			rval = rd64(itsregs + GITS_BASER0 + i*8);
++		}
++		if((rval & (1ULL<<62)) != 0){
++			/* 2-level indirect table: populate level-1 entry 0 with a 64 KiB leaf. */
++			leaf = xspanalloc(pgsz, pgsz, 0);
++			if(leaf == nil)
++				return;
++			memset(leaf, 0, pgsz);
++			cachedwbinvse(leaf, pgsz);
++			((u64int*)tbl)[0] = (1ULL<<63) | PADDR(leaf);
++			cachedwbinvse(tbl, 64);
++		}
++	}
++
++	*(u32int*)(itsregs + GITS_CTLR) = 1;
++	coherence();
++
++	typer = rd64(itsregs + GITS_TYPER);
++	if((typer & (1ULL<<19)) != 0)
++		itstarget0 = acpi.gicr >> 16;		/* PTA=1: physical RD address */
++	else
++		itstarget0 = (rregs[GICR_TYPER] >> 8) & 0xFFFF;	/* PTA=0: Processor_Number */
++
++	/* MAPC collection 0 -> CPU 0, INVALL collection 0, SYNC. */
++	itspush(0x09ULL, 0, (1ULL<<63) | (itstarget0 << 16) | 0, 0);
++	itspush(0x0DULL, 0, 0, 0);
++	itspush(0x05ULL, 0, itstarget0 << 16, 0);
++	itsready = 1;
++}
++
++int
++gicmsixenable(Pcidev *pci, void (*f)(Ureg*, void*), void *a)
++{
++	Vctl *v;
++	int cap, ctl, bir, i, n, nev;
++	u32int *t, devid, lpi;
++	uvlong off, pa, db;
++	uchar *itt;
++
++	if(!itsready)
++		return -1;
++	if((cap = pcicap(pci, PciCapMSIX)) < 0)
++		return -1;
++	ctl = pcicfgr16(pci, cap + 2);
++	off = pcicfgr32(pci, cap + 4);
++	bir = (int)(off & 7);
++	if(bir >= nelem(pci->mem) || (pa = pci->mem[bir].bar & ~0xFULL) == 0)
++		return -1;
++	n = (ctl & 0x7FF) + 1;
++	if((t = vmap(pa + (off & ~7ULL), 16 * n)) == nil)
++		return -1;
++
++	itt = xspanalloc(4096, 4096, 0);
++	if(itt == nil)
++		return -1;
++	memset(itt, 0, 4096);
++	cachedwbinvse(itt, 4096);
++
++	if((v = xalloc(sizeof(Vctl))) == nil)
++		panic("gicmsixenable: no mem");
++
++	lock(&vctllock);
++	lpi = nextlpi++;
++	v->irq = (int)lpi;
++	v->intid = lpi;
++	v->f = f;
++	v->a = a;
++	v->next = vctl[0][lpi % 32];
++	vctl[0][lpi % 32] = v;
++	syswr(ICC_IGRPEN1_EL1, sysrd(ICC_IGRPEN1_EL1) | 1);
++	coherence();
++
++	/* IORT identity-maps PCI Requester ID -> ITS DeviceID. */
++	devid = (u32int)((BUSBNO(pci->tbdf)<<8) | (BUSDNO(pci->tbdf)<<3) | BUSFNO(pci->tbdf));
++	nev = n < 32 ? n : 32;
++
++	/* MAPD (size=4 => 32 EventIDs), MAPTI each EventID -> lpi, INV, SYNC. */
++	itspush(0x08ULL | ((u64int)devid << 32), 4ULL, (1ULL<<63) | (PADDR(itt) & ~0xFFULL), 0);
++	for(i = 0; i < nev; i++)
++		itspush(0x0AULL | ((u64int)devid << 32), (u64int)i | ((u64int)lpi << 32), 0, 0);
++	itspush(0x0CULL | ((u64int)devid << 32), 0, 0, 0);
++	itspush(0x05ULL, 0, itstarget0 << 16, 0);
++	unlock(&vctllock);
++
++	db = acpi.gits + GITS_TRANSLATER;
++	for(i = 0; i < n; i++){
++		t[4*i + 0] = (u32int)db;
++		t[4*i + 1] = (u32int)(db >> 32);
++		t[4*i + 2] = (u32int)(i < nev ? i : 0);
++		t[4*i + 3] = 0;
++	}
++	coherence();
++	pci->pcr |= 0x400;
++	pcicfgw16(pci, PciPCR, pci->pcr);
++	pcicfgw16(pci, cap + 2, (ctl & ~0x4000) | 0x8000);
++	return 0;
++}
++
+ void
+ intrcpushutdown(void)
+ {
+@@ -117,9 +342,27 @@
+ 	coherence();
+ }
+ 
++static int gicmapped;
++
++static void
++gicmap(void)
++{
++	uvlong rlen;
++
++	if(gicmapped || !acpi.active)
++		return;
++	gicmapped = 1;
++	dregs = vmap(acpi.gicd, 0x10000);
++	rlen = acpi.gicrlen;
++	if(rlen == 0 || rlen > 0x400000ULL)
++		rlen = 0x400000ULL;
++	rbase = vmap(acpi.gicr, rlen);
++}
++
+ void
+ intrsoff(void)
+ {
++	gicmap();
+ 	/* disable distributor */
+ 	dregs[GICD_CTLR] = 0;
+ 	coherence();
+@@ -134,6 +377,7 @@
+ 	int i, n;
+ 
+ 	if(m->machno == 0){
++		gicmap();
+ 		intrsoff();
+ 
+ 		/* clear all interrupts */
+@@ -163,6 +407,13 @@
+ 	}
+ 
+ 	rregs = getrregs(m->machno);
++
++	/* Wake redistributor (required on real GICv3 hardware). */
++	rregs[GICR_WAKER] &= ~(1U<<1);
++	coherence();
++	while(rregs[GICR_WAKER] & (1U<<2))
++		;
++
+ 	n = 32;
+ 	for(i = 0; i < n; i += 32){
+ 		rregs[GICR_IGROUPR0 + (i/32)] = -1;
+@@ -182,17 +433,20 @@
+ 	while(rregs[GICR_CTLR]&(1<<3))
+ 		;
+ 
++	if(m->machno == 0)
++		gic_its_init(rregs);
++
+ 	coherence();
+ 
+ 	/* enable cpu interface */
+ 	syswr(ICC_CTLR_EL1, 0);
+ 	syswr(ICC_BPR1_EL1, 7);
+ 	syswr(ICC_PMR_EL1, 0xFF);
++	syswr(ICC_IGRPEN1_EL1, 1);
+ 
+ 	coherence();
+ }
+ 
+-
+ /*
+  *  called by trap to handle irq interrupts.
+  *  returns true iff a clock interrupt, thus maybe reschedule.
+@@ -206,7 +460,6 @@
+ 
+ 	m->intr++;
+ 	intid = sysrd(ICC_IAR1_EL1) & 0xFFFFFF;
+-// iprint("i<%d>", intid);
+ 	if((intid & ~3) == 1020)
+ 		return 0; // spurious
+ 	clockintr = 0;
+@@ -215,7 +468,7 @@
+ 			coherence();
+ 			v->f(ureg, v->a);
+ 			coherence();
+-			if(v->irq == IRQcntvns)
++			if(v->irq == acpi.timerirq)
+ 				clockintr = 1;
+ 		}
+ 	coherence();
+@@ -234,7 +487,6 @@
+ 
+ 	m->intr++;
+ 	intid = sysrd(ICC_IAR1_EL1) & 0xFFFFFF;
+-// iprint("f<%d>", intid);
+ 	if((intid & ~3) == 1020)
+ 		return;	// spurious
+ 	v = vfiq;
+@@ -285,9 +537,6 @@
+ 	syswr(ICC_IGRPEN1_EL1, sysrd(ICC_IGRPEN1_EL1)|1);
+ 	coherence();
+ 
+-	syswr(ICC_EOIR1_EL1, intid);
+-	coherence();
+-
+ 	/* setup */
+ 	if(intid < 32){
+ 		u32int *rregs = getrregs(cpu);
+diff -ruN a/sys/src/9/arm64/l.s b/sys/src/9/arm64/l.s
+--- a/sys/src/9/arm64/l.s	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/l.s	2026-12-28 23:20:41.634458513 +0000
+@@ -49,6 +49,36 @@
+ 	CMP	R1, R2
+ 	BNE	_zerobss
+ 
++	/*
++	 * If booted from bootaa64.efi, R26 holds the physical address of the
++	 * NUL-terminated BOOTARGS buffer (not a DTB). Copy it into CONFADDR
++	 * before enabling the MMU so bootargsinit() sees it identically to
++	 * U-Boot / QEMU -device loader boots.
++	 */
++	CBZ	R26, _noefiboot
++	MOVWU	(R26), R1
++	MOVWU	$0xedfe0dd0, R2		/* FDT magic 0xd00dfeed in little-endian */
++	CMPW	R1, R2
++	BEQ	_noefiboot
++	MOV	$(CONFADDR-KZERO), R2
++	CMP	R26, R2
++	BEQ	_noefiboot
++	MOV	R26, R1
++	MOVWU	$(BOOTARGSLEN-1), R4
++_copyefi:
++	CBZ	R4, _copyefidone
++	MOVBU	(R1)1!, R3
++	MOVBU	R3, (R2)1!
++	CBZ	R3, _copyefizero
++	SUB	$1, R4
++	B	_copyefi
++_copyefidone:
++	MOVBU	ZR, (R2)
++_copyefizero:
++	MOV	$DTBADDR, R1
++	MOVW	ZR, (R1)
++_noefiboot:
++
+ 	/* setup page tables */
+ 	MOV	$(L1BOT-KZERO), R0
+ 	BL	mmuidmap(SB)
+@@ -719,6 +749,34 @@
+ 
+ 	/* restore ureg pointer */
+ 	MOV	16(RSP), R8
++
++	MOVP	R0, R1, 0(R8)
++	MOVP	R2, R3, 16(R8)
++
++	/* restore extern registers */
++	MOVP	(RSP), R26, R27
++
++	RETURN
++
++TEXT smccall(SB), 1, $32
++	/* save extern registers */
++	MOVP	R26, R27, (RSP)
++
++	/* R0 = Ureg */
++	MOV	R0, R8
++
++	/* save ureg pointer */
++	MOV	R8, 16(RSP)
++
++	MOVP	0(R8), R0, R1
++	MOVP	16(R8), R2, R3
++	MOVP	32(R8), R4, R5
++	MOVP	48(R8), R6, R7
++
++	WORD	$0xD4000003	/* SMC #0 */
++
++	/* restore ureg pointer */
++	MOV	16(RSP), R8
+ 
+ 	MOVP	R0, R1, 0(R8)
+ 	MOVP	R2, R3, 16(R8)
+diff -ruN a/sys/src/9/arm64/main.c b/sys/src/9/arm64/main.c
+--- a/sys/src/9/arm64/main.c	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/main.c	2026-12-29 01:03:55.253596380 +0000
+@@ -62,6 +62,8 @@
+ 	int i;
+ 
+ 	conf.nmach = 1;
++	if(acpi.ncpu > 0)
++		conf.nmach = acpi.ncpu;
+ 	if(p = getconf("*ncpu"))
+ 		conf.nmach = strtol(p, 0, 0);
+ 	if(conf.nmach > MAXMACH)
+@@ -82,6 +84,7 @@
+ 	if(userpcnt < 10)
+ 		userpcnt = 60 + cpuserver*10;
+ 
++	conf.mem[0].npage = (conf.mem[0].limit - conf.mem[0].base)/BY2PG;
+ 	conf.npage = 0;
+ 	for(i = 0; i < nelem(conf.mem); i++)
+ 		conf.npage += conf.mem[i].npage;
+@@ -128,6 +131,15 @@
+ 	active.machs[m->machno] = 1;
+ }
+ 
++static void
++pscical(Ureg *u)
++{
++	if(acpi.pscihvc)
++		hvccall(u);
++	else
++		smccall(u);
++}
++
+ void
+ mpinit(void)
+ {
+@@ -140,11 +152,14 @@
+ 		MACHP(i)->machno = i;
+ 		cachedwbinvse(MACHP(i), MACHSIZE);
+ 
+-		u.r0 = 0x84000003;	/* CPU_ON */
+-		u.r1 = (sysrd(MPIDR_EL1) & ~(0xFF0000FFULL)) | i;
++		u.r0 = 0xC4000003ULL;	/* PSCI CPU_ON (SMC64) */
++		if(acpi.active && i < acpi.ncpu)
++			u.r1 = acpi.mpidr[i];
++		else
++			u.r1 = (sysrd(MPIDR_EL1) & ~(0xFF0000FFULL)) | i;
+ 		u.r2 = PADDR(_start);
+ 		u.r3 = i;
+-		hvccall(&u);
++		pscical(&u);
+ 	}
+ 	synccycles();
+ }
+@@ -171,14 +186,19 @@
+ 		m->ticks = MACHP(0)->ticks;
+ 		schedinit();
+ 	}
+-	uartconsinit();
+ 	quotefmtinstall();
+ 	bootargsinit();
+ 	meminit();
++	acpiinit();
+ 	confinit();
+ 	xinit();
++	uartconsinit();
+ 	printinit();
+ 	print("\nPlan 9\n");
++	if(acpi.active)
++		print("acpi: gicd=%#llux gicr=%#llux gits=%#llux uart=%#llux(%d) ncpu=%d nmcfg=%d psci=%s\n",
++			acpi.gicd, acpi.gicr, acpi.gits, acpi.uartbase, acpi.uarttype,
++			acpi.ncpu, acpi.nmcfg, acpi.pscihvc ? "hvc" : "smc");
+ 	trapinit();
+ 	fpuinit();
+ 	intrinit();
+@@ -201,6 +221,7 @@
+ {
+ 	Ureg u = { .r0 = 0x84000002 };	/* CPU_OFF */
+ 
++	serialoq = nil;
+ 	cpushutdown();
+ 	splfhi();
+ 
+@@ -209,9 +230,9 @@
+ 		zeroprivatepages();
+ 		poolreset(secrmem);
+ 
+-		u.r0 = 0x84000009;	/* SYSTEM RESET */
++		u.r0 = 0x84000008;	/* SYSTEM_OFF */
+ 	}
+-	hvccall(&u);
++	pscical(&u);
+ }
+ 
+ static void
+diff -ruN a/sys/src/9/arm64/mem.c b/sys/src/9/arm64/mem.c
+--- a/sys/src/9/arm64/mem.c	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/mem.c	2026-12-29 00:50:59.966960481 +0000
+@@ -4,7 +4,9 @@
+ #include "dat.h"
+ #include "fns.h"
+ 
+-#define INITMAP	(ROUND((uintptr)end + BY2PG, PGLSZ(1))-KZERO)
++/* mmu0init runs before MMU enable with R28 = setSB-KZERO, so end may be either
++ * physical (R28-relative ADD when 4K-aligned) or virtual (literal pool). */
++#define INITMAP	(ROUND(((uintptr)end & ~KZERO) + BY2PG, PGLSZ(1)))
+ 
+ /*
+  * Create initial identity map in top-level page table
+@@ -63,15 +65,58 @@
+ 		l1[PTL1X(va, 3)] = (uintptr)&l1[L1TABLEX(va, 2)] | PTEVALID | PTETABLE;
+ }
+ 
++static uintptr
++e820limit(uintptr base)
++{
++	char *p, *q;
++	uvlong typ, start, end, lim;
++
++	if((p = getconf("*e820")) == nil)
++		return 0;
++	lim = 0;
++	for(;;){
++		while(*p == ' ' || *p == '\t')
++			p++;
++		if(*p == 0)
++			break;
++		typ = strtoull(p, &q, 16);
++		if(q == p)
++			break;
++		p = q;
++		start = strtoull(p, &q, 16);
++		if(q == p)
++			break;
++		p = q;
++		end = strtoull(p, &q, 16);
++		if(q == p)
++			break;
++		p = q;
++		if(typ != 1)
++			continue;
++		if(lim == 0){
++			if(start <= base && end > base)
++				lim = end;
++		} else if(start == lim){
++			lim = end;
++		}
++	}
++	return (uintptr)lim;
++}
++
+ void
+ meminit(void)
+ {
+ 	char *p;
+-	uintptr l = GiB + 128 * MiB;
++	uintptr base, l;
+ 
+-	if(p = getconf("*maxmem"))
+-		l = strtoull(p, 0, 0);
+-	conf.mem[0].base = PGROUND((uintptr)end - KZERO);
++	base = PGROUND((uintptr)end - KZERO);
++	l = e820limit(base);
++	if(l == 0){
++		l = GiB + 128 * MiB;
++		if(p = getconf("*maxmem"))
++			l = strtoull(p, 0, 0);
++	}
++	conf.mem[0].base = base;
+ 	conf.mem[0].limit = l;
+ 
+ 	if(l > KLIMIT)
+diff -ruN a/sys/src/9/arm64/mkfile b/sys/src/9/arm64/mkfile
+--- a/sys/src/9/arm64/mkfile	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/mkfile	2026-12-28 23:09:54.662071663 +0000
+@@ -42,6 +42,7 @@
+ 
+ OBJ=\
+ 	l.$O\
++	acpi.$O\
+ 	cache.v8.$O\
+ 	clock.$O\
+ 	fpu.$O\
+diff -ruN a/sys/src/9/arm64/pciqemu.c b/sys/src/9/arm64/pciqemu.c
+--- a/sys/src/9/arm64/pciqemu.c	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/pciqemu.c	2026-12-28 23:13:44.745351449 +0000
+@@ -11,6 +11,7 @@
+ #define ECAMSIZE 0x01000000
+ 
+ typedef struct Intvec Intvec;
++typedef struct Ecamwin Ecamwin;
+ 
+ struct Intvec {
+ 	Pcidev *p;
+@@ -18,13 +19,27 @@
+ 	void *a;
+ };
+ 
+-static uchar *ecam;
++struct Ecamwin {
++	uchar *va;
++	int sbus;
++	int ebus;
++};
++
++static Ecamwin ecams[8];
++static int necams;
+ static Intvec vec[32];
+ 
+ static void*
+ cfgaddr(int tbdf, int rno)
+ {
+-	return ecam + (BUSBNO(tbdf)<<20 | BUSDNO(tbdf)<<15 | BUSFNO(tbdf)<<12) + rno;
++	int i, bno;
++
++	bno = BUSBNO(tbdf);
++	for(i = 0; i < necams; i++){
++		if(bno >= ecams[i].sbus && bno <= ecams[i].ebus)
++			return ecams[i].va + ((bno - ecams[i].sbus)<<20 | BUSDNO(tbdf)<<15 | BUSFNO(tbdf)<<12) + rno;
++	}
++	return nil;
+ }
+ 
+ int
+@@ -109,6 +124,10 @@
+ 		return;
+ 	}
+ 
++	/* Prefer GICv3 ITS MSI-X when available (required on Nitro Sandboxes). */
++	if(gicmsixenable(p, f, a) == 0)
++		return;
++
+ 	for(i = 0; i < nelem(vec); i++){
+ 		v = &vec[i];
+ 		if(v->f == nil){
+@@ -146,13 +165,31 @@
+ 	Pcidev *pciroot;
+ 	ulong ioa;
+ 	uvlong base;
++	int i;
+ 
+ 	fmtinstall('T', tbdffmt);
+ 
+-	pcimaxdno = 32;
++	pcimaxdno = 31;
+ 	if(p = getconf("*pcimaxdno"))
+ 		pcimaxdno = strtoul(p, 0, 0);
+ 
++	if(acpi.active && acpi.nmcfg > 0){
++		/*
++		 * Scan each ACPI MCFG root bus segment without rewriting
++		 * firmware-assigned BARs (Nitro and UEFI already assign BARs
++		 * and bridge windows).
++		 */
++		for(i = 0; i < necams; i++){
++			pciroot = nil;
++			pciscan(ecams[i].sbus, &pciroot, nil);
++			if(pciroot != nil && getconf("*pcihinv"))
++				pcihinv(pciroot);
++		}
++		if(acpi.gits == 0)
++			pciintrinit();
++		return;
++	}
++
+ 	pciscan(0, &pciroot, nil);
+ 	if(pciroot == nil)
+ 		return;
+@@ -170,6 +207,27 @@
+ void
+ pciqemulink(void)
+ {
+-	ecam = vmap(ECAMBASE, ECAMSIZE);
++	int i;
++	uvlong sz;
++
++	if(acpi.active && acpi.nmcfg > 0){
++		for(i = 0; i < acpi.nmcfg && necams < nelem(ecams); i++){
++			if(acpi.mcfg[i].seg != 0)
++				continue;
++			sz = (uvlong)(acpi.mcfg[i].ebus - acpi.mcfg[i].sbus + 1) << 20;
++			/* Per PCIe MCFG spec, base is the bus-0 ECAM address. */
++			ecams[necams].va = vmap(acpi.mcfg[i].base + ((uvlong)acpi.mcfg[i].sbus << 20), sz);
++			if(ecams[necams].va != nil){
++				ecams[necams].sbus = acpi.mcfg[i].sbus;
++				ecams[necams].ebus = acpi.mcfg[i].ebus;
++				necams++;
++			}
++		}
++	} else {
++		ecams[0].va = vmap(ECAMBASE, ECAMSIZE);
++		ecams[0].sbus = 0;
++		ecams[0].ebus = 15;
++		necams = 1;
++	}
+ 	pcicfginit();
+ }
+diff -ruN a/sys/src/9/arm64/trap.c b/sys/src/9/arm64/trap.c
+--- a/sys/src/9/arm64/trap.c	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/trap.c	2026-12-29 01:03:54.362587685 +0000
+@@ -42,6 +42,7 @@
+ 	extern void vtrap0(void);
+ 	extern void vtrap1(void);
+ 
++	static u32int vbuf[(0x80*4*4 + (1<<11))/4];
+ 	static u32int *v;
+ 
+ 	intrcpushutdown();
+@@ -49,9 +50,9 @@
+ 		/* disable everything */
+ 		intrsoff();
+ 
+-		v = mallocalign(0x80*4*4, 1<<11, 0, 0);
+-		if(v == nil)
+-			panic("no memory for vector table");
++		/* Keep the EL1 vector table in .bss (INITMAP, PXN=0) since kmapram
++		 * maps heap memory above INITMAP with PTEPXN. */
++		v = (u32int*)(((uintptr)vbuf + (1<<11)-1) & ~((uintptr)(1<<11)-1));
+ 
+ 		setupvector(&v[0x000/4], vtrap,	vtrap0);
+ 		setupvector(&v[0x080/4], virq,	vtrap0);
+diff -ruN a/sys/src/9/arm64/uartqemu.c b/sys/src/9/arm64/uartqemu.c
+--- a/sys/src/9/arm64/uartqemu.c	2026-07-25 06:00:29.000000000 +0000
++++ b/sys/src/9/arm64/uartqemu.c	2026-12-29 01:09:38.857982035 +0000
+@@ -69,12 +69,6 @@
+ 	.phys	= &qemuphysuart,
+ };
+ 
+-static Uart*
+-pnp(void)
+-{
+-	return &qemuuart;
+-}
+-
+ static void
+ interrupt(Ureg*, void *arg)
+ {
+@@ -148,8 +142,8 @@
+ 
+ 	disable(uart);
+ 	if(ie){
+-		intrenable(IRQuart, interrupt, uart, BUSUNKNOWN, uart->name);
+-		reg[IMSC] = TXIM|RXIM;
++		intrenable(acpi.uartirq, interrupt, uart, BUSUNKNOWN, uart->name);
++		reg[IMSC] = RXIM;
+ 	}
+ 	uarton(uart);
+ }
+@@ -307,9 +301,152 @@
+ 	return reg[DR] & 0xFF;
+ }
+ 
++/*
++ * 16550 MMIO UART (8-bit registers, used on ACPI SPCR platforms such as AWS
++ * Nitro Sandboxes where SPCR reports an MMIO 16550 instead of PL011).
++ */
++enum {
++	U8RBR	= 0,
++	U8THR	= 0,
++	U8IER	= 1,
++		U8ERDA	= 1<<0,
++	U8IIR	= 2,
++	U8FCR	= 2,
++	U8LCR	= 3,
++	U8MCR	= 4,
++	U8LSR	= 5,
++		U8DR	= 1<<0,
++		U8THRE	= 1<<5,
++};
++
++extern PhysUart u8250physuart;
++
++static Uart u8250uart = {
++	.name	= "uart0",
++	.freq	= 1843200,
++	.baud	= 115200,
++	.phys	= &u8250physuart,
++};
++
++static Uart*
++u8pnp(void)
++{
++	if(acpi.uarttype == 1)
++		return &u8250uart;
++	return &qemuuart;
++}
++
++static void
++u8interrupt(Ureg*, void *arg)
++{
++	Uart *uart = arg;
++	volatile u8int *reg = (volatile u8int*)uart->regs;
++
++	coherence();
++	while((reg[U8LSR] & U8DR) != 0)
++		uartrecv(uart, reg[U8RBR]);
++	if((reg[U8LSR] & U8THRE) != 0)
++		uartkick(uart);
++	coherence();
++}
++
++static void
++u8disable(Uart *uart)
++{
++	volatile u8int *reg = (volatile u8int*)uart->regs;
++
++	reg[U8IER] = 0;
++	coherence();
++}
++
++static void
++u8enable(Uart *uart, int ie)
++{
++	volatile u8int *reg = (volatile u8int*)uart->regs;
++
++	reg[U8IER] = 0;
++	reg[U8FCR] = 0x07;	/* enable and clear FIFOs */
++	reg[U8LCR] = 0x03;	/* 8N1 */
++	reg[U8MCR] = 0x03;	/* DTR | RTS */
++	coherence();
++	if(ie){
++		intrenable(acpi.uartirq, u8interrupt, uart, BUSUNKNOWN, uart->name);
++		reg[U8IER] = U8ERDA;
++		coherence();
++	}
++}
++
++static void
++u8kick(Uart *uart)
++{
++	volatile u8int *reg = (volatile u8int*)uart->regs;
++
++	coherence();
++	while((reg[U8LSR] & U8THRE) != 0){
++		if(uart->op >= uart->oe && uartstageoutput(uart) == 0)
++			break;
++		reg[U8THR] = *(uart->op++);
++	}
++	coherence();
++}
++
++static int
++u8ok(Uart*, int)
++{
++	return 0;
++}
++
++static void
++u8putc(Uart *uart, int c)
++{
++	volatile u8int *reg = (volatile u8int*)uart->regs;
++
++	while((reg[U8LSR] & U8THRE) == 0)
++		;
++	reg[U8THR] = c & 0xFF;
++}
++
++static int
++u8getc(Uart *uart)
++{
++	volatile u8int *reg = (volatile u8int*)uart->regs;
++
++	while((reg[U8LSR] & U8DR) == 0)
++		;
++	return reg[U8RBR];
++}
++
++PhysUart u8250physuart = {
++	.name		= "uart8250",
++	.pnp		= u8pnp,
++	.enable		= u8enable,
++	.disable	= u8disable,
++	.kick		= u8kick,
++	.dobreak	= donothing,
++	.baud		= u8ok,
++	.bits		= u8ok,
++	.stop		= u8ok,
++	.parity		= u8ok,
++	.modemctl	= donothing,
++	.rts		= donothing,
++	.dtr		= donothing,
++	.fifo		= donothing,
++	.getc		= u8getc,
++	.putc		= u8putc,
++};
++
+ void
+ uartconsinit(void)
+ {
++	if(acpi.active && acpi.uarttype == 1){
++		u8250uart.regs = vmap(acpi.uartbase, 0x1000);
++		consuart = &u8250uart;
++		consuart->console = 1;
++		u8enable(consuart, 0);
++		return;
++	}
++	if(acpi.active)
++		qemuuart.regs = vmap(acpi.uartbase, 0x1000);
+ 	consuart = &qemuuart;
+ 	consuart->console = 1;
+ 	uartctl(consuart, "l8 pn s1");
+@@ -317,7 +454,7 @@
+ 
+ PhysUart qemuphysuart = {
+ 	.name		= "qemu",
+-	.pnp		= pnp,
++	.pnp		= u8pnp,
+ 	.enable		= enable,
+ 	.disable	= disable,
+ 	.kick		= kick,
+diff -ruN a/sys/src/9/port/ethervirtio10.c b/sys/src/9/port/ethervirtio10.c
+--- a/sys/src/9/port/ethervirtio10.c	2026-07-25 06:00:30.000000000 +0000
++++ b/sys/src/9/port/ethervirtio10.c	2026-12-28 23:09:36.465322997 +0000
+@@ -134,6 +134,7 @@
+ 	int	active;
+ 	ulong	feat[2];
+ 	int	nqueue;
++	int	msix;
+ 
+ 	Bpool	pool;
+ 
+@@ -383,7 +384,7 @@
+ 
+ 	edev = arg;
+ 	ctlr = edev->ctlr;
+-	if(vin8(&ctlr->isr, 0) & 1){
++	if(ctlr->msix || (vin8(&ctlr->isr, 0) & 1)){
+ 		for(i = 0; i < ctlr->nqueue; i++){
+ 			q = &ctlr->queue[i];
+ 			if(vhasroom(q)){
+@@ -394,6 +395,16 @@
+ 	}
+ }
+ 
++static int
++vmsix(Pcidev *p)
++{
++	int cap;
++
++	if((cap = pcicap(p, PciCapMSIX)) < 0)
++		return 0;
++	return (pcicfgr16(p, cap+2) & 0x8000) != 0;
++}
++
+ static void
+ attach(Ether* edev)
+ {
+@@ -412,6 +423,8 @@
+ 	/* enable the queues */
+ 	for(i = 0; i < ctlr->nqueue; i++){
+ 		vout16(&ctlr->cfg, Vconf_queuesel, i);
++		if(ctlr->msix)
++			vout16(&ctlr->cfg, Vconf_queuemsixvect, i+1);
+ 		vout16(&ctlr->cfg, Vconf_queueenable, 1);
+ 	}
+ 
+@@ -617,7 +630,7 @@
+ 
+ 		vout8(&cfg, Vconf_status, vin8(&cfg, Vconf_status) | Sfeaturesok);
+ 
+-		for(i=0; i<nelem(c->queue); i++){
++		for(i=0; i<nelem(c->queue) && i<vin16(&cfg, Vconf_nqueues); i++){
+ 			vout16(&cfg, Vconf_queuesel, i);
+ 			n = vin16(&cfg, Vconf_queuesize);
+ 			if(n == 0 || (n & (n-1)) != 0){
+@@ -705,6 +718,7 @@
+ 
+ 	pcisetbme(ctlr->pcidev);
+ 	intrenable(edev->irq, interrupt, edev, edev->tbdf, edev->name);
++	ctlr->msix = vmsix(ctlr->pcidev);
+ 
+ 	return 0;
+ }
+diff -ruN a/sys/src/9/port/sdvirtio10.c b/sys/src/9/port/sdvirtio10.c
+--- a/sys/src/9/port/sdvirtio10.c	2026-07-25 06:00:30.000000000 +0000
++++ b/sys/src/9/port/sdvirtio10.c	2026-12-28 23:09:36.465450312 +0000
+@@ -118,6 +118,7 @@
+ 	ulong	feat[2];
+ 
+ 	int	nqueue;
++	int	msix;
+ 	Vqueue	*queue[16];
+ 
+ 	Vio	dev;	/* device specific config (for scsi) */
+@@ -270,7 +271,7 @@
+ 		vout8(&cfg, Vconf_status, vin8(&cfg, Vconf_status) | FeaturesOk);
+ 
+ 
+-		for(i=0; i<nelem(vd->queue); i++){
++		for(i=0; i<nelem(vd->queue) && i<vin16(&cfg, Vconf_nqueues); i++){
+ 			vout16(&cfg, Vconf_queuesel, i);
+ 			n = vin16(&cfg, Vconf_queuesize);
+ 			if(n == 0 || (n & (n-1)) != 0)
+@@ -342,7 +343,7 @@
+ {
+ 	Vdev *vd = arg;
+ 
+-	if(vin8(&vd->isr, 0) & 1)
++	if(vd->msix || (vin8(&vd->isr, 0) & 1))
+ 		vqinterrupt(vd->queue[vd->typ == TypSCSI ? 2 : 0]);
+ }
+ 
+@@ -620,6 +621,16 @@
+ SDifc sdvirtio10ifc;
+ 
+ static int
++vmsix(Pcidev *p)
++{
++	int cap;
++
++	if((cap = pcicap(p, PciCapMSIX)) < 0)
++		return 0;
++	return (pcicfgr16(p, cap+2) & 0x8000) != 0;
++}
++
++static int
+ vioenable(SDev *sd)
+ {
+ 	char name[32];
+@@ -630,10 +641,13 @@
+ 	pcisetbme(vd->pci);
+ 	snprint(name, sizeof(name), "%s (%s)", sd->name, sd->ifc->name);
+ 	intrenable(vd->pci->intl, viointerrupt, vd, vd->pci->tbdf, name);
++	vd->msix = vmsix(vd->pci);
+ 	coherence();
+ 
+ 	for(i = 0; i < vd->nqueue; i++){
+ 		vout16(&vd->cfg, Vconf_queuesel, i);
++		if(vd->msix)
++			vout16(&vd->cfg, Vconf_queuemsixvect, i+1);
+ 		vout16(&vd->cfg, Vconf_queueenable, 1);
+ 	}
+ 	vout8(&vd->cfg, Vconf_status, vin8(&vd->cfg, Vconf_status) | DriverOk);
+diff -ruN a/sys/src/9/port/virtio10mem.c b/sys/src/9/port/virtio10mem.c
+--- a/sys/src/9/port/virtio10mem.c	2026-07-25 06:00:30.000000000 +0000
++++ b/sys/src/9/port/virtio10mem.c	2026-12-28 23:09:54.266067747 +0000
+@@ -34,9 +34,11 @@
+ u64int
+ vin64(Vio *r, int p)
+ {
+-	assert(r->type == Vio_mem);
+-	return *(u64int*)(r->mem+p);
+-	
++	u64int v;
++
++	v = vin32(r, p);
++	v |= (u64int)vin32(r, p+4) << 32;
++	return v;
+ }
+ 
+ void
+@@ -63,8 +65,8 @@
+ void
+ vout64(Vio *r, int p, u64int v)
+ {
+-	assert(r->type == Vio_mem);
+-	*(u64int *)(r->mem+p) = v;
++	vout32(r, p, v);
++	vout32(r, p+4, v >> 32);
+ }
+ 
+ void
+diff -ruN a/sys/src/boot/efi/aa64.s b/sys/src/boot/efi/aa64.s
+--- a/sys/src/boot/efi/aa64.s	2026-07-25 06:00:30.000000000 +0000
++++ b/sys/src/boot/efi/aa64.s	2026-12-28 23:27:09.765293513 +0000
+@@ -86,7 +86,7 @@
+ 
+ TEXT jump(SB), 1, $-4
+ 	MOV	R0, R3
+-	MOV	R1, R4
++	MOV	0x08(FP), R4
+ 	BL	mmudisable<>(SB)
+ 	MOV	R4, R0
+ 	B	(R3)
+diff -ruN a/sys/src/boot/efi/efi.c b/sys/src/boot/efi/efi.c
+--- a/sys/src/boot/efi/efi.c	2026-07-25 06:00:30.000000000 +0000
++++ b/sys/src/boot/efi/efi.c	2026-12-28 23:30:25.599232134 +0000
+@@ -50,7 +50,11 @@
+ void
+ unload(void)
+ {
+-	eficall(ST->BootServices->ExitBootServices, IH, MK);
++	/* UEFI requires retrying once if ExitBootServices bumps the map key. */
++	if(eficall(ST->BootServices->ExitBootServices, IH, MK)){
++		memconf(nil);
++		eficall(ST->BootServices->ExitBootServices, IH, MK);
++	}
+ }
+ 
+ void
+@@ -60,8 +64,8 @@
+ 		[EfiReservedMemoryType]		2,
+ 		[EfiLoaderCode]			1,
+ 		[EfiLoaderData]			1,
+-		[EfiBootServicesCode]		2,
+-		[EfiBootServicesData]		2,
++		[EfiBootServicesCode]		1,
++		[EfiBootServicesData]		1,
+ 		[EfiRuntimeServicesCode]	2,
+ 		[EfiRuntimeServicesData]	2,
+ 		[EfiConventionalMemory]		1,
+@@ -74,8 +78,9 @@
+ 	};
+ 	UINTN mapsize, entsize;
+ 	EFI_MEMORY_DESCRIPTOR *t;
+-	uchar mapbuf[96*1024], *p, m;
++	uchar mapbuf[96*1024], *p, m, pm;
+ 	UINT32 entvers;
++	uvlong ps, pe, ts, te;
+ 	char *s;
+ 
+ 	mapsize = sizeof(mapbuf);
+@@ -89,6 +94,8 @@
+ 		return;
+ 
+ 	s = *cfg;
++	pm = 0;
++	ps = pe = 0;
+ 	for(p = mapbuf; mapsize >= entsize; p += entsize, mapsize -= entsize){
+ 		t = (EFI_MEMORY_DESCRIPTOR*)p;
+ 
+@@ -99,11 +106,29 @@
+ 		if(m == 0)
+ 			continue;
+ 
++		ts = t->PhysicalStart;
++		te = ts + t->NumberOfPages * 4096ULL;
++		if(pm == m && pe == ts){
++			pe = te;
++			continue;
++		}
++		if(pm != 0){
++			if(s == *cfg)
++				memmove(s, "*e820=", 6), s += 6;
++			s = hexfmt(s, 1, pm), *s++ = ' ';
++			s = hexfmt(s, 16, ps), *s++ = ' ';
++			s = hexfmt(s, 16, pe), *s++ = ' ';
++		}
++		pm = m;
++		ps = ts;
++		pe = te;
++	}
++	if(pm != 0){
+ 		if(s == *cfg)
+ 			memmove(s, "*e820=", 6), s += 6;
+-		s = hexfmt(s, 1, m), *s++ = ' ';
+-		s = hexfmt(s, 16, t->PhysicalStart), *s++ = ' ';
+-		s = hexfmt(s, 16, t->PhysicalStart + t->NumberOfPages * 4096ULL), *s++ = ' ';
++		s = hexfmt(s, 1, pm), *s++ = ' ';
++		s = hexfmt(s, 16, ps), *s++ = ' ';
++		s = hexfmt(s, 16, pe), *s++ = ' ';
+ 	}
+ 	*s = '\0';
+ 	if(s > *cfg){
+diff -ruN a/sys/src/boot/efi/sub.c b/sys/src/boot/efi/sub.c
+--- a/sys/src/boot/efi/sub.c	2026-07-25 06:00:30.000000000 +0000
++++ b/sys/src/boot/efi/sub.c	2026-12-28 23:24:45.884870976 +0000
+@@ -341,21 +341,28 @@
+ bootkern(void *f)
+ {
+ 	uchar *e, *d, *t;
+-	ulong n;
++	ulong n, round;
+ 	Exec ex;
+ 
+ 	if(readn(f, &ex, sizeof(ex)) != sizeof(ex))
+ 		return "bad header";
+ 
++	round = BY2PG;
+ 	e = (uchar*)(beswal(ex.entry) & ~0xF0000000UL);
+ 	switch(beswal(ex.magic)){
+ 	case S_MAGIC:
+-	case R_MAGIC:
+ 		if(readn(f, &e, 8) != 8)
+ 			goto Error;
+ 		/* load low address */
+ 		e = (uchar*)(beswall((uvlong)e) & 0x0FFFFFFFUL);
+ 		break;
++	case R_MAGIC:
++		if(readn(f, &e, 8) != 8)
++			goto Error;
++		/* arm64 7l rounds text->data to 64 KiB and maps KZERO at 0xffffffff80000000 */
++		round = 0x10000;
++		e = (uchar*)(beswall((uvlong)e) & 0x7FFFFFFFUL);
++		break;
+ 	case I_MAGIC:
+ 		break;
+ 	default:
+@@ -367,7 +374,7 @@
+ 	if(readn(f, t, n) != n)
+ 		goto Error;
+ 	t += n;
+-	d = (uchar*)PGROUND((uintptr)t);
++	d = (uchar*)(((uintptr)t + round - 1) & ~(uintptr)(round - 1));
+ 	memset(t, 0, d - t);
+ 	n = beswal(ex.data);
+ 	if(readn(f, d, n) != n)

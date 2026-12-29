@@ -42,6 +42,9 @@ import (
 //go:embed msix.patch
 var msixPatch []byte
 
+//go:embed arm64-acpi.patch
+var arm64AcpiPatch []byte
+
 const (
 	// ninefrontRelease pins 9front's release qcow2 images. Because 9front
 	// publishes no checksums, the SHA-256 constants pin the gzipped images.
@@ -147,7 +150,7 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 	prebuiltCISSHD := ""
 	prebuiltCICheck := ""
 	if b.v.arch == "arm64" {
-		reqBins = []string{"mcopy"}
+		reqBins = []string{"patch", "mcopy"}
 		if cfg.ExtraOr("portago-bin", "") == "" {
 			prebuiltCISSHD = filepath.Join(cacheDir, "plan9-arm64-cisshd")
 			prebuiltCICheck = filepath.Join(cacheDir, "plan9-arm64-cicheck")
@@ -409,10 +412,10 @@ func (v variant) configure(ctx context.Context, tc *buildy.TargetContext, tmpDir
 	}
 	iniLines := []string{"nobootprompt=local!/dev/sdF0/fs", "user=" + sshUser}
 	if v.arch == "arm64" {
-		// 9qemu defaults to 128 MiB RAM (GiB+128*MiB) and 1 CPU unless *maxmem
-		// and *ncpu are set in plan9.ini. Configure 2 GiB (0x40000000..0xc0000000)
-		// and 2 CPUs to match the runtime VM profile.
-		iniLines = append([]string{"*maxmem=0xc0000000", "*ncpu=2"}, iniLines...)
+		// bootfile=/9qemu tells bootaa64.efi which kernel to load on UEFI boots
+		// (QEMU AAVMF, thv-kvm, thv-nitro). *maxmem and *ncpu remain used when
+		// direct-booting 9qemu.u without UEFI *e820=/ACPI.
+		iniLines = append([]string{"bootfile=/9qemu", "*maxmem=0xc0000000", "*ncpu=2"}, iniLines...)
 	}
 	for _, line := range iniLines {
 		if _, err := con.run("echo " + rcQuote(line) + " >>/n/9fat/plan9.ini"); err != nil {
@@ -435,6 +438,11 @@ func (v variant) configure(ctx context.Context, tc *buildy.TargetContext, tmpDir
 		if err := patchAndRebuildKernel(ctx, tc, sc, con, patchSrcDir, port); err != nil {
 			sc.Close()
 			return fmt.Errorf("patching and rebuilding 9pc64: %w", err)
+		}
+	} else {
+		if err := patchAndRebuildARM64(ctx, tc, sc, con, patchSrcDir, port); err != nil {
+			sc.Close()
+			return fmt.Errorf("patching and rebuilding arm64 kernel and bootaa64.efi: %w", err)
 		}
 	}
 	dir := filepath.Dir(outDisk)
@@ -496,6 +504,79 @@ func patchAndRebuildKernel(ctx context.Context, tc *buildy.TargetContext, sc *ss
 	}
 	if !strings.Contains(out, "KERNELOK") {
 		return fmt.Errorf("rebuilding 9pc64 failed:\n%s", out)
+	}
+	return nil
+}
+
+// patchAndRebuildARM64 applies the embedded UEFI/ACPI/GICv3-ITS patch on the
+// host to the guest's /sys/src/{boot/efi,9/arm64,9/port} sources, rebuilds
+// bootaa64.efi and 9qemu/9qemu.u inside the guest, and installs them onto the
+// FAT boot partition (/n/9fat) so the image boots via UEFI on QEMU AAVMF,
+// thv-kvm, and AWS Nitro Sandboxes as well as direct-kernel QEMU.
+func patchAndRebuildARM64(ctx context.Context, tc *buildy.TargetContext, sc *ssh.Client, con *console, patchSrcDir string, httpPort int) error {
+	existingFiles := []string{
+		"sys/src/boot/efi/aa64.s",
+		"sys/src/boot/efi/efi.c",
+		"sys/src/boot/efi/sub.c",
+		"sys/src/9/port/ethervirtio10.c",
+		"sys/src/9/port/sdvirtio10.c",
+		"sys/src/9/port/virtio10mem.c",
+		"sys/src/9/arm64/clock.c",
+		"sys/src/9/arm64/dat.h",
+		"sys/src/9/arm64/fns.h",
+		"sys/src/9/arm64/gic.c",
+		"sys/src/9/arm64/l.s",
+		"sys/src/9/arm64/main.c",
+		"sys/src/9/arm64/mem.c",
+		"sys/src/9/arm64/mkfile",
+		"sys/src/9/arm64/pciqemu.c",
+		"sys/src/9/arm64/trap.c",
+		"sys/src/9/arm64/uartqemu.c",
+	}
+	for _, rel := range existingFiles {
+		dst := filepath.Join(patchSrcDir, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := qemubuild.SSHFetch(sc, "/"+rel, dst); err != nil {
+			return fmt.Errorf("fetching /%s: %w", rel, err)
+		}
+	}
+	cmd := exec.CommandContext(ctx, "patch", "-d", patchSrcDir, "-p1", "--batch", "--forward")
+	cmd.Stdin = bytes.NewReader(arm64AcpiPatch)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("applying arm64-acpi.patch: %w\n%s", err, out)
+	}
+	tc.Logf("applied arm64-acpi.patch; rebuilding bootaa64.efi and 9qemu in guest...")
+	uploadFiles := append([]string{"sys/src/9/arm64/acpi.c"}, existingFiles...)
+	for _, rel := range uploadFiles {
+		if _, err := con.run(fmt.Sprintf("hget http://%s:%d/ksrc/%s >/%s", slirpHost, httpPort, rel, rel)); err != nil {
+			return fmt.Errorf("uploading patched %s: %w", rel, err)
+		}
+	}
+	// Run the builds over SSH (TCP) rather than the serial console so long
+	// command lines cannot overrun the PL011 RX FIFO.
+	for _, cmdStr := range []string{
+		"cd /sys/src/boot/efi && mk clean && mk bootaa64.efi",
+		"cp /sys/src/boot/efi/bootaa64.efi /arm64/bootaa64.efi",
+		"cd /sys/src/9/arm64 && mk clean && mk",
+		"cp /sys/src/9/arm64/9qemu /sys/src/9/arm64/9qemu.u /arm64/",
+	} {
+		if err := qemubuild.SSHRun(sc, cmdStr, tc.Logf); err != nil {
+			return fmt.Errorf("%q failed: %w", cmdStr, err)
+		}
+	}
+	// Copy built artifacts into /n/9fat on the console session, where /n/9fat
+	// is mounted in that namespace.
+	for _, cmdStr := range []string{
+		"mkdir -p /n/9fat/efi/boot",
+		"cp /arm64/bootaa64.efi /n/9fat/efi/boot/bootaa64.efi",
+		"cp /arm64/9qemu /n/9fat/9qemu",
+		"cp /arm64/9qemu.u /n/9fat/9qemu.u",
+	} {
+		if _, err := con.run(cmdStr); err != nil {
+			return fmt.Errorf("%q failed: %w", cmdStr, err)
+		}
 	}
 	return nil
 }
