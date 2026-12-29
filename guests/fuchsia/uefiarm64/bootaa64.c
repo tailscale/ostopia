@@ -383,9 +383,23 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     gST = SystemTable;
     EFI_BOOT_SERVICES *BS = SystemTable->BootServices;
     BS->SetWatchdogTimer(0, 0, 0, NULL);
-    efi_puts("fuchsia-uefi-arm64: loading \\EFI\\FUCHSIA\\FUCHSIA.ZBI\n");
+    // Locate the ACPI 2.0 RSDP first so MCFG selects the right ZBI for this VMM:
+    // Cloud Hypervisor (thv-kvm, MCFG 0x30000000) loads \EFI\FUCHSIA\CLOUDHV.ZBI,
+    // while AWS Nitro (thv-nitro, MCFG 0x20000000) loads \EFI\FUCHSIA\FUCHSIA.ZBI.
+    const UINT8 *rsdp = NULL;
+    for (UINTN i = 0; i < SystemTable->NumberOfTableEntries; i++) {
+        if (guid_eq(&SystemTable->ConfigurationTable[i].VendorGuid, &GUID_ACPI20)) {
+            rsdp = (const UINT8 *)SystemTable->ConfigurationTable[i].VendorTable;
+            break;
+        }
+    }
+    const UINT8 *mcfg = find_acpi_table(rsdp, "MCFG");
+    int isCloudHV = 0;
+    if (mcfg && rd32(mcfg + 4) >= 60 && rd64(mcfg + 44) == 0x30000000ULL) {
+        isCloudHV = 1;
+    }
 
-    // Open \EFI\FUCHSIA\FUCHSIA.ZBI from the ESP that launched this loader.
+    // Open the selected ZBI from the ESP that launched this loader.
     EFI_LOADED_IMAGE *li = NULL;
     if (BS->HandleProtocol(ImageHandle, &GUID_LOADED_IMAGE, (void **)&li) != EFI_SUCCESS || !li) {
         efi_puts("fuchsia-uefi-arm64: HandleProtocol(LoadedImage) failed\n");
@@ -401,10 +415,14 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
         efi_puts("fuchsia-uefi-arm64: OpenVolume failed\n");
         return 1;
     }
-    static const CHAR16 zbiPath[] = L"\\EFI\\FUCHSIA\\FUCHSIA.ZBI";
+    static const CHAR16 nitroZbiPath[] = L"\\EFI\\FUCHSIA\\FUCHSIA.ZBI";
+    static const CHAR16 cloudHvZbiPath[] = L"\\EFI\\FUCHSIA\\CLOUDHV.ZBI";
+    const CHAR16 *zbiPath = isCloudHV ? cloudHvZbiPath : nitroZbiPath;
+    efi_puts(isCloudHV ? "fuchsia-uefi-arm64: loading \\EFI\\FUCHSIA\\CLOUDHV.ZBI\n"
+                       : "fuchsia-uefi-arm64: loading \\EFI\\FUCHSIA\\FUCHSIA.ZBI\n");
     EFI_FILE *zf = NULL;
     if (root->Open(root, &zf, zbiPath, 1 /* Read */, 0) != EFI_SUCCESS || !zf) {
-        efi_puts("fuchsia-uefi-arm64: open \\EFI\\FUCHSIA\\FUCHSIA.ZBI failed\n");
+        efi_puts("fuchsia-uefi-arm64: open ZBI failed\n");
         return 1;
     }
 
@@ -466,14 +484,7 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     dCont->length = restLen;
     cpymem(dBuf + sizeof(zbi_header_t), raw + restOff, restLen);
 
-    // Locate the ACPI 2.0 RSDP and populate Zircon ARM64 hardware ZBI items.
-    const UINT8 *rsdp = NULL;
-    for (UINTN i = 0; i < SystemTable->NumberOfTableEntries; i++) {
-        if (guid_eq(&SystemTable->ConfigurationTable[i].VendorGuid, &GUID_ACPI20)) {
-            rsdp = (const UINT8 *)SystemTable->ConfigurationTable[i].VendorTable;
-            break;
-        }
-    }
+    // Populate Zircon ARM64 hardware ZBI items from the ACPI 2.0 RSDP.
     if (rsdp) {
         UINT64 rsdpPhys = (UINT64)(uintptr_t)rsdp;
         zbi_append(dBuf, ZBI_TYPE_ACPI_RSDP, 0, &rsdpPhys, sizeof(rsdpPhys));
@@ -544,7 +555,6 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     // Re-home sub-page PCIe switch-port BAR0s on AWS Nitro bus 3 onto 4 KiB
     // boundaries so Zircon bus-pci's zx_vmo_create_physical() succeeds for
     // every downstream port and discovers virtio-blk, virtio-net, and virtio-rng.
-    const UINT8 *mcfg = find_acpi_table(rsdp, "MCFG");
     if (mcfg) {
         UINT32 mclen = rd32(mcfg + 4);
         UINT32 nextBridgeBar = 0x84210000u;

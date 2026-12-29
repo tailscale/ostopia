@@ -278,6 +278,31 @@ func writeZeroPad(buf *bytes.Buffer, n int) {
 //     MMIO32 0x84000000..0x90000000, MMIO64 0x400000000000, and legacy IRQ
 //     base 48 avoiding Nitro's SPCR UART IRQ 37).
 func PatchARM64NitroZBI(zbiBytes []byte, cmdline string) ([]byte, error) {
+	return patchARM64ZBI(zbiBytes, cmdline, patchNitroKernelBootfs, patchNitroVirtDriverBootfs)
+}
+
+// PatchARM64CloudHVZBI adapts an arm64 Fuchsia ZBI for UEFI booting on
+// Cloud Hypervisor (thv-kvm).
+//
+// It applies two targeted binary patches (verifying every original byte before
+// modifying) and appends cmdline as a ZBI_TYPE_CMDLINE item:
+//  1. In zircon/vmzircon/image.elf (inside KSTR), fixes Zircon's GICv3 ITS
+//     driver for Linux KVM's vgic-its: stock arm_gicv3.rs maps the exact same
+//     pINTID (8192+idx) onto all 32 PCI slots (0..31), which Linux KVM's
+//     vgic_its_map_lpi() rejects as -EEXIST for every slot >= 1 after slot 0
+//     claims irq->mapped. We assign each PCI slot (0..6) a disjoint 32-LPI
+//     slice (8192 + (7-slot)*32 + idx, all within 8192..8447), enable LPIs in
+//     the initial LPI_PROP fill (0xa3), switch GITS_CMD_INV(dev=0) to
+//     GITS_CMD_INVALL(coll=0), and mask handle_irq's LPI index modulo 32 so
+//     every slot's LPI dispatches cleanly to LPI_HANDLERS[idx].
+//  2. In driver/virt.so (inside BFSB), updates the hardcoded QEMU PCIe root
+//     constants to Cloud Hypervisor's layout (ECAM 0x30000000, MMIO32 size
+//     0x20000000, MMIO64 base 0x200000000).
+func PatchARM64CloudHVZBI(zbiBytes []byte, cmdline string) ([]byte, error) {
+	return patchARM64ZBI(zbiBytes, cmdline, patchCloudHVKernelBootfs, patchCloudHVVirtDriverBootfs)
+}
+
+func patchARM64ZBI(zbiBytes []byte, cmdline string, kernelPatch, bootfsPatch func([]byte) error) ([]byte, error) {
 	if len(zbiBytes) < 32 {
 		return nil, fmt.Errorf("zbi too short (%d bytes)", len(zbiBytes))
 	}
@@ -294,8 +319,8 @@ func PatchARM64NitroZBI(zbiBytes []byte, cmdline string) ([]byte, error) {
 	}
 
 	var itemsOut bytes.Buffer
-	patchedKernel := false
-	patchedVirt := false
+	patchedKernel := kernelPatch == nil
+	patchedVirt := bootfsPatch == nil
 	pos := 32
 	for pos < end {
 		if pos+32 > end {
@@ -321,13 +346,13 @@ func PatchARM64NitroZBI(zbiBytes []byte, cmdline string) ([]byte, error) {
 				return nil, err
 			}
 			if ih.Type == zbiTypeStorageKernel {
-				if err := patchNitroKernelBootfs(raw); err != nil {
-					return nil, fmt.Errorf("patching KSTR vmzircon for Nitro: %w", err)
+				if err := kernelPatch(raw); err != nil {
+					return nil, fmt.Errorf("patching KSTR vmzircon: %w", err)
 				}
 				patchedKernel = true
 			} else {
-				if err := patchNitroVirtDriverBootfs(raw); err != nil {
-					return nil, fmt.Errorf("patching BFSB driver/virt.so for Nitro: %w", err)
+				if err := bootfsPatch(raw); err != nil {
+					return nil, fmt.Errorf("patching BFSB driver/virt.so: %w", err)
 				}
 				patchedVirt = true
 			}
@@ -563,6 +588,126 @@ func patchNitroVirtDriverBootfs(bfs []byte) error {
 		{0x413f8, 0x0f018469, 0x0f018609, "CreateInterrupts routing base (35 -> 48)"},
 		{0x42a94, 0x52800478, 0x52800618, "GetPciPlatformInfo IRQ base (35 -> 48)"},
 		{0x42af8, 0x5281e00a, 0x5281e02a, "GetPciPlatformInfo start/end bus (0..15 -> 1..15)"},
+	}
+	for _, p := range patches {
+		if err := patchU32(virtBlob, p.off, p.wantOld, p.newVal, p.label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func patchCloudHVKernelBootfs(kstr []byte) error {
+	img, err := findBootfsFile(kstr, "zircon/vmzircon/image.elf")
+	if err != nil {
+		return err
+	}
+	ef, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		return fmt.Errorf("parsing vmzircon ELF: %w", err)
+	}
+	defer ef.Close()
+
+	vaToOff := func(va uint64) (int, error) {
+		for _, p := range ef.Progs {
+			if p.Type == elf.PT_LOAD && va >= p.Vaddr && va < p.Vaddr+p.Filesz {
+				return int(p.Off + (va - p.Vaddr)), nil
+			}
+		}
+		return 0, fmt.Errorf("vaddr %#x not in any PT_LOAD segment", va)
+	}
+
+	// Fix Zircon arm_gicv3.rs for Linux KVM vgic-its:
+	//  - Enable all LPIs in the initial LPI_PROP fill (0xa2 -> 0xa3).
+	//  - Replace GITS_CMD_INV(dev=0) with GITS_CMD_INVALL(coll=0).
+	//  - Assign each PCI slot (0..6) a disjoint 32-LPI pINTID slice
+	//    (8192 + x26*32 + idx) so Linux KVM's vgic_its_map_lpi() does not
+	//    reject slots 1..6 with -EEXIST when slot 0 already claimed 8192+idx.
+	//  - Mask handle_irq's LPI vector to 8192 + (vector & 0x1f) when indexing
+	//    LPI_HANDLERS while keeping the real vector in w21 for ICC_EOIR1_EL1.
+	patches := []struct {
+		va      uint64
+		wantOld uint32
+		newVal  uint32
+		label   string
+	}{
+		{0x741d48, 0x52801440, 0x52801460, "gic_init_its LPI_PROP fill (0xa2 -> 0xa3 enabled)"},
+		{0x743fb4, 0x540006c0, 0xd503201f, "gic_lpi_set_enable_locked always flush MAPTI/INVALL queue (nop early return)"},
+		{0x74406c, 0x52800180, 0x528001a0, "gic_lpi_set_enable_locked GITS_CMD_INV -> GITS_CMD_INVALL"},
+		{0x744070, 0xaa1303e1, 0xaa1f03e1, "gic_lpi_set_enable_locked dw1 = 0 for INVALL"},
+		{0x77707c, 0x92405e69, 0x92401269, "handle_irq LPI idx mask (x9 = x19 & 0x1f)"},
+		{0x777084, 0xd503201f, 0xb2730129, "handle_irq LPI idx base (orr x9, x9, #0x2000)"},
+		{0x777f24, 0x5280041a, 0x528000fa, "msi_alloc_block MAPTI slot count (32 -> 7)"},
+		{0x777f44, 0xb4ffff68, 0x8b1a9782, "msi_alloc_block unique pINTID per slot (add x2, x28, x26, lsl #37)"},
+		{0x777f4c, 0xb2530382, 0xb2530042, "msi_alloc_block LPI_BASE bit (orr x2, x2, #0x200000000000)"},
+	}
+	for _, p := range patches {
+		off, err := vaToOff(p.va)
+		if err != nil {
+			return err
+		}
+		if err := patchU32(img, off, p.wantOld, p.newVal, p.label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func patchCloudHVVirtDriverBootfs(bfs []byte) error {
+	pkgIdx, err := findBootfsFile(bfs, "data/bootfs_packages")
+	if err != nil {
+		return err
+	}
+	var virtPkgMerkle string
+	for _, ln := range strings.Split(string(pkgIdx), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(ln), "="); ok && k == "virt/0" {
+			virtPkgMerkle = v
+			break
+		}
+	}
+	if virtPkgMerkle == "" {
+		return fmt.Errorf("virt/0 package not found in data/bootfs_packages")
+	}
+	far, err := findBootfsFile(bfs, "blob/"+virtPkgMerkle)
+	if err != nil {
+		return err
+	}
+	const key = "driver/virt.so="
+	idx := bytes.Index(far, []byte(key))
+	if idx < 0 {
+		return fmt.Errorf("driver/virt.so entry not found in virt/0 FAR")
+	}
+	rest := far[idx+len(key):]
+	if nl := bytes.IndexByte(rest, '\n'); nl >= 0 {
+		rest = rest[:nl]
+	}
+	virtBlob, err := findBootfsFile(bfs, "blob/"+string(rest))
+	if err != nil {
+		return err
+	}
+
+	// Cloud Hypervisor (thv-kvm) aarch64 PCIe layout (thv/arch/src/aarch64/layout.rs):
+	//   ECAM   = [0x30000000, 0x31000000) (bus 0..15)
+	//   MMIO32 = [0x10000000, 0x30000000) (size 0x20000000)
+	//   MMIO64 = [0x200000000, 0x400000000) (PCI_HIGH_BASE = 8 GiB, size 8 GiB)
+	if got := binary.LittleEndian.Uint64(virtBlob[0x2940:0x2948]); got != 0x3f000000 {
+		return fmt.Errorf("virt.so kVirtPcieMcfg.address: got %#x, want 0x3f000000", got)
+	}
+	binary.LittleEndian.PutUint64(virtBlob[0x2940:0x2948], 0x30000000)
+
+	if gotBase, gotSz := binary.LittleEndian.Uint64(virtBlob[0x2830:0x2838]), binary.LittleEndian.Uint64(virtBlob[0x2838:0x2840]); gotBase != 0x10000000 || gotSz != 0x2eff0000 {
+		return fmt.Errorf("virt.so kVirtPcieMmio32: got (%#x, %#x)", gotBase, gotSz)
+	}
+	binary.LittleEndian.PutUint64(virtBlob[0x2838:0x2840], 0x20000000)
+
+	patches := []struct {
+		off     int
+		wantOld uint32
+		newVal  uint32
+		label   string
+	}{
+		{0x21420, 0xd2c01008, 0xd2c00048, "kVirtPcieMmio64 (0x80_0000_0000 -> 0x2_0000_0000)"},
+		{0x50864, 0x52a7e001, 0x52a60001, "ECAM VMO base (0x3f000000 -> 0x30000000)"},
 	}
 	for _, p := range patches {
 		if err := patchU32(virtBlob, p.off, p.wantOld, p.newVal, p.label); err != nil {

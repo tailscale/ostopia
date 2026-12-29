@@ -49,7 +49,7 @@ const (
 	arm64UEFICmdline = "TERM=xterm-256color kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
 
 	minDiskBytes = 4 << 30
-	espSizeBytes = 64 << 20
+	espSizeBytes = 96 << 20
 )
 
 type builder struct {
@@ -207,6 +207,16 @@ func buildARM64UEFIDisk(ctx context.Context, tc *buildy.TargetContext, tmpDir st
 		return err
 	}
 
+	tc.Logf("patching arm64 ZBI for Cloud Hypervisor UEFI (thv-kvm GICv3 ITS + PCIe root)...")
+	cloudHVZBI, err := PatchARM64CloudHVZBI(sshZBI, arm64UEFICmdline)
+	if err != nil {
+		return err
+	}
+	cloudHVZBIPath := filepath.Join(tmpDir, "CLOUDHV.ZBI")
+	if err := os.WriteFile(cloudHVZBIPath, cloudHVZBI, 0644); err != nil {
+		return err
+	}
+
 	espImg := filepath.Join(tmpDir, "esp.img")
 	ef, err := os.Create(espImg)
 	if err != nil {
@@ -229,6 +239,9 @@ func buildARM64UEFIDisk(ctx context.Context, tc *buildy.TargetContext, tmpDir st
 	}
 	if err := tc.Command(ctx, "mcopy", "-i", espImg, nitroZBIPath, "::/EFI/FUCHSIA/FUCHSIA.ZBI"); err != nil {
 		return fmt.Errorf("mcopy FUCHSIA.ZBI: %w", err)
+	}
+	if err := tc.Command(ctx, "mcopy", "-i", espImg, cloudHVZBIPath, "::/EFI/FUCHSIA/CLOUDHV.ZBI"); err != nil {
+		return fmt.Errorf("mcopy CLOUDHV.ZBI: %w", err)
 	}
 
 	fxfsInfo, err := os.Stat(fxfsRaw)

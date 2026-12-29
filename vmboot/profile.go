@@ -406,9 +406,11 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "fuchsia":
 		signer, _ := fuchsia.CISSHKeyPair()
 		kargs := "TERM=xterm-256color kernel.serial=legacy kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
+		thvKVM := BootDirectKernel
 		thvNitro := BootDirectKernel
 		if spec.Arch == "arm64" {
 			kargs = "TERM=xterm-256color kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
+			thvKVM = BootUEFI
 			thvNitro = BootUEFI
 		}
 		return Profile{
@@ -420,7 +422,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			SmokeCmds:    []string{"ls /", "ps"},
 			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
 			QEMUBoot:     BootDirectKernel,
-			THVKVMBoot:   BootDirectKernel,
+			THVKVMBoot:   thvKVM,
 			THVNitro:     thvNitro,
 			DiskBus:      DiskVirtioBlk,
 			NICModel:     NICVirtioNet,
