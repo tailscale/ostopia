@@ -101,6 +101,12 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "linux":
 		return linuxProfile(spec), true
 	case "windows":
+		qemuBoot := BootBIOS
+		thvKVM := BootBIOS
+		if spec.Version == "2025" {
+			qemuBoot = BootUEFI
+			thvKVM = BootUEFI
+		}
 		return Profile{
 			SSHUser:      "Administrator",
 			SSHPassword:  "admin",
@@ -109,8 +115,8 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			CPUs:         4,
 			SmokeCmds:    []string{`cmd /c ver`, `git --version`},
 			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
-			QEMUBoot:     BootBIOS,
-			THVKVMBoot:   BootBIOS,
+			QEMUBoot:     qemuBoot,
+			THVKVMBoot:   thvKVM,
 			THVNitro:     BootUEFI,
 			DiskBus:      DiskVirtioSCSI,
 			NICModel:     NICVirtioNet,
