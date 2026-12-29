@@ -1,0 +1,181 @@
+From 47f8bf1f8e11d871223f8deba216541b5e3d8335 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 17:41:37 +0000
+Subject: [PATCH 4/5] acpi/madt: support Type 9 Local x2APIC entries on x86
+
+Parse ACPI MADT Type 9 (Processor Local x2APIC) entries alongside
+Type 0 (Local APIC) entries for x86 AP startup and irq: scheme CPU
+enumeration, and accept both Enabled (bit 0) and Online Capable (bit 1)
+flags.
+---
+ src/acpi/madt/arch/x86.rs | 37 ++++++++++++++++++++++++++-----------
+ src/acpi/madt/mod.rs      | 25 +++++++++++++++++++++++++
+ src/scheme/irq.rs         | 22 +++++++++++++++-------
+ 3 files changed, 66 insertions(+), 18 deletions(-)
+
+diff --git a/src/acpi/madt/arch/x86.rs b/src/acpi/madt/arch/x86.rs
+index a1c38591..b9024ef3 100644
+--- a/src/acpi/madt/arch/x86.rs
++++ b/src/acpi/madt/arch/x86.rs
+@@ -63,21 +63,36 @@ pub(super) fn init(madt: Madt) {
+         }
+     }
+ 
++    let local_apic_info = |entry: &MadtEntry| match entry {
++        MadtEntry::LocalApic(e) => Some((u32::from(e.id), e.flags)),
++        MadtEntry::LocalX2Apic(e) => Some((e.id, e.flags)),
++        _ => None,
++    };
++
+     unsafe {
+-        let preliminary_cpu_count = madt.iter().filter(|e| matches!(e, MadtEntry::LocalApic(entry) if u32::from(entry.id) == me.get() || entry.flags & 1 == 1)).count();
++        let preliminary_cpu_count = madt
++            .iter()
++            .filter(|e| {
++                local_apic_info(e).is_some_and(|(id, flags)| id == me.get() || (flags & 0b11) != 0)
++            })
++            .count();
+         crate::profiling::allocate(preliminary_cpu_count as u32);
+     }
+     for madt_entry in madt.iter() {
+         debug!("      {:x?}", madt_entry);
+-        if let MadtEntry::LocalApic(ap_local_apic) = madt_entry {
+-            if u32::from(ap_local_apic.id) == me.get() {
++        if let Some((ap_apic_id, ap_flags)) = local_apic_info(&madt_entry) {
++            if ap_apic_id == me.get() {
+                 debug!("        This is my local APIC");
+-            } else if ap_local_apic.flags & 1 == 1 {
++            } else if (ap_flags & 0b11) != 0 {
++                if !local_apic.x2 && ap_apic_id >= 255 {
++                    warn!("Skipping AP with APIC ID {ap_apic_id} in xAPIC mode");
++                    continue;
++                }
+                 let cpu_id = LogicalCpuId::next();
+ 
+                 // Allocate a stack
+-                let kstack = Kstack::new(Some(ap_local_apic.id as u32))
+-                    .expect("no more frames in acpi stack_start");
++                let kstack =
++                    Kstack::new(Some(ap_apic_id)).expect("no more frames in acpi stack_start");
+                 let stack_end = kstack.initial_top() as usize;
+ 
+                 let pcr_ptr = crate::arch::gdt::allocate_and_init_pcr(cpu_id, stack_end);
+@@ -85,7 +100,7 @@ pub(super) fn init(madt: Madt) {
+                 let idt_ptr = crate::arch::idt::allocate_and_init_idt(
+                     cpu_id,
+                     pcr_ptr,
+-                    ApicId::new(ap_local_apic.id as u32),
++                    ApicId::new(ap_apic_id),
+                 );
+ 
+                 let mut args = KernelArgsAp {
+@@ -117,9 +132,9 @@ pub(super) fn init(madt: Madt) {
+                 {
+                     let mut icr = 0x4500;
+                     if local_apic.x2 {
+-                        icr |= u64::from(ap_local_apic.id) << 32;
++                        icr |= u64::from(ap_apic_id) << 32;
+                     } else {
+-                        icr |= u64::from(ap_local_apic.id) << 56;
++                        icr |= u64::from(ap_apic_id) << 56;
+                     }
+                     local_apic.set_icr(icr);
+                 }
+@@ -130,9 +145,9 @@ pub(super) fn init(madt: Madt) {
+                     let mut icr = 0x4600 | ap_segment as u64;
+ 
+                     if local_apic.x2 {
+-                        icr |= u64::from(ap_local_apic.id) << 32;
++                        icr |= u64::from(ap_apic_id) << 32;
+                     } else {
+-                        icr |= u64::from(ap_local_apic.id) << 56;
++                        icr |= u64::from(ap_apic_id) << 56;
+                     }
+ 
+                     local_apic.set_icr(icr);
+diff --git a/src/acpi/madt/mod.rs b/src/acpi/madt/mod.rs
+index 3159b9c4..75c47cc2 100644
+--- a/src/acpi/madt/mod.rs
++++ b/src/acpi/madt/mod.rs
+@@ -83,6 +83,20 @@ pub struct MadtLocalApic {
+     pub flags: u32,
+ }
+ 
++/// MADT Processor Local x2APIC (ACPI Type 9).
++#[derive(Clone, Copy, Debug)]
++#[repr(C, packed)]
++pub struct MadtLocalX2Apic {
++    /// Reserved bytes.
++    _reserved: u16,
++    /// Local x2APIC ID.
++    pub id: u32,
++    /// Flags (bit 0 = Enabled, bit 1 = Online Capable).
++    pub flags: u32,
++    /// ACPI Processor UID.
++    pub processor_uid: u32,
++}
++
+ /// MADT I/O APIC
+ #[derive(Clone, Copy, Debug)]
+ #[repr(C, packed)]
+@@ -152,6 +166,8 @@ pub struct MadtGicd {
+ pub enum MadtEntry {
+     LocalApic(&'static MadtLocalApic),
+     InvalidLocalApic(usize),
++    LocalX2Apic(&'static MadtLocalX2Apic),
++    InvalidLocalX2Apic(usize),
+     IoApic(&'static MadtIoApic),
+     InvalidIoApic(usize),
+     IntSrcOverride(&'static MadtIntSrcOverride),
+@@ -206,6 +222,15 @@ impl Iterator for MadtIter {
+                             MadtEntry::InvalidIntSrcOverride(entry_len)
+                         }
+                     }
++                    0x9 => {
++                        if entry_len == size_of::<MadtLocalX2Apic>() + 2 {
++                            MadtEntry::LocalX2Apic(unsafe {
++                                &*((self.sdt.data_address() + self.i + 2) as *const MadtLocalX2Apic)
++                            })
++                        } else {
++                            MadtEntry::InvalidLocalX2Apic(entry_len)
++                        }
++                    }
+                     0xB => {
+                         if entry_len >= size_of::<MadtGicc>() + 2 {
+                             MadtEntry::Gicc(unsafe {
+diff --git a/src/scheme/irq.rs b/src/scheme/irq.rs
+index daedb374..eaf66df7 100644
+--- a/src/scheme/irq.rs
++++ b/src/scheme/irq.rs
+@@ -118,13 +118,21 @@ impl IrqScheme {
+             use crate::acpi::madt::{madt, MadtEntry};
+ 
+             match madt() {
+-                Some(madt) => madt
+-                    .iter()
+-                    .filter_map(|entry| match entry {
+-                        MadtEntry::LocalApic(apic) => Some(apic.processor),
+-                        _ => None,
+-                    })
+-                    .collect::<Vec<_>>(),
++                Some(madt) => {
++                    let cpus = madt
++                        .iter()
++                        .filter_map(|entry| match entry {
++                            MadtEntry::LocalApic(apic) => Some(apic.processor),
++                            MadtEntry::LocalX2Apic(apic) => u8::try_from(apic.processor_uid).ok(),
++                            _ => None,
++                        })
++                        .collect::<Vec<_>>();
++                    if cpus.is_empty() {
++                        vec![0]
++                    } else {
++                        cpus
++                    }
++                }
+                 None => {
+                     warn!("no MADT found, defaulting to 1 CPU");
+                     vec![0]
+-- 
+2.43.0
+

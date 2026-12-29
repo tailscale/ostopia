@@ -1,0 +1,189 @@
+From 696d2b96d4f009f4f3dacbf4ed4324c7a660f8a5 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 17:48:02 +0000
+Subject: [PATCH 4/6] virtio: poll reset, wire MSI-X config/queue vectors, and
+ fix blk sector math
+
+Poll device_status until zero during StandardTransport::reset() per
+VirtIO 1.0 section 4.1.4.3.1, and verify config_msix_vector readback in
+setup_config_notify().
+
+Reserve MSI-X table entry 0 for config_msix_vector in virtio-blkd and
+virtio-netd so virtqueue k uses entry k + 1 (or shares entry 1 when
+table_size == 2), matching AWS Nitro's fixed MSI-X wiring, and drain
+both RX and TX completions when queues share a vector in virtio-netd.
+
+In virtio-blkd, use 512-byte sectors for Disk::block_size() and
+Disk::size() (capacity * 512) per VirtIO 1.0 sections 5.2.4 and 5.2.6,
+avoiding division by zero when VIRTIO_BLK_F_BLK_SIZE is not offered.
+---
+ drivers/net/virtio-netd/src/main.rs       | 26 +++++++++++++++++------
+ drivers/storage/virtio-blkd/src/main.rs   | 18 ++++++++++++++--
+ drivers/storage/virtio-blkd/src/scheme.rs |  7 ++++--
+ drivers/virtio-core/src/transport.rs      | 17 +++++++++------
+ 4 files changed, 51 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/net/virtio-netd/src/main.rs b/drivers/net/virtio-netd/src/main.rs
+index f6311bcb..ef3abe4e 100644
+--- a/drivers/net/virtio-netd/src/main.rs
++++ b/drivers/net/virtio-netd/src/main.rs
+@@ -93,6 +93,12 @@ fn daemon(
+ 
+     device.transport.finalize_features();
+ 
++    // Reserve MSI-X entry 0 for config-change interrupts so RX/TX virtqueues
++    // use entries 1 and 2 (or share entry 1 when table_size == 2), matching
++    // devices with fixed config/queue MSI-X wiring such as AWS Nitro.
++    let _config_irq = device.alloc_irq();
++    device.transport.setup_config_notify(&_config_irq);
++
+     // Allocate the recieve and transmit queues:
+     //
+     // > Empty buffers are placed in one virtqueue for receiving
+@@ -101,6 +107,7 @@ fn daemon(
+     //
+     let rx_irq = device.alloc_irq();
+     let tx_irq = device.alloc_irq();
++    let shared_queue_irq = rx_irq.vector() == tx_irq.vector();
+ 
+     let rx_queue = device.transport.setup_queue(&rx_irq).unwrap();
+     let tx_queue = device.transport.setup_queue(&tx_irq).unwrap();
+@@ -146,13 +153,15 @@ fn daemon(
+         )
+         .unwrap();
+ 
+-    event_queue
+-        .subscribe(
+-            tx_irq.irq_handle().as_raw_fd() as usize,
+-            EventSource::Tx,
+-            EventFlags::READ,
+-        )
+-        .unwrap();
++    if !shared_queue_irq {
++        event_queue
++            .subscribe(
++                tx_irq.irq_handle().as_raw_fd() as usize,
++                EventSource::Tx,
++                EventFlags::READ,
++            )
++            .unwrap();
++    }
+ 
+     libredox::call::setrens(0, 0).expect("virtio-netd: failed to enter null namespace");
+ 
+@@ -166,6 +175,9 @@ fn daemon(
+             // required.
+             EventSource::Rx => {
+                 scheme.notify_readers().unwrap();
++                if shared_queue_irq {
++                    while tx_queue.pop_completed().is_some() {}
++                }
+             }
+             EventSource::Tx => while tx_queue.pop_completed().is_some() {},
+         }
+diff --git a/drivers/storage/virtio-blkd/src/main.rs b/drivers/storage/virtio-blkd/src/main.rs
+index 7155ec06..0e79eeb9 100644
+--- a/drivers/storage/virtio-blkd/src/main.rs
++++ b/drivers/storage/virtio-blkd/src/main.rs
+@@ -96,6 +96,9 @@ pub struct BlockVirtRequest {
+ 
+ const_assert_eq!(size_of::<BlockVirtRequest>(), 16);
+ 
++pub const VIRTIO_BLK_F_BLK_SIZE: u32 = 6;
++pub const SECTOR_SIZE: u32 = 512;
++
+ fn main() {
+     pcid_interface::pci_daemon(daemon_runner);
+ }
+@@ -128,8 +131,14 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> anyhow:
+     log::info!("virtio-blk: initiating startup sequence :^)");
+ 
+     let device = virtio_core::probe_device(&mut pcid_handle)?;
++    let has_blk_size = device.transport.check_device_feature(VIRTIO_BLK_F_BLK_SIZE);
+     device.transport.finalize_features();
+ 
++    // Reserve MSI-X entry 0 for config-change interrupts so virtqueue 0 uses
++    // entry 1, matching devices with fixed config/queue MSI-X wiring (AWS Nitro).
++    let _config_irq = device.alloc_irq();
++    device.transport.setup_config_notify(&_config_irq);
++
+     let queue = device.setup_queue()?;
+ 
+     let device_space = BlockDeviceConfig::new(&device.transport);
+@@ -137,10 +146,15 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> anyhow:
+     // At this point the device is alive!
+     device.transport.run_device();
+ 
++    let reported_blk_size = if has_blk_size {
++        device_space.block_size()
++    } else {
++        SECTOR_SIZE
++    };
+     log::info!(
+-        "virtio-blk: disk size: {} sectors and block size of {} bytes",
++        "virtio-blk: disk size: {} sectors (512-byte), reported blk_size: {} bytes",
+         device_space.capacity(),
+-        device_space.block_size()
++        reported_blk_size
+     );
+ 
+     let mut name = pci_config.func.name();
+diff --git a/drivers/storage/virtio-blkd/src/scheme.rs b/drivers/storage/virtio-blkd/src/scheme.rs
+index cefe62f5..0ee7f8fd 100644
+--- a/drivers/storage/virtio-blkd/src/scheme.rs
++++ b/drivers/storage/virtio-blkd/src/scheme.rs
+@@ -88,11 +88,14 @@ impl VirtioDisk {
+ 
+ impl driver_block::Disk for VirtioDisk {
+     fn block_size(&self) -> u32 {
+-        self.cfg.block_size()
++        // Per VirtIO 1.0 section 5.2.6, request sector numbers are always in
++        // 512-byte sectors regardless of VIRTIO_BLK_F_BLK_SIZE.
++        crate::SECTOR_SIZE
+     }
+ 
+     fn size(&self) -> u64 {
+-        self.cfg.capacity() * u64::from(self.cfg.block_size())
++        // Per VirtIO 1.0 section 5.2.4, capacity is always in 512-byte sectors.
++        self.cfg.capacity() * u64::from(crate::SECTOR_SIZE)
+     }
+ 
+     async fn read(&mut self, block: u64, buffer: &mut [u8]) -> syscall::Result<usize> {
+diff --git a/drivers/virtio-core/src/transport.rs b/drivers/virtio-core/src/transport.rs
+index 5fa68a52..5a50588f 100644
+--- a/drivers/virtio-core/src/transport.rs
++++ b/drivers/virtio-core/src/transport.rs
+@@ -763,7 +763,13 @@ impl Transport for StandardTransport<'_> {
+         let mut common = self.common.lock().unwrap();
+ 
+         common.device_status.set(DeviceStatusFlags::empty());
+-        // Upon reset, the device must initialize device status to 0.
++        // Per VirtIO 1.0 section 4.1.4.3.1, poll until device_status reads 0.
++        for _ in 0..100_000 {
++            if common.device_status.get() == DeviceStatusFlags::empty() {
++                return;
++            }
++            std::hint::spin_loop();
++        }
+         assert_eq!(common.device_status.get(), DeviceStatusFlags::empty());
+     }
+ 
+@@ -802,11 +808,10 @@ impl Transport for StandardTransport<'_> {
+     }
+ 
+     fn setup_config_notify(&self, irq_vec: &InterruptVector) {
+-        self.common
+-            .lock()
+-            .unwrap()
+-            .config_msix_vector
+-            .set(irq_vec.vector());
++        let mut common = self.common.lock().unwrap();
++        let vector = irq_vec.vector();
++        common.config_msix_vector.set(vector);
++        assert_eq!(common.config_msix_vector.get(), vector);
+     }
+ 
+     fn config_generation(&self) -> u32 {
+-- 
+2.43.0
+

@@ -1,0 +1,277 @@
+From b2ed78f1e7efca9674ed47fb5217a37c86611cf6 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 18:03:53 +0000
+Subject: [PATCH 6/6] virtio: use 32-bit MMIO writes for queue addresses and
+ harden probe/setup
+
+Per VirtIO 1.0 section 4.1.3.1, split the 64-bit queue_desc,
+queue_driver, and queue_device registers in CommonCfg into 32-bit
+lo/hi VolatileCell<u32> writes. AWS Nitro's VirtIO PCIe MMIO bridge
+requires 32-bit accesses; single 64-bit writes stalled virtio-blkd
+during queue setup.
+
+Also clamp split virtqueue size to a power of two <= 256 (writing the
+chosen size back to common.queue_size), safely skip short or duplicate
+PCI vendor capabilities without panicking, and log fatal errors/panics
+via log::error! in virtio-blkd and virtio-netd.
+---
+ drivers/net/virtio-netd/src/main.rs           |  8 +++-
+ drivers/pcid/src/driver_interface/cap.rs      | 10 ++---
+ drivers/storage/virtio-blkd/src/main.rs       |  8 +++-
+ drivers/virtio-core/src/probe.rs              | 30 ++++++++------
+ drivers/virtio-core/src/spec/transport_pci.rs | 28 +++++++------
+ drivers/virtio-core/src/transport.rs          | 40 +++++++++++++++----
+ 6 files changed, 84 insertions(+), 40 deletions(-)
+
+diff --git a/drivers/net/virtio-netd/src/main.rs b/drivers/net/virtio-netd/src/main.rs
+index ef3abe4e..b4f516ed 100644
+--- a/drivers/net/virtio-netd/src/main.rs
++++ b/drivers/net/virtio-netd/src/main.rs
+@@ -30,7 +30,10 @@ fn main() {
+ }
+ 
+ fn daemon_runner(redox_daemon: daemon::Daemon, pcid_handle: PciFunctionHandle) -> ! {
+-    daemon(redox_daemon, pcid_handle).unwrap();
++    if let Err(err) = daemon(redox_daemon, pcid_handle) {
++        log::error!("virtio-netd: fatal error: {err:?}");
++        std::process::exit(1);
++    }
+     unreachable!();
+ }
+ 
+@@ -45,6 +48,9 @@ fn daemon(
+         common::output_level(),
+         common::file_level(),
+     );
++    std::panic::set_hook(Box::new(|info| {
++        log::error!("virtio-netd PANIC: {info}");
++    }));
+ 
+     // Double check that we have the right device.
+     //
+diff --git a/drivers/pcid/src/driver_interface/cap.rs b/drivers/pcid/src/driver_interface/cap.rs
+index 7f7a3614..59f7b9e9 100644
+--- a/drivers/pcid/src/driver_interface/cap.rs
++++ b/drivers/pcid/src/driver_interface/cap.rs
+@@ -16,21 +16,17 @@ impl VendorSpecificCapability {
+         //     "Vendor specific offset: {:#02x} next: {next:#02x} cap len: {length:#02x}",
+         //     addr.offset
+         // );
+-        let data = if length > 0 {
+-            assert!(
+-                length > 3 && length.is_multiple_of(4),
+-                "invalid range length: {}",
+-                length
+-            );
++        let data = if length > 3 {
+             let mut raw_data = {
+                 (addr.offset..addr.offset + length)
+                     .step_by(4)
+                     .flat_map(|offset| access.read(addr.address, offset).to_le_bytes())
+                     .collect::<Vec<u8>>()
+             };
++            raw_data.truncate(usize::from(length));
+             raw_data.drain(3..).collect()
+         } else {
+-            log::warn!("Vendor specific capability is invalid");
++            log::warn!("Vendor specific capability has short length: {}", length);
+             Vec::new()
+         };
+         VendorSpecificCapability { data }
+diff --git a/drivers/storage/virtio-blkd/src/main.rs b/drivers/storage/virtio-blkd/src/main.rs
+index 0e79eeb9..e727de90 100644
+--- a/drivers/storage/virtio-blkd/src/main.rs
++++ b/drivers/storage/virtio-blkd/src/main.rs
+@@ -104,7 +104,10 @@ fn main() {
+ }
+ 
+ fn daemon_runner(redox_daemon: daemon::Daemon, pcid_handle: PciFunctionHandle) -> ! {
+-    daemon(redox_daemon, pcid_handle).unwrap();
++    if let Err(err) = daemon(redox_daemon, pcid_handle) {
++        log::error!("virtio-blkd: fatal error: {err:?}");
++        std::process::exit(1);
++    }
+     unreachable!();
+ }
+ 
+@@ -116,6 +119,9 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> anyhow:
+         common::output_level(),
+         common::file_level(),
+     );
++    std::panic::set_hook(Box::new(|info| {
++        log::error!("virtio-blkd PANIC: {info}");
++    }));
+ 
+     // Double check that we have the right device.
+     //
+diff --git a/drivers/virtio-core/src/probe.rs b/drivers/virtio-core/src/probe.rs
+index e25e0e52..cd10b3a7 100644
+--- a/drivers/virtio-core/src/probe.rs
++++ b/drivers/virtio-core/src/probe.rs
+@@ -63,9 +63,13 @@ pub fn probe_device(pcid_handle: &mut PciFunctionHandle) -> Result<Device, Error
+     let mut device_addr = None;
+ 
+     for raw_capability in pcid_handle.get_vendor_capabilities() {
+-        let cap = VirtioPciCap::from_bytes(&raw_capability.data).expect(
+-            "PCI vendor-specific capability layout should match that of `struct virtio_pci_cap`",
+-        );
++        let Some(cap) = VirtioPciCap::from_bytes(&raw_capability.data).ok() else {
++            log::warn!(
++                "virtio: skipping short vendor capability (len={})",
++                raw_capability.data.len()
++            );
++            continue;
++        };
+ 
+         let Some(cfg_type) = CfgType::try_from_raw(cap.cfg_type) else {
+             log::warn!("unknown capability with cfg_type={}", cap.cfg_type);
+@@ -84,21 +88,23 @@ pub fn probe_device(pcid_handle: &mut PciFunctionHandle) -> Result<Device, Error
+ 
+         match cfg_type {
+             CfgType::Common => {
+-                debug_assert!(common_addr.is_none());
+-                common_addr = Some(address);
++                if common_addr.is_none() {
++                    common_addr = Some(address);
++                }
+             }
+ 
+             CfgType::Notify => {
+-                debug_assert!(notify_addr.is_none());
+-
+-                let notify_cap = VirtioPciNotifyCap::from_bytes(&raw_capability.data)
+-                    .expect("PCI vendor-specific capability layout should match that of `struct virtio_pci_notify_cap`");
+-                notify_addr = Some((address, notify_cap.notify_off_multiplier()));
++                if notify_addr.is_none() {
++                    let notify_cap = VirtioPciNotifyCap::from_bytes(&raw_capability.data)
++                        .expect("PCI vendor-specific capability layout should match that of `struct virtio_pci_notify_cap`");
++                    notify_addr = Some((address, notify_cap.notify_off_multiplier()));
++                }
+             }
+ 
+             CfgType::Device => {
+-                debug_assert!(device_addr.is_none());
+-                device_addr = Some(address);
++                if device_addr.is_none() {
++                    device_addr = Some(address);
++                }
+             }
+ 
+             _ => unreachable!(),
+diff --git a/drivers/virtio-core/src/spec/transport_pci.rs b/drivers/virtio-core/src/spec/transport_pci.rs
+index f89486ee..0229bcbe 100644
+--- a/drivers/virtio-core/src/spec/transport_pci.rs
++++ b/drivers/virtio-core/src/spec/transport_pci.rs
+@@ -142,18 +142,21 @@ pub struct CommonCfg {
+     /// in bytes. See 4.1.4.4 below.
+     /// read-only for driver
+     pub queue_notify_off: VolatileCell<u16>,
+-    /// The driver writes the physical address of Descriptor Area here.
+-    /// See section 2.6.
++    /// The driver writes the physical address of Descriptor Area here (low/high 32 bits).
++    /// See section 2.6 and section 4.1.3.1.
+     /// read-write
+-    pub queue_desc: VolatileCell<u64>,
+-    /// The driver writes the physical address of Driver Area here.
+-    /// See section 2.6.
++    pub queue_desc_lo: VolatileCell<u32>,
++    pub queue_desc_hi: VolatileCell<u32>,
++    /// The driver writes the physical address of Driver Area here (low/high 32 bits).
++    /// See section 2.6 and section 4.1.3.1.
+     /// read-write
+-    pub queue_driver: VolatileCell<u64>,
+-    /// The driver writes the physical address of Device Area here.
+-    /// See section 2.6.
++    pub queue_driver_lo: VolatileCell<u32>,
++    pub queue_driver_hi: VolatileCell<u32>,
++    /// The driver writes the physical address of Device Area here (low/high 32 bits).
++    /// See section 2.6 and section 4.1.3.1.
+     /// read-write
+-    pub queue_device: VolatileCell<u64>,
++    pub queue_device_lo: VolatileCell<u32>,
++    pub queue_device_hi: VolatileCell<u32>,
+     /// This field exists only if VIRTIO_F_NOTIF_CONFIG_DATA has been negotiated.
+     /// The driver will use this value to put it in the ’virtqueue number’ field
+     /// in the available buffer notification structure. See section 4.1.5.2. Note:
+@@ -170,9 +173,10 @@ pub struct CommonCfg {
+     pub queue_reset: VolatileCell<u16>,
+ }
+ 
+-//TODO: why does this fail on x86?
+-#[cfg(not(target_arch = "x86"))]
+-const_assert_eq!(size_of::<CommonCfg>(), 64);
++const_assert_eq!(size_of::<CommonCfg>(), 60);
++const_assert_eq!(core::mem::offset_of!(CommonCfg, queue_desc_lo), 0x20);
++const_assert_eq!(core::mem::offset_of!(CommonCfg, queue_driver_lo), 0x28);
++const_assert_eq!(core::mem::offset_of!(CommonCfg, queue_device_lo), 0x30);
+ 
+ #[derive(Debug, Copy, Clone)]
+ #[repr(C, packed)]
+diff --git a/drivers/virtio-core/src/transport.rs b/drivers/virtio-core/src/transport.rs
+index 5a50588f..09a4d7cb 100644
+--- a/drivers/virtio-core/src/transport.rs
++++ b/drivers/virtio-core/src/transport.rs
+@@ -828,7 +828,21 @@ impl Transport for StandardTransport<'_> {
+         let queue_index = self.queue_index.fetch_add(1, Ordering::SeqCst);
+         common.queue_select.set(queue_index);
+ 
+-        let queue_size = common.queue_size.get() as usize;
++        let device_queue_size = common.queue_size.get() as usize;
++        assert!(
++            device_queue_size > 0,
++            "virtio-core: queue #{queue_index} unavailable (queue_size=0)"
++        );
++        // Clamp queue size to at most 256 (power of two) so each split
++        // virtqueue ring fits in a single 4 KiB page and write the chosen size
++        // back to common_cfg.
++        let mut queue_size = device_queue_size.min(256);
++        if !queue_size.is_power_of_two() {
++            queue_size = queue_size.next_power_of_two() >> 1;
++        }
++        if queue_size != device_queue_size {
++            common.queue_size.set(queue_size as u16);
++        }
+         let queue_notify_idx = common.queue_notify_off.get();
+ 
+         // Allocate memory for the queue structues.
+@@ -841,9 +855,15 @@ impl Transport for StandardTransport<'_> {
+         let avail = Available::new(queue_size)?;
+         let used = Used::new(queue_size)?;
+ 
+-        common.queue_desc.set(descriptor.physical() as u64);
+-        common.queue_driver.set(avail.phys_addr() as u64);
+-        common.queue_device.set(used.phys_addr() as u64);
++        let desc_phys = descriptor.physical() as u64;
++        let avail_phys = avail.phys_addr() as u64;
++        let used_phys = used.phys_addr() as u64;
++        common.queue_desc_lo.set(desc_phys as u32);
++        common.queue_desc_hi.set((desc_phys >> 32) as u32);
++        common.queue_driver_lo.set(avail_phys as u32);
++        common.queue_driver_hi.set((avail_phys >> 32) as u32);
++        common.queue_device_lo.set(used_phys as u32);
++        common.queue_device_hi.set((used_phys >> 32) as u32);
+ 
+         // Set the MSI-X vector.
+         let vector = irq.vector();
+@@ -889,9 +909,15 @@ impl Transport for StandardTransport<'_> {
+ 
+         common.queue_select.set(queue.queue_index);
+ 
+-        common.queue_desc.set(queue.descriptor.physical() as u64);
+-        common.queue_driver.set(queue.available.phys_addr() as u64);
+-        common.queue_device.set(queue.used.phys_addr() as u64);
++        let desc_phys = queue.descriptor.physical() as u64;
++        let avail_phys = queue.available.phys_addr() as u64;
++        let used_phys = queue.used.phys_addr() as u64;
++        common.queue_desc_lo.set(desc_phys as u32);
++        common.queue_desc_hi.set((desc_phys >> 32) as u32);
++        common.queue_driver_lo.set(avail_phys as u32);
++        common.queue_driver_hi.set((avail_phys >> 32) as u32);
++        common.queue_device_lo.set(used_phys as u32);
++        common.queue_device_hi.set((used_phys >> 32) as u32);
+ 
+         // Set the MSI-X vector.
+         common.queue_msix_vector.set(queue.vector);
+-- 
+2.43.0
+

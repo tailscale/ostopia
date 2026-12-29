@@ -438,20 +438,21 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			desktop = true
 		}
 		return Profile{
-			SSHUser:           "root",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "poweroff",
-			RAMMB:             ramMB,
-			CPUs:              4,
-			SmokeCmds:         []string{"uname -a", "git --version"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM},
-			QEMUBoot:          BootBIOS,
-			THVKVMBoot:        BootBIOS,
-			DiskBus:           DiskIDE,
-			THVDiskBus:        DiskVirtioBlk,
-			NICModel:          NICE1000,
-			Desktop:           desktop,
-			NitroSandboxError: "Redox kernel disables COM1 (Nitro UART ignores MCR_LOOP) and does not yet handle Nitro's bus-1 PCI, 64-bit MMIO, and MSI-X vector 0 constraints",
+			SSHUser:      "root",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "poweroff",
+			RAMMB:        ramMB,
+			CPUs:         4,
+			SmokeCmds:    []string{"uname -a", "git --version"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootBIOS,
+			THVKVMBoot:   BootBIOS,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskIDE,
+			THVDiskBus:   DiskVirtioBlk,
+			NICModel:     NICE1000,
+			Desktop:      desktop,
+			NitroSandbox: true,
 		}, true
 	case "aix":
 		return Profile{

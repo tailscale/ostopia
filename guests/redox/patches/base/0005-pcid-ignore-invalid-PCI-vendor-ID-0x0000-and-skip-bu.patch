@@ -1,0 +1,59 @@
+From d52c2b04d3c86ef25019cf8dba5f20becbd24bb5 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 17:51:39 +0000
+Subject: [PATCH 5/6] pcid: ignore invalid PCI vendor ID 0x0000 and skip bus
+ 0x80 when MCFG is present
+
+Per PCI spec, vendor ID 0x0000 is invalid alongside 0xFFFF. On AWS
+Nitro, unmapped x86 I/O ports return 0x00 rather than 0xFF, so checking
+only 0xFFFF would misidentify unpopulated PCI slots accessed via the
+0xCF8/0xCFC fallback as valid endpoints.
+
+Also skip the legacy bus 0x80 probe when ACPI MCFG bus ranges are
+available.
+---
+ drivers/pcid/src/main.rs | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/pcid/src/main.rs b/drivers/pcid/src/main.rs
+index 8ab4799f..6fdfc5ba 100644
+--- a/drivers/pcid/src/main.rs
++++ b/drivers/pcid/src/main.rs
+@@ -279,14 +279,20 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         }
+     }
+ 
+-    // Seed bus enumeration with Bus 0, Bus 0x80 (Intel Arrow Lake PCH), and all
+-    // segment-0 buses described in ACPI MCFG so secondary PCIe root bridges
+-    // (such as AWS Nitro PC01 on buses 1..=35) are discovered even when Bus 0
+-    // has no bridge leading to them.
+-    let mut bus_nums = vec![0, 0x80];
++    // Seed bus enumeration from segment-0 MCFG bus ranges when available so
++    // secondary PCIe root bridges (such as AWS Nitro PC01 on buses 1..=35) are
++    // discovered without poking unmapped I/O ports for buses outside MCFG.
++    // Always include Bus 0, and include Bus 0x80 (Intel Arrow Lake PCH) when
++    // MCFG is unavailable.
++    let mut bus_nums = vec![0];
++    let mut has_mcfg = false;
+     for range in scheme.pcie.segment0_bus_ranges() {
++        has_mcfg = true;
+         bus_nums.extend(range);
+     }
++    if !has_mcfg {
++        bus_nums.push(0x80);
++    }
+     let mut scanned = [false; 256];
+     let mut bus_i = 0;
+     while bus_i < bus_nums.len() {
+@@ -331,7 +337,7 @@ fn scan_device(
+         let header = TyPciHeader::new(PciAddress::new(0, bus_num, dev_num, func_num));
+ 
+         let (vendor_id, device_id) = header.id(pcie);
+-        if vendor_id == 0xffff && device_id == 0xffff {
++        if vendor_id == 0xffff || vendor_id == 0x0000 {
+             if func_num == 0 {
+                 trace!("PCI {:>02X}:{:>02X}: no dev", bus_num, dev_num);
+                 return;
+-- 
+2.43.0
+

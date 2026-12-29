@@ -1,0 +1,37 @@
+From a79a1d867c8e5f5c2f743846d33345cf6ea4a5b4 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 18:37:10 +0000
+Subject: [PATCH 5/5] x86: prefer local APIC timer over HPET when available
+
+Prefer the per-CPU local APIC timer (TSC-deadline or periodic fallback)
+over HPET in device::init_noncore(). Per-CPU local APIC timers avoid
+HPET MMIO exits and cross-CPU IpiKind::Pit broadcast storms, and avoid
+timer/vCPU stalls under emulated HPET devices (such as Cloud Hypervisor
+thv-hpet), while still falling back to HPET and PIT when unavailable.
+---
+ src/arch/x86_shared/device/mod.rs | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/arch/x86_shared/device/mod.rs b/src/arch/x86_shared/device/mod.rs
+index 3c783910..bf3a6d6b 100644
+--- a/src/arch/x86_shared/device/mod.rs
++++ b/src/arch/x86_shared/device/mod.rs
+@@ -76,11 +76,11 @@ pub unsafe fn init_noncore() {
+             debug!("TSC used as system clock source");
+         }
+ 
+-        if init_hpet() {
+-            debug!("HPET used as system timer");
+-        } else if start_apic_timer() {
++        if start_apic_timer() {
+             LAPIC_TICK.store(true, Ordering::Relaxed);
+-            debug!("Local APIC TSC-deadline timer used as system timer");
++            debug!("Local APIC timer used as system timer");
++        } else if init_hpet() {
++            debug!("HPET used as system timer");
+         } else {
+             pit::init();
+             debug!("PIT used as system timer");
+-- 
+2.43.0
+

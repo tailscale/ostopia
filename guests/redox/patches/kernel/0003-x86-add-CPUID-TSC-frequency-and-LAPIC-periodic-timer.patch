@@ -1,0 +1,231 @@
+From a896a088d521e37115b35c97f9583ef8f819ff28 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 17:40:35 +0000
+Subject: [PATCH 3/5] x86: add CPUID TSC frequency and LAPIC periodic timer
+ fallbacks
+
+When KVM pvclock (CLOCKSOURCE2 | CLOCKSOURCE_STABLE) is unavailable,
+fall back to reading the TSC frequency from KVM CPUID leaf 0x4000_0010,
+Intel CPUID leaf 0x15, or Intel CPUID leaf 0x16 so monotonic time and
+the local APIC timer work without HPET or 8254 PIT.
+
+Also add a local APIC periodic timer fallback using CPUID 0x4000_0010
+EBX (APIC bus frequency) in case TSC-deadline mode is unavailable.
+---
+ src/arch/x86_shared/device/local_apic.rs | 28 +++++++
+ src/arch/x86_shared/device/mod.rs        |  9 ++-
+ src/arch/x86_shared/device/tsc.rs        | 99 ++++++++++++++++++++++--
+ 3 files changed, 129 insertions(+), 7 deletions(-)
+
+diff --git a/src/arch/x86_shared/device/local_apic.rs b/src/arch/x86_shared/device/local_apic.rs
+index d0de7811..4f22635c 100644
+--- a/src/arch/x86_shared/device/local_apic.rs
++++ b/src/arch/x86_shared/device/local_apic.rs
+@@ -381,6 +381,34 @@ pub unsafe fn rearm_tsc_deadline() {
+     }
+ }
+ 
++/// Arm this CPU's local APIC timer in periodic mode using a known APIC bus frequency.
++///
++/// This is used as a fallback when TSC-deadline mode is unavailable and neither
++/// HPET nor 8254 PIT exists.
++pub unsafe fn start_periodic_timer(apic_khz: u64, period_ns: u128) -> bool {
++    if apic_khz == 0 || period_ns == 0 {
++        return false;
++    }
++
++    // Divide by 16 (DCR = 0x3) to keep the initial count comfortably within u32.
++    let ticks = (period_ns * u128::from(apic_khz)) / 16_000_000;
++    let Ok(initial_count) = u32::try_from(ticks) else {
++        return false;
++    };
++    if initial_count == 0 {
++        return false;
++    }
++
++    unsafe {
++        tsc_deadline_percpu().period.set(0);
++        let lapic = the_local_apic();
++        lapic.set_div_conf(0x3);
++        lapic.set_lvt_timer(LAPIC_TIMER_VECTOR | ((LvtTimerMode::Periodic as u32) << 17));
++        lapic.set_init_count(initial_count);
++    }
++    true
++}
++
+ #[repr(u8)]
+ pub enum LvtTimerMode {
+     OneShot = 0b00,
+diff --git a/src/arch/x86_shared/device/mod.rs b/src/arch/x86_shared/device/mod.rs
+index eeb368e6..3c783910 100644
+--- a/src/arch/x86_shared/device/mod.rs
++++ b/src/arch/x86_shared/device/mod.rs
+@@ -97,8 +97,13 @@ fn start_apic_timer() -> bool {
+         // (e.g. migration to a host with a different TSC frequency) changes the
+         // tick rate. Investigate the the pvclock stable bit, as well as recomputing
+         // inside the version check on re-arm, or caching only with invariant TSC.
+-        if let Some(ticks) = tsc::tsc_ticks_for_ns(pit::RATE) {
+-            return unsafe { local_apic::start_tsc_deadline(ticks) };
++        if let Some(ticks) = tsc::tsc_ticks_for_ns(pit::RATE)
++            && unsafe { local_apic::start_tsc_deadline(ticks) }
++        {
++            return true;
++        }
++        if let Some(apic_khz) = tsc::apic_bus_khz() {
++            return unsafe { local_apic::start_periodic_timer(apic_khz, pit::RATE) };
+         }
+     }
+     false
+diff --git a/src/arch/x86_shared/device/tsc.rs b/src/arch/x86_shared/device/tsc.rs
+index f721803f..a7429639 100644
+--- a/src/arch/x86_shared/device/tsc.rs
++++ b/src/arch/x86_shared/device/tsc.rs
+@@ -1,4 +1,8 @@
+-use core::{cell::Cell, ptr::addr_of};
++use core::{
++    cell::Cell,
++    ptr::addr_of,
++    sync::atomic::{AtomicU64, Ordering},
++};
+ 
+ #[cfg(target_arch = "x86_64")]
+ use core::arch::x86_64::__cpuid;
+@@ -11,6 +15,11 @@ use spin::Once;
+ 
+ use crate::{memory::allocate_frame, percpu::PercpuBlock};
+ 
++// Fallback invariant TSC frequency in kHz when KVM pvclock is unavailable.
++static TSC_KHZ: AtomicU64 = AtomicU64::new(0);
++// Initial TSC value captured on the BSP when initializing the CPUID TSC fallback.
++static TSC_START: AtomicU64 = AtomicU64::new(0);
++
+ pub struct KvmSupport {
+     max_leaf: u32,
+     supp_feats: KvmFeatureBits,
+@@ -59,7 +68,17 @@ pub fn monotonic_absolute() -> Option<u128> {
+     let inf = &PercpuBlock::current().misc_arch_info.tsc_info;
+     let ptr = inf.vcpu_page.get();
+     if ptr.is_null() {
+-        return None;
++        let khz = TSC_KHZ.load(Ordering::Acquire);
++        if khz == 0 {
++            return None;
++        }
++        let start = TSC_START.load(Ordering::Relaxed);
++        let elapsed = unsafe { x86::time::rdtsc() }.saturating_sub(start);
++        let time = (u128::from(elapsed) * 1_000_000) / u128::from(khz);
++        let prev = inf.prev.get();
++        let time = time.max(prev);
++        inf.prev.set(time);
++        return Some(time);
+     }
+     loop {
+         unsafe {
+@@ -95,17 +114,25 @@ pub fn monotonic_absolute() -> Option<u128> {
+     }
+ }
+ 
+-/// Convert a duration to TSC ticks using the KVM pvclock scale.
++/// Convert a duration to TSC ticks using the KVM pvclock scale or CPUID TSC frequency.
+ ///
+ /// `ns = ((ticks << shift) * mul) >> 32`, with a negative shift meaning a right shift of `ticks`.
+ pub fn tsc_ticks_for_ns(ns: u128) -> Option<u64> {
++    if ns == 0 {
++        return None;
++    }
+     let ptr = PercpuBlock::current()
+         .misc_arch_info
+         .tsc_info
+         .vcpu_page
+         .get();
+-    if ptr.is_null() || ns == 0 {
+-        return None;
++    if ptr.is_null() {
++        let khz = TSC_KHZ.load(Ordering::Acquire);
++        if khz == 0 {
++            return None;
++        }
++        let ticks = (ns * u128::from(khz)) / 1_000_000;
++        return u64::try_from(ticks).ok().filter(|ticks| *ticks > 0);
+     }
+ 
+     let (shift, mul) = unsafe {
+@@ -162,6 +189,51 @@ pub fn get_kvm_support() -> &'static Option<KvmSupport> {
+     })
+ }
+ 
++fn detect_tsc_khz() -> Option<u64> {
++    if let Some(kvm) = get_kvm_support()
++        && kvm.max_leaf >= 0x4000_0010
++    {
++        let res = __cpuid(0x4000_0010);
++        if res.eax != 0 {
++            return Some(u64::from(res.eax));
++        }
++    }
++
++    let cpuid = crate::arch::cpuid::cpuid();
++    if let Some(tsc) = cpuid.get_tsc_info() {
++        let num = u64::from(tsc.numerator());
++        let den = u64::from(tsc.denominator());
++        let crystal = u64::from(tsc.nominal_frequency());
++        if num != 0 && den != 0 && crystal != 0 {
++            let khz = (crystal.saturating_mul(num) / den) / 1_000;
++            if khz != 0 {
++                return Some(khz);
++            }
++        }
++    }
++
++    if let Some(freq) = cpuid.get_processor_frequency_info() {
++        let base_mhz = u64::from(freq.processor_base_frequency());
++        if base_mhz != 0 {
++            return Some(base_mhz * 1_000);
++        }
++    }
++
++    None
++}
++
++pub fn apic_bus_khz() -> Option<u64> {
++    if let Some(kvm) = get_kvm_support()
++        && kvm.max_leaf >= 0x4000_0010
++    {
++        let res = __cpuid(0x4000_0010);
++        if res.ebx != 0 {
++            return Some(u64::from(res.ebx));
++        }
++    }
++    None
++}
++
+ pub unsafe fn init() -> bool {
+     unsafe {
+         let cpuid = crate::arch::cpuid::cpuid();
+@@ -197,6 +269,23 @@ pub unsafe fn init() -> bool {
+                 break tsc_hz / 1_000_000_000;
+             };*/
+             true
++        } else if cpuid
++            .get_advanced_power_mgmt_info()
++            .is_some_and(|apm| apm.has_invariant_tsc())
++            || kvm_support.is_some()
++        {
++            if TSC_KHZ.load(Ordering::Acquire) != 0 {
++                return true;
++            }
++            if let Some(khz) = detect_tsc_khz() {
++                let start = x86::time::rdtsc();
++                let _ = TSC_START.compare_exchange(0, start, Ordering::SeqCst, Ordering::SeqCst);
++                TSC_KHZ.store(khz, Ordering::Release);
++                info!("Using CPUID TSC clock source ({khz} kHz)");
++                true
++            } else {
++                false
++            }
+         } else {
+             false
+         }
+-- 
+2.43.0
+

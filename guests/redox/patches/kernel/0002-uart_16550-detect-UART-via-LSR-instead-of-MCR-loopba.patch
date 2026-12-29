@@ -1,0 +1,78 @@
+From 9d70d502f9fbe196bf0957daf98a60ba2450c566 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 17:39:19 +0000
+Subject: [PATCH 2/5] uart_16550: detect UART via LSR instead of MCR loopback
+ test
+
+AWS Nitro's emulated 16550 COM1 ignores MCR loopback (bit 4), causing
+the 0x55/0xAA loopback probe to transmit 'U' to the serial console,
+fail readback with 0x00, and leave COM1 disabled.
+
+Verify UART presence by checking LSR instead: unmapped ports return
+0xFF (standard x86) or 0x00 (Nitro), while a live 16550 reports THRE
+(bit 5) once idle.
+---
+ src/devices/uart_16550.rs | 42 +++++++++++++++++++--------------------
+ 1 file changed, 20 insertions(+), 22 deletions(-)
+
+diff --git a/src/devices/uart_16550.rs b/src/devices/uart_16550.rs
+index cc0a26c1..8bd78f1e 100644
+--- a/src/devices/uart_16550.rs
++++ b/src/devices/uart_16550.rs
+@@ -105,33 +105,31 @@ where
+             // Enable and clear FIFOs with 14-byte threshold
+             self.fifo_ctrl.write(0xC7.into());
+ 
+-            // IRQs enabled, RTS/DSR set
+-            self.modem_ctrl.write(0x0B.into());
+-
+-            // Enable loopback
+-            self.modem_ctrl.write(0x1E.into());
+-            // Perform loopback test with even/odd pattern
+-            for &byte in &[0x55, 0xAA] {
+-                // Write loopback byte
+-                self.data.write(byte.into());
+-
+-                // Wait for INPUT_FULL flag
+-                for _ in 0..1_000 {
+-                    if self.line_sts().contains(LineStsFlags::INPUT_FULL) {
+-                        break;
+-                    }
+-                }
++            // Enable DTR, RTS, OUT1, and OUT2, with loopback disabled.
++            self.modem_ctrl.write(0x0F.into());
+ 
+-                // Read loopback byte
+-                let loopback = self.data.read();
+-                if loopback != byte.into() {
++            // Verify a UART is present by checking LSR rather than relying on MCR
++            // loopback, which some virtualized 16550s (such as AWS Nitro) do not
++            // implement. Unmapped x86 I/O ports read as 0xFF (standard) or 0x00
++            // (Nitro), whereas a live 16550 reports THRE (bit 5) once idle.
++            let mut present = false;
++            for _ in 0..10_000 {
++                let lsr: u8 = (self.line_sts.read() & 0xFF.into())
++                    .try_into()
++                    .unwrap_or(0xFF);
++                if lsr == 0xFF {
+                     return Err(());
+                 }
++                if (lsr & LineStsFlags::OUTPUT_EMPTY.bits()) != 0 {
++                    present = true;
++                    break;
++                }
++            }
++            if !present {
++                return Err(());
+             }
+ 
+-            // Enable DTR, RTS, OUT1, and OUT2, disable loopback
+-            self.modem_ctrl.write(0x0F.into());
+-            // Enable receive interrupt
++            // Enable receive interrupt.
+             self.int_en.write(0x01.into());
+         }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,64 @@
+From ccc692a8987e52a59c17b72efcb6dd131b893b5d Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 17:47:21 +0000
+Subject: [PATCH 3/6] virtio: drop PCI class filter for modern non-transitional
+ VirtIO devices
+
+Per VirtIO 1.0 section 4.1.2.1, modern non-transitional VirtIO PCI
+device IDs (0x1AF4:0x1041 net, 0x1AF4:0x1042 blk) uniquely identify the
+device and are not required to carry legacy MassStorage or Network PCI
+class codes. AWS Nitro exposes them with unclassified class codes, so
+match modern VirtIO devices by vendor and device ID alone.
+---
+ drivers/initfs.toml                 | 15 +++------------
+ drivers/net/virtio-netd/config.toml |  4 ++--
+ 2 files changed, 5 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/initfs.toml b/drivers/initfs.toml
+index 7dc10000..b649fcd0 100644
+--- a/drivers/initfs.toml
++++ b/drivers/initfs.toml
+@@ -30,20 +30,11 @@ vendor = 0x1AF4
+ device = 0x1001
+ command = ["/scheme/initfs/lib/drivers/virtio-blkd"]
+ 
+-# QEMU with legacy disabled: same class and subclass, device 0x1040 + virtio type 2.
++# Non-transitional virtio-blk (device 0x1040 + virtio type 2).
++# Per VirtIO 1.0 section 4.1.2.1, modern devices need not carry a specific PCI
++# class or subclass (e.g. AWS Nitro uses an unclassified class code).
+ [[drivers]]
+ name = "virtio-blk"
+-class = 1
+-subclass = 0
+-vendor = 0x1AF4
+-device = 0x1042
+-command = ["/scheme/initfs/lib/drivers/virtio-blkd"]
+-
+-# Cloud Hypervisor non-transitional virtio-blk is class 01.80, device 0x1042.
+-[[drivers]]
+-name = "virtio-blk"
+-class = 1
+-subclass = 0x80
+ vendor = 0x1AF4
+ device = 0x1042
+ command = ["/scheme/initfs/lib/drivers/virtio-blkd"]
+diff --git a/drivers/net/virtio-netd/config.toml b/drivers/net/virtio-netd/config.toml
+index 91b621f8..d4b4e139 100644
+--- a/drivers/net/virtio-netd/config.toml
++++ b/drivers/net/virtio-netd/config.toml
+@@ -6,10 +6,10 @@ vendor = 0x1AF4
+ device = 0x1000
+ command = ["virtio-netd"]
+ 
+-# Cloud Hypervisor, and QEMU with legacy disabled: 0x1040 + virtio device type 1.
++# Non-transitional virtio-net (device 0x1040 + virtio type 1).
++# Per VirtIO 1.0 section 4.1.2.1, modern devices need not carry PCI class 0x02.
+ [[drivers]]
+ name = "virtio-net"
+-class = 0x02
+ vendor = 0x1AF4
+ device = 0x1041
+ command = ["virtio-netd"]
+-- 
+2.43.0
+

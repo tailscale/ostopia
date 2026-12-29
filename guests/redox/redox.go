@@ -60,6 +60,14 @@ const (
 	cisshdSHA256   = "f5d389b014a5adaa6ec347bd85651174e722f6ff7f10157c57ba2f11693329ac"
 	poweroffRef    = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-poweroff-v1"
 	poweroffSHA256 = "19aae73fa60276529a219acfdb28bfa434b17d845a020f2e261896b553468cdc"
+
+	// Prebuilt Redox kernel, initfs, pcid, virtio-netd, and virtio-netd.toml
+	// built from the 11-patch quilt in guests/redox/patches/{kernel,base}/
+	// (against kernel@6875d39e and base@9df92262) for modern VirtIO 1.0,
+	// MSI-X, MCFG multi-bus PCI, COM1 LSR probe, x2APIC MADT, and LAPIC timer.
+	nitroTarName   = "redox-nitro-v1.tar.zst"
+	nitroTarRef    = "ghcr.io/tailscale/ostopia/upstream-mirrors:redox-nitro-v1"
+	nitroTarSHA256 = "e109b22cdd21b1493c788310d32bff914931bfda5667917de4aa313cbafe1338"
 )
 
 //go:embed Dockerfile.inject
@@ -148,10 +156,11 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 	baseZST := filepath.Join(cacheDir, b.v.baseZST)
 	cisshdPath := filepath.Join(cacheDir, "cisshd")
 	poweroffPath := filepath.Join(cacheDir, "poweroff")
+	nitroTarPath := filepath.Join(cacheDir, nitroTarName)
 
 	qemubuild.RegisterLifecycle(bd, cfg, qemubuild.LifecycleSpec{
 		Spec:         b.v.spec,
-		RequiredBins: []string{"zstd", "docker"},
+		RequiredBins: []string{"zstd", "tar", "docker"},
 		Downloads: []ostopia.DownloadSpec{
 			{
 				Dest:   baseZST,
@@ -168,6 +177,11 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 				OCIRef: poweroffRef,
 				SHA256: poweroffSHA256,
 			},
+			{
+				Dest:   nitroTarPath,
+				OCIRef: nitroTarRef,
+				SHA256: nitroTarSHA256,
+			},
 		},
 		Manifest: ostopia.ManifestSpec{
 			Spec:       b.v.spec,
@@ -176,13 +190,13 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 		},
 		UploadFiles: []string{"disk.qcow2"},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildImage(ctx, tc, baseZST, cisshdPath, poweroffPath, filepath.Join(vd.Dir, "disk.qcow2"))
+			return buildImage(ctx, tc, baseZST, cisshdPath, poweroffPath, nitroTarPath, filepath.Join(vd.Dir, "disk.qcow2"))
 		},
 	})
 	return nil
 }
 
-func buildImage(ctx context.Context, tc *buildy.TargetContext, baseZST, cisshdPath, poweroffPath, outQCOW2 string) error {
+func buildImage(ctx context.Context, tc *buildy.TargetContext, baseZST, cisshdPath, poweroffPath, nitroTarPath, outQCOW2 string) error {
 	tmpDir, err := os.MkdirTemp("", "redox-build-*")
 	if err != nil {
 		return err
@@ -266,6 +280,31 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, baseZST, cisshdPa
 		"--write", "/work/" + filepath.Base(rawDisk), "/etc/shadow", "/work/" + filepath.Base(shadowPath)}
 	if err := tc.Command(ctx, "docker", args...); err != nil {
 		return fmt.Errorf("setting root password: %w", err)
+	}
+
+	// Extract and inject the Nitro/VirtIO 1.0/MSI-X kernel, initfs, pcid,
+	// virtio-netd, and virtio-netd.toml built from guests/redox/patches/.
+	nitroDir := filepath.Join(tmpDir, "nitro-artifacts")
+	if err := os.MkdirAll(nitroDir, 0o755); err != nil {
+		return err
+	}
+	tc.Logf("extracting %s...", filepath.Base(nitroTarPath))
+	if err := tc.Command(ctx, "tar", "--zstd", "-xf", nitroTarPath, "-C", nitroDir); err != nil {
+		return fmt.Errorf("extracting %s: %w", nitroTarPath, err)
+	}
+	for _, repl := range []struct{ guestPath, name string }{
+		{"/usr/lib/boot/kernel", "kernel"},
+		{"/usr/lib/boot/initfs", "initfs"},
+		{"/usr/bin/pcid", "pcid"},
+		{"/usr/lib/drivers/virtio-netd", "virtio-netd"},
+		{"/usr/lib/pcid.d/virtio-netd.toml", "virtio-netd.toml"},
+	} {
+		tc.Logf("replacing %s with patched Nitro artifact...", repl.guestPath)
+		wargs := []string{"run", "--rm", "-v", tmpDir + ":/work", tag,
+			"--write", "/work/" + filepath.Base(rawDisk), repl.guestPath, "/work/nitro-artifacts/" + repl.name}
+		if err := tc.Command(ctx, "docker", wargs...); err != nil {
+			return fmt.Errorf("replacing %s: %w", repl.guestPath, err)
+		}
 	}
 
 	tc.Logf("patching BIOS bootloader to auto-select the best video mode...")

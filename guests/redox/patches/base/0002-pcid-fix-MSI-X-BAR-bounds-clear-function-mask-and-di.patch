@@ -1,0 +1,92 @@
+From 078421021941669028f107cbb95f3c0a1cd32f84 Mon Sep 17 00:00:00 2001
+From: Brad Fitzpatrick <bradfitz@tailscale.com>
+Date: Tue, 29 Dec 2026 17:47:11 +0000
+Subject: [PATCH 2/6] pcid: fix MSI-X BAR bounds, clear function mask, and
+ disable INTx
+
+Fix the exclusive-range off-by-one when validating MSI-X table and PBA
+end offsets against the BAR size (offset + len == bar_size is valid).
+
+When enabling MSI-X, clear the MSI-X Function Mask bit and set PCI
+Command INTx Disable. When an MSI-X table with >= 2 entries is
+exhausted, share entry 1 instead of entry 0 so entry 0 remains dedicated
+to config-change interrupts.
+---
+ drivers/pcid/src/driver_handler.rs               |  4 ++++
+ drivers/pcid/src/driver_interface/irq_helpers.rs |  9 ++++++---
+ drivers/pcid/src/driver_interface/msi.rs         | 13 ++++++++-----
+ 3 files changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/pcid/src/driver_handler.rs b/drivers/pcid/src/driver_handler.rs
+index 476d5031..a22c9da7 100644
+--- a/drivers/pcid/src/driver_handler.rs
++++ b/drivers/pcid/src/driver_handler.rs
+@@ -124,6 +124,10 @@ impl<'a> DriverHandler<'a> {
+                                 )
+                             }
+                         };
++                        self.endpoint_header.update_command(self.pcie, |cmd| {
++                            cmd | pci_types::CommandRegister::INTERRUPT_DISABLE
++                        });
++                        capability.set_function_mask(false, self.pcie);
+                         capability.set_enabled(true, self.pcie);
+                         PcidClientResponse::FeatureEnabled(feature)
+                     }
+diff --git a/drivers/pcid/src/driver_interface/irq_helpers.rs b/drivers/pcid/src/driver_interface/irq_helpers.rs
+index 8c4a0b86..3aeca183 100644
+--- a/drivers/pcid/src/driver_interface/irq_helpers.rs
++++ b/drivers/pcid/src/driver_interface/irq_helpers.rs
+@@ -291,13 +291,16 @@ impl Msix {
+                 kind: InterruptVectorKind::MsiX { table_entry: entry },
+             }
+         } else {
+-            let irq_handle = self.handles[0]
++            // Share entry 1 when the table has at least 2 entries so that
++            // entry 0 remains dedicated to config-change interrupts.
++            let shared_idx = if self.handles.len() > 1 { 1 } else { 0 };
++            let irq_handle = self.handles[shared_idx]
+                 .try_clone()
+                 .expect("failed to clone MSI-X IRQ handle");
+-            let entry = self.mapped.table_entry_pointer(0);
++            let entry = self.mapped.table_entry_pointer(shared_idx);
+             InterruptVector {
+                 irq_handle,
+-                vector: 0,
++                vector: shared_idx as u16,
+                 kind: InterruptVectorKind::MsiX { table_entry: entry },
+             }
+         }
+diff --git a/drivers/pcid/src/driver_interface/msi.rs b/drivers/pcid/src/driver_interface/msi.rs
+index ff3c239b..27722d1a 100644
+--- a/drivers/pcid/src/driver_interface/msi.rs
++++ b/drivers/pcid/src/driver_interface/msi.rs
+@@ -85,10 +85,10 @@ impl MsixInfo {
+         let (_, pba_bar_size) = bars[self.pba_bar as usize].expect_mem();
+ 
+         // Ensure that the table and PBA are within the BAR.
+-
+-        if !(0..table_bar_size as u64)
+-            .contains(&(table_offset as u64 + u64::from(table_min_length)))
+-        {
++        let table_end = (table_offset as u64)
++            .checked_add(u64::from(table_min_length))
++            .expect("MSI-X table end overflow");
++        if table_end > table_bar_size as u64 {
+             panic!(
+                 "Table {:#x}:{:#x} outside of BAR with length {:#x}",
+                 table_offset,
+@@ -97,7 +97,10 @@ impl MsixInfo {
+             );
+         }
+ 
+-        if !(0..pba_bar_size as u64).contains(&(pba_offset as u64 + u64::from(pba_min_length))) {
++        let pba_end = (pba_offset as u64)
++            .checked_add(u64::from(pba_min_length))
++            .expect("MSI-X PBA end overflow");
++        if pba_end > pba_bar_size as u64 {
+             panic!(
+                 "PBA {:#x}:{:#x} outside of BAR with length {:#x}",
+                 pba_offset,
+-- 
+2.43.0
+
