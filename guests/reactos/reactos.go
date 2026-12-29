@@ -191,6 +191,8 @@ func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.
 		"-update", unattendPath, "/i386/unattend.inf",
 		"-update", filepath.Join(patchedDir, "registry.inf"), "/i386/registry.inf",
 		"-update", filepath.Join(patchedDir, "kdcom.dll"), "/i386/system32/kdcom.dll",
+		"-update", filepath.Join(patchedDir, "i8042prt.sys"), "/i386/system32/drivers/i8042prt.sys",
+		"-update", filepath.Join(patchedDir, "i8042prt.sys"), "/reactos/system32/drivers/i8042prt.sys",
 	); err != nil {
 		return fmt.Errorf("remastering unattended ISO: %w", err)
 	}
@@ -262,6 +264,7 @@ func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.
 		{filepath.Join(patchedDir, "netkvm.sys"), "::/ReactOS/system32/drivers/netkvm.sys"},
 		{filepath.Join(patchedDir, "netkvm.sys"), "::/ReactOS/netkvm-msix.sys"},
 		{filepath.Join(patchedDir, "vgapnp.sys"), "::/ReactOS/system32/drivers/vgapnp.sys"},
+		{filepath.Join(patchedDir, "i8042prt.sys"), "::/ReactOS/system32/drivers/i8042prt.sys"},
 		{filepath.Join(patchedDir, "api-ms-win-core-realtime-l1-1-1.dll"), "::/ReactOS/system32/api-ms-win-core-realtime-l1-1-1.dll"},
 		{cisshdPath, "::/ReactOS/system32/cisshd.exe"},
 		{stage2CmdPath, "::/ReactOS/stage2-late.cmd"},
@@ -400,6 +403,7 @@ func ensurePatchedReactOS386(ctx context.Context, tc *buildy.TargetContext, patc
 		"ndis.sys",
 		"netkvm.sys",
 		"vgapnp.sys",
+		"i8042prt.sys",
 		"registry.inf",
 		"api-ms-win-core-realtime-l1-1-1.dll",
 	}
@@ -467,7 +471,7 @@ cmake -G Ninja /src \
   -DARCH=i386 \
   -DCMAKE_TOOLCHAIN_FILE=/src/toolchain-gcc.cmake \
   -DCMAKE_C_FLAGS="-Wno-incompatible-pointer-types"
-ninja -j$(nproc) uefildr ntoskrnl halaacpi kdcom storport ndis netkvm vgapnp boot/bootdata/SETUPREG.HIV
+ninja -j$(nproc) uefildr ntoskrnl halaacpi kdcom storport ndis netkvm vgapnp i8042prt boot/bootdata/SETUPREG.HIV
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-stack-protector -mno-red-zone -mno-sse -mabi=ms -nostdlib \
   -Wl,--subsystem,10 -Wl,-e,efi_main \
   -Wl,--section-alignment,0x1000 -Wl,--file-alignment,0x200 \
@@ -476,7 +480,8 @@ x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-stack-protector -mno-red-zone -mn
 i686-w64-mingw32-gcc -O2 -shared -nostdlib /work/realtime_shim.c -o /out/api-ms-win-core-realtime-l1-1-1.dll -Wl,--entry=0 -Wl,--kill-at
 for f in ntoskrnl/ntoskrnl.exe hal/halx86/halaacpi.dll drivers/base/kdrosdbg/kdcom.dll \
          drivers/storage/port/storport/storport.sys drivers/network/ndis/ndis.sys \
-         drivers/network/dd/netkvm/netkvm.sys win32ss/drivers/miniport/vbe/vgapnp.sys; do
+         drivers/network/dd/netkvm/netkvm.sys win32ss/drivers/miniport/vbe/vgapnp.sys \
+         drivers/input/i8042prt/i8042prt.sys; do
   i686-w64-mingw32-strip --strip-debug "/out/$f"
 done
 `, reactosGitRepo, reactosGitCommit)
@@ -498,6 +503,7 @@ done
 		"ndis.sys":                           filepath.Join(outDir, "drivers", "network", "ndis", "ndis.sys"),
 		"netkvm.sys":                         filepath.Join(outDir, "drivers", "network", "dd", "netkvm", "netkvm.sys"),
 		"vgapnp.sys":                         filepath.Join(outDir, "win32ss", "drivers", "miniport", "vbe", "vgapnp.sys"),
+		"i8042prt.sys":                       filepath.Join(outDir, "drivers", "input", "i8042prt", "i8042prt.sys"),
 		"registry.inf":                       filepath.Join(outDir, "boot", "bootdata", "registry.inf"),
 		"api-ms-win-core-realtime-l1-1-1.dll": filepath.Join(outDir, "api-ms-win-core-realtime-l1-1-1.dll"),
 	}
