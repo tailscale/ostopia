@@ -1,0 +1,160 @@
+name: Build PureDarwin arm64 Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: PureDarwin Git repository URL (defaults to pureDarwinRepo in guests/xnulinux/xnulinux.go)
+        required: false
+        type: string
+      rev:
+        description: PureDarwin Git commit SHA (defaults to pureDarwinRev in guests/xnulinux/xnulinux.go)
+        required: false
+        type: string
+      force:
+        description: Rebuild and overwrite the GHCR tag even if it already exists
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      repo:
+        required: false
+        type: string
+      rev:
+        required: false
+        type: string
+      force:
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-puredarwin-${{ inputs.rev || 'pinned' }}
+  cancel-in-progress: false
+
+jobs:
+  build-puredarwin:
+    name: Build PureDarwin arm64 root image (x86_64 Nix)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve PureDarwin revision and check GHCR
+        id: check
+        env:
+          INPUT_REPO: ${{ inputs.repo }}
+          INPUT_REV: ${{ inputs.rev }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          REPO="${INPUT_REPO}"
+          if [ -z "$REPO" ]; then
+            REPO="$(sed -n 's/^[[:space:]]*pureDarwinRepo[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' guests/xnulinux/xnulinux.go)"
+          fi
+          REV="${INPUT_REV}"
+          if [ -z "$REV" ]; then
+            REV="$(sed -n 's/^[[:space:]]*pureDarwinRev[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' guests/xnulinux/xnulinux.go)"
+          fi
+          if [ -z "$REPO" ] || [ -z "$REV" ]; then
+            echo "::error::Failed to resolve pureDarwinRepo or pureDarwinRev from guests/xnulinux/xnulinux.go"
+            exit 1
+          fi
+          SHORT_REV="${REV:0:12}"
+          OWNER="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          TAG="puredarwin-arm64-virt-minimal-${SHORT_REV}"
+          REF="ghcr.io/${OWNER}/ostopia/upstream-mirrors:${TAG}"
+
+          echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
+          echo "rev=${REV}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
+
+          EXISTS="false"
+          if [ "${INPUT_FORCE}" != "true" ]; then
+            TOKEN="$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:${OWNER}/ostopia/upstream-mirrors:pull" | jq -r .token)"
+            STATUS="$(curl -sS -o /dev/null -w '%{http_code}' \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+              "https://ghcr.io/v2/${OWNER}/ostopia/upstream-mirrors/manifests/${TAG}")"
+            echo "GHCR manifest check for ${REF}: HTTP ${STATUS}"
+            if [ "${STATUS}" = "200" ]; then
+              EXISTS="true"
+            fi
+          fi
+          echo "exists=${EXISTS}" >> "$GITHUB_OUTPUT"
+
+          if [ "${EXISTS}" = "true" ]; then
+            {
+              echo "## PureDarwin arm64 image already cached on GHCR"
+              echo ""
+              echo "- Ref: \`${REF}\`"
+              echo "- Source: \`${REPO}\` @ \`${REV}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Free runner disk space for Nix build
+        if: ${{ steps.check.outputs.exists != 'true' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc || true
+          df -h /
+
+      - name: Install Nix
+        if: ${{ steps.check.outputs.exists != 'true' }}
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      - name: Build PureDarwin arm64 minimal image with Nix
+        if: ${{ steps.check.outputs.exists != 'true' }}
+        run: |
+          set -euo pipefail
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq zstd
+          fi
+          FLAKE="git+${{ steps.check.outputs.repo }}?submodules=1&rev=${{ steps.check.outputs.rev }}#image-arm64-virt-minimal"
+          echo "Building ${FLAKE}..."
+          nix build --print-build-logs "${FLAKE}" -o puredarwin-result
+          ls -lh puredarwin-result/puredarwin-arm64-virt-minimal.img
+          zstd -T0 -19 -o puredarwin-arm64-virt-minimal.img.zst puredarwin-result/puredarwin-arm64-virt-minimal.img
+          ls -lh puredarwin-arm64-virt-minimal.img.zst
+          sha256sum puredarwin-arm64-virt-minimal.img.zst
+
+      - name: Set up Go
+        if: ${{ steps.check.outputs.exists != 'true' }}
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build OStopia CLI
+        if: ${{ steps.check.outputs.exists != 'true' }}
+        run: go build -o ./ostopia-cli ./cmd/ostopia
+
+      - name: Publish PureDarwin image to GHCR
+        if: ${{ steps.check.outputs.exists != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          ./ostopia-cli oci push-file \
+            --source-url="https://github.com/${{ github.repository }}" \
+            puredarwin-arm64-virt-minimal.img.zst \
+            "${{ steps.check.outputs.ref }}"
+          SHA="$(sha256sum puredarwin-arm64-virt-minimal.img.zst | awk '{print $1}')"
+          SIZE="$(stat -c '%s' puredarwin-arm64-virt-minimal.img.zst)"
+          {
+            echo "## Published PureDarwin arm64 image"
+            echo ""
+            echo "- Ref: \`${{ steps.check.outputs.ref }}\`"
+            echo "- Source: \`${{ steps.check.outputs.repo }}\` @ \`${{ steps.check.outputs.rev }}\`"
+            echo "- Compressed size: \`${SIZE}\` bytes"
+            echo "- SHA-256: \`${SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

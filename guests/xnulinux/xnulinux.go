@@ -40,18 +40,26 @@ const (
 
 	// Pinned open-source AFK-surf/xnulinux repo and v2026.12.4 release kit
 	// (only apple-kc-kit/kc-free.bin is extracted from the kit).
-	xnulinuxRepo      = "https://github.com/AFK-surf/xnulinux.git"
-	xnulinuxCommit    = "36c781aa1925d11e21da14d934e26f8cf36520c0"
-	kcKitName         = "apple-kc-kit.tar.gz"
-	kcKitURL          = "https://github.com/AFK-surf/xnulinux/releases/download/v2026.12.4/" + kcKitName
-	kcKitSHA256       = "6261ee36d65c7cbf97e28099f602314b34cc2aadab2cc9ab094d565e77eef6ab"
-	defaultNixPDImage = "/nix/store/z8fk90g6sfjh5xz3krpgs34jcfpk0m6c-puredarwin-image-0.1/puredarwin-arm64-virt-minimal.img"
+	xnulinuxRepo   = "https://github.com/AFK-surf/xnulinux.git"
+	xnulinuxCommit = "36c781aa1925d11e21da14d934e26f8cf36520c0"
+	kcKitName      = "apple-kc-kit.tar.gz"
+	kcKitURL       = "https://github.com/AFK-surf/xnulinux/releases/download/v2026.12.4/" + kcKitName
+	kcKitSHA256    = "6261ee36d65c7cbf97e28099f602314b34cc2aadab2cc9ab094d565e77eef6ab"
+
+	// Pinned open-source AFK-surf/PureDarwin commit whose arm64 minimal root
+	// image is built on x86_64-linux by .github/workflows/build-puredarwin.yml
+	// and published to ghcr.io/tailscale/ostopia/upstream-mirrors.
+	pureDarwinRepo = "https://github.com/AFK-surf/PureDarwin"
+	pureDarwinRev  = "b3b4b2812fdd1c5c251dc3089b5a1a9e00d29970"
 
 	guestUser     = "darwin"
 	guestPassword = "admin"
 )
 
-var spec = image.Spec{OS: "xnulinux", Version: xnulinuxVersion, Arch: "arm64"}
+var (
+	spec             = image.Spec{OS: "xnulinux", Version: xnulinuxVersion, Arch: "arm64"}
+	pureDarwinZSTRef = "ghcr.io/tailscale/ostopia/upstream-mirrors:puredarwin-arm64-virt-minimal-" + pureDarwinRev[:12]
+)
 
 type builder struct{}
 
@@ -70,21 +78,31 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	ubuntuImg := filepath.Join(cfg.CacheRoot, "ubuntu-desktop-image", "26.04", ubuntuImageName)
 	kcKitPath := filepath.Join(cfg.CacheRoot, "xnulinux", "v2026.12.4", kcKitName)
 
+	downloads := []ostopia.DownloadSpec{
+		{
+			Dest:   ubuntuImg,
+			URL:    ubuntuImageURL,
+			SHA256: ubuntuImageSHA256,
+		},
+		{
+			Dest:   kcKitPath,
+			URL:    kcKitURL,
+			SHA256: kcKitSHA256,
+		},
+	}
+	pdZSTPath := ""
+	if cfg.ExtraOr("puredarwin-img", "") == "" {
+		pdZSTPath = filepath.Join(cfg.CacheRoot, "xnulinux", "puredarwin-arm64-virt-minimal-"+pureDarwinRev[:12]+".img.zst")
+		downloads = append(downloads, ostopia.DownloadSpec{
+			Dest:   pdZSTPath,
+			OCIRef: pureDarwinZSTRef,
+		})
+	}
+
 	qemubuild.RegisterLifecycle(b, cfg, qemubuild.LifecycleSpec{
 		Spec:         spec,
-		RequiredBins: []string{"git", "tar", "go"},
-		Downloads: []ostopia.DownloadSpec{
-			{
-				Dest:   ubuntuImg,
-				URL:    ubuntuImageURL,
-				SHA256: ubuntuImageSHA256,
-			},
-			{
-				Dest:   kcKitPath,
-				URL:    kcKitURL,
-				SHA256: kcKitSHA256,
-			},
-		},
+		RequiredBins: []string{"git", "tar", "go", "zstd"},
+		Downloads:    downloads,
 		Manifest: ostopia.ManifestSpec{
 			Spec:       spec,
 			Hypervisor: image.HypervisorQEMU,
@@ -92,42 +110,41 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		},
 		UploadFiles: []string{"disk.qcow2"},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildXNULinux(ctx, tc, cfg, ubuntuImg, kcKitPath, filepath.Join(vd.Dir, "disk.qcow2"))
+			return buildXNULinux(ctx, tc, cfg, ubuntuImg, kcKitPath, pdZSTPath, filepath.Join(vd.Dir, "disk.qcow2"))
 		},
 	})
 	return nil
 }
 
-func findPureDarwinImage(cfg ostopia.Config) (string, error) {
-	if p := cfg.ExtraOr("puredarwin-img", ""); p != "" {
-		if _, err := os.Stat(p); err != nil {
-			return "", fmt.Errorf("puredarwin-img %q: %w", p, err)
-		}
-		return p, nil
-	}
-	candidates := []string{
-		filepath.Join(cfg.CacheRoot, "xnulinux", "puredarwin-arm64-virt-minimal.img"),
-		defaultNixPDImage,
-	}
-	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("PureDarwin arm64 image not found (checked %v; build AFK-surf/PureDarwin@b3b4b2812fdd#image-arm64-virt-minimal or pass --extra=puredarwin-img=...)", candidates)
-}
-
-func buildXNULinux(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, ubuntuImg, kcKitPath, outQCOW2 string) error {
-	pdImg, err := findPureDarwinImage(cfg)
-	if err != nil {
-		return err
-	}
-
+func buildXNULinux(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, ubuntuImg, kcKitPath, pdZSTPath, outQCOW2 string) error {
 	tmpDir, err := os.MkdirTemp("", "xnulinux-build-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmpDir)
+
+	// Resolve the PureDarwin arm64 disk image from --extra=puredarwin-img or
+	// decompress the cached zstd-compressed OCI mirror artifact into tmpDir.
+	pdImg := cfg.ExtraOr("puredarwin-img", "")
+	if pdImg != "" {
+		if _, err := os.Stat(pdImg); err != nil {
+			return fmt.Errorf("puredarwin-img %q: %w", pdImg, err)
+		}
+		if strings.HasSuffix(pdImg, ".zst") {
+			rawPD := filepath.Join(tmpDir, "puredarwin-arm64-virt-minimal.img")
+			tc.Logf("decompressing %s...", filepath.Base(pdImg))
+			if err := tc.Command(ctx, "zstd", "-d", "-o", rawPD, pdImg); err != nil {
+				return fmt.Errorf("decompressing %s: %w", pdImg, err)
+			}
+			pdImg = rawPD
+		}
+	} else {
+		pdImg = filepath.Join(tmpDir, "puredarwin-arm64-virt-minimal.img")
+		tc.Logf("decompressing %s...", filepath.Base(pdZSTPath))
+		if err := tc.Command(ctx, "zstd", "-d", "-o", pdImg, pdZSTPath); err != nil {
+			return fmt.Errorf("decompressing %s: %w", pdZSTPath, err)
+		}
+	}
 
 	diskSize := cfg.ExtraOr("disk-size", "16G")
 	ramMB := cfg.ExtraOr("ram", "6144")
