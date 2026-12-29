@@ -176,19 +176,19 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 		}, true
 	case "dragonfly":
 		return Profile{
-			SSHUser:           "dragonfly",
-			SSHPassword:       "admin",
-			PoweroffCmd:       "sudo halt -p",
-			RAMMB:             2048,
-			CPUs:              2,
-			SmokeCmds:         []string{"uname -a", "df -h /", "git --version", "sudo true"},
-			Backends:          []Backend{BackendQEMU, BackendTHVKVM},
-			QEMUBoot:          BootBIOS,
-			THVKVMBoot:        BootBIOS,
-			DiskBus:           DiskVirtioBlk,
-			NICModel:          NICVirtioNet,
-			THVPlatform:       "virtio_transitional=on",
-			NitroSandboxError: "DragonFly 6.4.2 vtblk only supports legacy VirtIO PCI (0x1001), not Nitro modern VirtIO 1.0 (0x1042)",
+			SSHUser:      "dragonfly",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "sudo halt -p",
+			RAMMB:        2048,
+			CPUs:         2,
+			SmokeCmds:    []string{"uname -a", "df -h /", "git --version", "sudo true"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootBIOS,
+			THVKVMBoot:   BootBIOS,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			NitroSandbox: true,
 		}, true
 	case "netbsd":
 		return Profile{

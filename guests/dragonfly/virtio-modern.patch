@@ -1,0 +1,1339 @@
+diff --git a/sys/dev/virtual/virtio/net/if_vtnet.c b/sys/dev/virtual/virtio/net/if_vtnet.c
+index 4151c0a9..4a9f0261 100644
+--- a/sys/dev/virtual/virtio/net/if_vtnet.c
++++ b/sys/dev/virtual/virtio/net/if_vtnet.c
+@@ -290,6 +290,13 @@ vtnet_attach(device_t dev)
+ 	if (virtio_with_feature(dev, VIRTIO_NET_F_MRG_RXBUF)) {
+ 		sc->vtnet_flags |= VTNET_FLAG_MRG_RXBUFS;
+ 		sc->vtnet_hdr_size = sizeof(struct virtio_net_hdr_mrg_rxbuf);
++	} else if (virtio_with_feature(dev, VIRTIO_F_VERSION_1)) {
++		/*
++		 * Per VirtIO 1.0 section 5.1.6.1, the 12-byte header with
++		 * num_buffers is used unconditionally even when mergeable
++		 * receive buffers are not negotiated.
++		 */
++		sc->vtnet_hdr_size = sizeof(struct virtio_net_hdr_mrg_rxbuf);
+ 	} else {
+ 		sc->vtnet_hdr_size = sizeof(struct virtio_net_hdr);
+ 	}
+@@ -591,6 +598,7 @@ vtnet_alloc_intrs(struct vtnet_softc *sc)
+ 		/* We can use a maximum of 3 interrupt vectors. */
+ 		intrcount = imin(intrcount, 3);
+ 	} else {
++		use_config = 0;
+ 		/* We can use a maximum of 2 interrupt vectors. */
+ 		intrcount = imin(intrcount, 2);
+ 	}
+@@ -859,7 +867,12 @@ vtnet_set_hwaddr(struct vtnet_softc *sc)
+ 	    (sc->vtnet_flags & VTNET_FLAG_CTRL_RX)) {
+ 		if (vtnet_ctrl_mac_cmd(sc, sc->vtnet_hwaddr) != 0)
+ 			device_printf(dev, "unable to set MAC address\n");
+-	} else if (sc->vtnet_flags & VTNET_FLAG_MAC) {
++	} else if ((sc->vtnet_flags & VTNET_FLAG_MAC) &&
++	    !virtio_with_feature(dev, VIRTIO_F_VERSION_1)) {
++		/*
++		 * Device configuration fields are read-only in VirtIO 1.0, so
++		 * only write the MAC address to config space on legacy devices.
++		 */
+ 		virtio_write_device_config(dev,
+ 		    offsetof(struct virtio_net_config, mac),
+ 		    sc->vtnet_hwaddr, ETHER_ADDR_LEN);
+@@ -1714,10 +1727,12 @@ vtnet_rxeof(struct vtnet_softc *sc, int count, int *rx_npktsp)
+ 			nbufs = 1;
+ 			adjsz = sizeof(struct vtnet_rx_header);
+ 			/*
+-			 * Account for our pad between the header and
+-			 * the actual start of the frame.
++			 * Account for any pad between the VirtIO header and
++			 * the actual start of the frame. On VirtIO 1.0, the
++			 * 12-byte header fills vtnet_rx_header with no pad.
+ 			 */
+-			len += VTNET_RX_HEADER_PAD;
++			len += sizeof(struct vtnet_rx_header) -
++			    sc->vtnet_hdr_size;
+ 		} else {
+ 			mhdr = mtod(m, struct virtio_net_hdr_mrg_rxbuf *);
+ 			nbufs = mhdr->num_buffers;
+@@ -2319,6 +2334,12 @@ vtnet_init(void *xsc)
+ 		return;
+ 	}
+ 
++	/*
++	 * Set DRIVER_OK before sending control commands or populating and
++	 * notifying the Rx virtqueue, as required by VirtIO 1.0 section 3.1.1.
++	 */
++	virtio_reinit_complete(dev);
++
+ 	/* Update host with assigned MAC address. */
+ 	bcopy(IF_LLADDR(ifp), sc->vtnet_hwaddr, ETHER_ADDR_LEN);
+ 	vtnet_set_hwaddr(sc);
+@@ -2363,8 +2384,6 @@ vtnet_init(void *xsc)
+ 	ifq_clr_oactive(&ifp->if_snd);
+ 	ifsq_watchdog_start(&sc->vtnet_tx_watchdog);
+ 
+-	virtio_reinit_complete(dev);
+-
+ 	vtnet_update_link_status(sc);
+ }
+ 
+diff --git a/sys/dev/virtual/virtio/net/if_vtnetvar.h b/sys/dev/virtual/virtio/net/if_vtnetvar.h
+index 9afd440e..84cb49c2 100644
+--- a/sys/dev/virtual/virtio/net/if_vtnetvar.h
++++ b/sys/dev/virtual/virtio/net/if_vtnetvar.h
+@@ -237,10 +237,12 @@ struct vtnet_mac_filter {
+ 
+ /*
+  * Assert we can receive and transmit the maximum with regular
+- * size clusters.
++ * size clusters, and that vtnet_rx_header can hold a VirtIO 1.0 header.
+  */
+ CTASSERT(((VTNET_MAX_RX_SEGS - 1) * MCLBYTES) >= VTNET_MAX_RX_SIZE);
+ CTASSERT(((VTNET_MAX_TX_SEGS - 1) * MCLBYTES) >= VTNET_MAX_MTU);
++CTASSERT(sizeof(struct vtnet_rx_header) >=
++    sizeof(struct virtio_net_hdr_mrg_rxbuf));
+ 
+ /*
+  * Determine how many mbufs are in each receive buffer. For LRO without
+diff --git a/sys/dev/virtual/virtio/pci/virtio_pci.c b/sys/dev/virtual/virtio/pci/virtio_pci.c
+index 2ff67c17..d6a9ae17 100644
+--- a/sys/dev/virtual/virtio/pci/virtio_pci.c
++++ b/sys/dev/virtual/virtio/pci/virtio_pci.c
+@@ -56,14 +56,53 @@ struct vqentry {
+ 
+ TAILQ_HEAD(vqirq_list, vqentry);
+ 
++#define VIRTIO_PCI_MAX_BARS	6
++
++struct vtpci_bar {
++	struct resource	*res;
++	int		 type;
++	int		 rid;
++};
++
++struct vtpci_region {
++	struct resource	*res;
++	bus_size_t	 offset;
++	bus_size_t	 length;
++};
++
++struct vtpci_cap_loc {
++	int		 present;
++	int		 bar;
++	int		 bar_type;
++	uint32_t	 offset;
++	uint32_t	 length;
++};
++
++struct vtpci_caps {
++	struct vtpci_cap_loc	common;
++	struct vtpci_cap_loc	notify;
++	struct vtpci_cap_loc	isr;
++	struct vtpci_cap_loc	device;
++	uint32_t		notify_mult;
++};
++
+ struct vtpci_softc {
+ 	device_t			 vtpci_dev;
++	struct vtpci_bar		 vtpci_bars[VIRTIO_PCI_MAX_BARS];
+ 	struct resource			*vtpci_res;
+ 	struct resource			*vtpci_msix_res;
++	struct vtpci_region		 vtpci_common_cfg;
++	struct vtpci_region		 vtpci_notify_cfg;
++	struct vtpci_region		 vtpci_isr_cfg;
++	struct vtpci_region		 vtpci_dev_cfg;
++	uint32_t			 vtpci_notify_mult;
++	uint16_t			 vtpci_devtype;
+ 	uint64_t			 vtpci_features;
+ 	uint32_t			 vtpci_flags;
+ #define VIRTIO_PCI_FLAG_MSI		 0x0001
+ #define VIRTIO_PCI_FLAG_MSIX		 0x0010
++#define VIRTIO_PCI_FLAG_MODERN		 0x0020
++#define VIRTIO_PCI_FLAG_FEATURES_OK	 0x0040
+ 
+ 	device_t			 vtpci_child_dev;
+ 	struct virtio_feature_desc	*vtpci_child_feat_desc;
+@@ -85,6 +124,7 @@ struct vtpci_softc {
+ 
+ 		/* Index into vtpci_intr_res[] below. -1 if no IRQ assigned. */
+ 		int		  ires_idx;
++		bus_size_t	  notify_off;
+ 	} vtpci_vqx[VIRTIO_MAX_VIRTQUEUES];
+ 
+ 	/*
+@@ -101,6 +141,7 @@ struct vtpci_softc {
+ 		struct vtpci_softc *ires_sc;
+ 		struct resource	*irq;
+ 		int		 rid;
++		uint16_t	 msix_vec;
+ 		void		*intrhand;
+ 		struct vqirq_list ls;
+ 	} vtpci_intr_res[1 + VIRTIO_MAX_VIRTQUEUES];
+@@ -139,6 +180,19 @@ static void	vtpci_set_status(device_t, uint8_t);
+ static void	vtpci_read_dev_config(device_t, bus_size_t, void *, int);
+ static void	vtpci_write_dev_config(device_t, bus_size_t, void *, int);
+ 
++static int	vtpci_device_type(device_t, uint16_t *, int *);
++static int	vtpci_find_caps(device_t, struct vtpci_caps *);
++static struct resource *vtpci_alloc_bar(struct vtpci_softc *, int, int);
++static void	vtpci_release_bars(struct vtpci_softc *);
++static int	vtpci_map_region(struct vtpci_softc *,
++		    const struct vtpci_cap_loc *, struct vtpci_region *);
++static int	vtpci_map_modern_caps(struct vtpci_softc *,
++		    const struct vtpci_caps *);
++static int	vtpci_finalize_features(struct vtpci_softc *);
++static void	vtpci_select_virtqueue(struct vtpci_softc *, uint16_t);
++static int	vtpci_setup_modern_vq(struct vtpci_softc *, int,
++		    struct vtpci_virtqueue *);
++
+ static void	vtpci_describe_features(struct vtpci_softc *, const char *,
+ 		    uint64_t);
+ static void	vtpci_probe_and_attach_child(struct vtpci_softc *);
+@@ -154,7 +208,7 @@ static void	vtpci_legacy_intr(void *);
+ static void	vtpci_msix_intr(void *);
+ 
+ /*
+- * I/O port read/write wrappers.
++ * Legacy BAR 0 I/O port read/write wrappers.
+  */
+ #define vtpci_read_config_1(sc, o)	bus_read_1((sc)->vtpci_res, (o))
+ #define vtpci_read_config_2(sc, o)	bus_read_2((sc)->vtpci_res, (o))
+@@ -163,9 +217,35 @@ static void	vtpci_msix_intr(void *);
+ #define vtpci_write_config_2(sc, o, v)	bus_write_2((sc)->vtpci_res, (o), (v))
+ #define vtpci_write_config_4(sc, o, v)	bus_write_4((sc)->vtpci_res, (o), (v))
+ 
++/*
++ * Modern VirtIO 1.0 common configuration read/write wrappers.
++ */
++#define vtpci_is_modern(sc) \
++	(((sc)->vtpci_flags & VIRTIO_PCI_FLAG_MODERN) != 0)
++#define vtpci_common_read_1(sc, o) \
++	bus_read_1((sc)->vtpci_common_cfg.res, \
++	    (sc)->vtpci_common_cfg.offset + (o))
++#define vtpci_common_read_2(sc, o) \
++	bus_read_2((sc)->vtpci_common_cfg.res, \
++	    (sc)->vtpci_common_cfg.offset + (o))
++#define vtpci_common_read_4(sc, o) \
++	bus_read_4((sc)->vtpci_common_cfg.res, \
++	    (sc)->vtpci_common_cfg.offset + (o))
++#define vtpci_common_write_1(sc, o, v) \
++	bus_write_1((sc)->vtpci_common_cfg.res, \
++	    (sc)->vtpci_common_cfg.offset + (o), (v))
++#define vtpci_common_write_2(sc, o, v) \
++	bus_write_2((sc)->vtpci_common_cfg.res, \
++	    (sc)->vtpci_common_cfg.offset + (o), (v))
++#define vtpci_common_write_4(sc, o, v) \
++	bus_write_4((sc)->vtpci_common_cfg.res, \
++	    (sc)->vtpci_common_cfg.offset + (o), (v))
++
+ /* Tunables. */
+ static int vtpci_disable_msix = 0;
+ TUNABLE_INT("hw.virtio.pci.disable_msix", &vtpci_disable_msix);
++static int vtpci_disable_modern = 0;
++TUNABLE_INT("hw.virtio.pci.disable_modern", &vtpci_disable_modern);
+ 
+ static device_method_t vtpci_methods[] = {
+ 	/* Device interface. */
+@@ -217,22 +297,276 @@ MODULE_DEPEND(virtio_pci, pci, 1, 1, 1);
+ MODULE_DEPEND(virtio_pci, virtio, 1, 1, 1);
+ 
+ static int
+-vtpci_probe(device_t dev)
++vtpci_device_type(device_t dev, uint16_t *devtype, int *modern_only)
+ {
+-	char desc[36];
+-	const char *name;
++	uint16_t devid;
++	uint8_t revid;
+ 
+ 	if (pci_get_vendor(dev) != VIRTIO_PCI_VENDORID)
+ 		return (ENXIO);
+ 
+-	if (pci_get_device(dev) < VIRTIO_PCI_DEVICEID_MIN ||
+-	    pci_get_device(dev) > VIRTIO_PCI_DEVICEID_MAX)
++	devid = pci_get_device(dev);
++	revid = pci_get_revid(dev);
++
++	if (devid >= VIRTIO_PCI_DEVICEID_MIN &&
++	    devid <= VIRTIO_PCI_DEVICEID_MAX) {
++		if (revid != VIRTIO_PCI_ABI_VERSION)
++			return (ENXIO);
++		*devtype = pci_get_subdevice(dev);
++		*modern_only = 0;
++		return (0);
++	}
++
++	if (devid >= VIRTIO_PCI_DEVICEID_MODERN_MIN &&
++	    devid <= VIRTIO_PCI_DEVICEID_MODERN_MAX) {
++		if (revid < VIRTIO_PCI_MODERN_ABI_VERSION)
++			return (ENXIO);
++		/*
++		 * Per VirtIO 1.0 section 4.1.2.1, non-transitional devices
++		 * derive their VirtIO device ID from the PCI device ID and
++		 * do not require a specific PCI subsystem vendor ID.
++		 */
++		*devtype = devid - VIRTIO_PCI_DEVICEID_MODERN_MIN;
++		*modern_only = 1;
++		return (0);
++	}
++
++	return (ENXIO);
++}
++
++static int
++vtpci_find_caps(device_t dev, struct vtpci_caps *caps)
++{
++	uint32_t status, barval, offset, length;
++	uint8_t hdrtype, ptr, next, cap_id, cap_len, cfg_type, bar;
++	int bar_type, iter;
++
++	bzero(caps, sizeof(*caps));
++
++	status = pci_read_config(dev, PCIR_STATUS, 2);
++	if ((status & PCIM_STATUS_CAPPRESENT) == 0)
++		return (ENOENT);
++
++	hdrtype = pci_read_config(dev, PCIR_HDRTYPE, 1) & PCIM_HDRTYPE;
++	switch (hdrtype) {
++	case 0:
++	case 1:
++		ptr = pci_read_config(dev, PCIR_CAP_PTR, 1);
++		break;
++	case 2:
++		ptr = pci_read_config(dev, PCIR_CAP_PTR_2, 1);
++		break;
++	default:
++		return (ENOENT);
++	}
++	ptr &= ~3;
++
++	/*
++	 * Walk the PCI capability list looking for VirtIO vendor-specific
++	 * capabilities. Bound the iteration count to guard against cyclic
++	 * capability lists in malformed PCI configuration space.
++	 */
++	for (iter = 0; iter < 48 && ptr >= 0x40; iter++, ptr = next) {
++		cap_id = pci_read_config(dev, ptr + PCICAP_ID, 1);
++		next = pci_read_config(dev, ptr + PCICAP_NEXTPTR, 1) & ~3;
++
++		if (cap_id != PCIY_VENDOR)
++			continue;
++
++		cap_len = pci_read_config(dev, ptr + VIRTIO_PCI_CAP_LEN, 1);
++		if (cap_len < VIRTIO_PCI_CAP_SIZE)
++			continue;
++
++		cfg_type = pci_read_config(dev,
++		    ptr + VIRTIO_PCI_CAP_CFG_TYPE, 1);
++		bar = pci_read_config(dev, ptr + VIRTIO_PCI_CAP_BAR, 1);
++		if (bar >= VIRTIO_PCI_MAX_BARS)
++			continue;
++
++		offset = pci_read_config(dev, ptr + VIRTIO_PCI_CAP_OFFSET, 4);
++		length = pci_read_config(dev, ptr + VIRTIO_PCI_CAP_LENGTH, 4);
++		if (length == 0)
++			continue;
++
++		barval = pci_read_config(dev, PCIR_BAR(bar), 4);
++		bar_type = PCI_BAR_IO(barval) ? SYS_RES_IOPORT : SYS_RES_MEMORY;
++
++		switch (cfg_type) {
++		case VIRTIO_PCI_CAP_COMMON_CFG:
++			if (!caps->common.present &&
++			    length >= VIRTIO_PCI_COMMON_SIZE &&
++			    (offset & 3) == 0) {
++				caps->common.present = 1;
++				caps->common.bar = bar;
++				caps->common.bar_type = bar_type;
++				caps->common.offset = offset;
++				caps->common.length = length;
++			}
++			break;
++		case VIRTIO_PCI_CAP_NOTIFY_CFG:
++			if (!caps->notify.present &&
++			    cap_len >= VIRTIO_PCI_NOTIFY_CAP_SIZE &&
++			    length >= sizeof(uint16_t) &&
++			    (offset & 1) == 0) {
++				caps->notify.present = 1;
++				caps->notify.bar = bar;
++				caps->notify.bar_type = bar_type;
++				caps->notify.offset = offset;
++				caps->notify.length = length;
++				caps->notify_mult = pci_read_config(dev,
++				    ptr + VIRTIO_PCI_NOTIFY_CAP_MULT, 4);
++			}
++			break;
++		case VIRTIO_PCI_CAP_ISR_CFG:
++			if (!caps->isr.present) {
++				caps->isr.present = 1;
++				caps->isr.bar = bar;
++				caps->isr.bar_type = bar_type;
++				caps->isr.offset = offset;
++				caps->isr.length = length;
++			}
++			break;
++		case VIRTIO_PCI_CAP_DEVICE_CFG:
++			if (!caps->device.present) {
++				caps->device.present = 1;
++				caps->device.bar = bar;
++				caps->device.bar_type = bar_type;
++				caps->device.offset = offset;
++				caps->device.length = length;
++			}
++			break;
++		default:
++			break;
++		}
++	}
++
++	if (!caps->common.present || !caps->notify.present ||
++	    !caps->isr.present)
++		return (ENOENT);
++
++	return (0);
++}
++
++static struct resource *
++vtpci_alloc_bar(struct vtpci_softc *sc, int bar, int type)
++{
++	struct vtpci_bar *vb;
++	struct resource *res;
++	int rid;
++
++	if (bar < 0 || bar >= VIRTIO_PCI_MAX_BARS)
++		return (NULL);
++
++	vb = &sc->vtpci_bars[bar];
++	if (vb->res != NULL) {
++		if (vb->type != type)
++			return (NULL);
++		return (vb->res);
++	}
++
++	rid = PCIR_BAR(bar);
++	res = bus_alloc_resource_any(sc->vtpci_dev, type, &rid, RF_ACTIVE);
++	if (res == NULL)
++		return (NULL);
++
++	vb->res = res;
++	vb->type = type;
++	vb->rid = rid;
++	return (res);
++}
++
++static void
++vtpci_release_bars(struct vtpci_softc *sc)
++{
++	int i;
++
++	for (i = 0; i < VIRTIO_PCI_MAX_BARS; i++) {
++		if (sc->vtpci_bars[i].res != NULL) {
++			bus_release_resource(sc->vtpci_dev,
++			    sc->vtpci_bars[i].type, sc->vtpci_bars[i].rid,
++			    sc->vtpci_bars[i].res);
++			sc->vtpci_bars[i].res = NULL;
++			sc->vtpci_bars[i].type = 0;
++			sc->vtpci_bars[i].rid = 0;
++		}
++	}
++
++	sc->vtpci_res = NULL;
++	sc->vtpci_msix_res = NULL;
++	bzero(&sc->vtpci_common_cfg, sizeof(sc->vtpci_common_cfg));
++	bzero(&sc->vtpci_notify_cfg, sizeof(sc->vtpci_notify_cfg));
++	bzero(&sc->vtpci_isr_cfg, sizeof(sc->vtpci_isr_cfg));
++	bzero(&sc->vtpci_dev_cfg, sizeof(sc->vtpci_dev_cfg));
++}
++
++static int
++vtpci_map_region(struct vtpci_softc *sc, const struct vtpci_cap_loc *cap,
++    struct vtpci_region *reg)
++{
++	struct resource *res;
++	u_long bar_size;
++
++	res = vtpci_alloc_bar(sc, cap->bar, cap->bar_type);
++	if (res == NULL)
++		return (ENXIO);
++
++	bar_size = rman_get_size(res);
++	if (cap->offset > bar_size || cap->length > bar_size - cap->offset)
++		return (ENXIO);
++
++	reg->res = res;
++	reg->offset = cap->offset;
++	reg->length = cap->length;
++	return (0);
++}
++
++static int
++vtpci_map_modern_caps(struct vtpci_softc *sc, const struct vtpci_caps *caps)
++{
++	int error;
++
++	error = vtpci_map_region(sc, &caps->common, &sc->vtpci_common_cfg);
++	if (error)
++		goto fail;
++
++	error = vtpci_map_region(sc, &caps->notify, &sc->vtpci_notify_cfg);
++	if (error)
++		goto fail;
++
++	error = vtpci_map_region(sc, &caps->isr, &sc->vtpci_isr_cfg);
++	if (error)
++		goto fail;
++
++	if (caps->device.present) {
++		error = vtpci_map_region(sc, &caps->device, &sc->vtpci_dev_cfg);
++		if (error)
++			goto fail;
++	}
++
++	sc->vtpci_notify_mult = caps->notify_mult;
++	return (0);
++
++fail:
++	vtpci_release_bars(sc);
++	return (error);
++}
++
++static int
++vtpci_probe(device_t dev)
++{
++	struct vtpci_caps caps;
++	char desc[36];
++	const char *name;
++	uint16_t devtype;
++	int modern_only;
++
++	if (vtpci_device_type(dev, &devtype, &modern_only) != 0)
+ 		return (ENXIO);
+ 
+-	if (pci_get_revid(dev) != VIRTIO_PCI_ABI_VERSION)
++	if (modern_only && vtpci_find_caps(dev, &caps) != 0)
+ 		return (ENXIO);
+ 
+-	name = virtio_device_name(pci_get_subdevice(dev));
++	name = virtio_device_name(devtype);
+ 	if (name == NULL)
+ 		name = "Unknown";
+ 
+@@ -246,29 +580,63 @@ static int
+ vtpci_attach(device_t dev)
+ {
+ 	struct vtpci_softc *sc;
++	struct vtpci_caps caps;
+ 	device_t child;
+-	int msix_cap, rid;
++	uint16_t devtype;
++	int msix_cap, modern_only;
+ 
+ 	sc = device_get_softc(dev);
+ 	sc->vtpci_dev = dev;
+ 	sc->vtpci_config_irq = -1;
+ 
++	if (vtpci_device_type(dev, &devtype, &modern_only) != 0)
++		return (ENXIO);
++	sc->vtpci_devtype = devtype;
++
+ 	pci_enable_busmaster(dev);
+ 
+-	rid = PCIR_BAR(0);
+-	sc->vtpci_res = bus_alloc_resource_any(dev, SYS_RES_IOPORT, &rid,
+-	    RF_ACTIVE);
+-	if (sc->vtpci_res == NULL) {
+-		device_printf(dev, "cannot map I/O space\n");
+-		return (ENXIO);
++	if (modern_only || vtpci_disable_modern == 0) {
++		if (vtpci_find_caps(dev, &caps) == 0) {
++			if (vtpci_map_modern_caps(sc, &caps) == 0) {
++				sc->vtpci_flags |= VIRTIO_PCI_FLAG_MODERN;
++			} else if (modern_only) {
++				device_printf(dev,
++				    "cannot map modern PCI capabilities\n");
++				return (ENXIO);
++			}
++		} else if (modern_only) {
++			device_printf(dev,
++			    "missing modern PCI capabilities\n");
++			return (ENXIO);
++		}
++	}
++
++	if (!vtpci_is_modern(sc)) {
++		sc->vtpci_res = vtpci_alloc_bar(sc, 0, SYS_RES_IOPORT);
++		if (sc->vtpci_res == NULL) {
++			device_printf(dev, "cannot map I/O space\n");
++			return (ENXIO);
++		}
+ 	}
+ 
+ 	if (pci_find_extcap(dev, PCIY_MSIX, &msix_cap) == 0) {
++		struct resource *table_res, *pba_res;
+ 		uint32_t val;
++		int table_bar, pba_bar;
++
+ 		val = pci_read_config(dev, msix_cap + PCIR_MSIX_TABLE, 4);
+-		rid = PCIR_BAR(val & PCIM_MSIX_BIR_MASK);
+-		sc->vtpci_msix_res = bus_alloc_resource_any(dev,
+-		    SYS_RES_MEMORY, &rid, RF_ACTIVE);
++		table_bar = val & PCIM_MSIX_BIR_MASK;
++		val = pci_read_config(dev, msix_cap + PCIR_MSIX_PBA, 4);
++		pba_bar = val & PCIM_MSIX_BIR_MASK;
++
++		table_res = vtpci_alloc_bar(sc, table_bar, SYS_RES_MEMORY);
++		if (pba_bar == table_bar)
++			pba_res = table_res;
++		else
++			pba_res = vtpci_alloc_bar(sc, pba_bar, SYS_RES_MEMORY);
++
++		if (table_res != NULL && pba_res != NULL)
++			sc->vtpci_msix_res = table_res;
+ 	}
+ 
+ 	vtpci_reset(sc);
+@@ -306,18 +674,7 @@ vtpci_detach(device_t dev)
+ 	}
+ 
+ 	vtpci_reset(sc);
+-
+-	if (sc->vtpci_msix_res != NULL) {
+-		bus_release_resource(dev, SYS_RES_MEMORY,
+-		    rman_get_rid(sc->vtpci_msix_res), sc->vtpci_msix_res);
+-		sc->vtpci_msix_res = NULL;
+-	}
+-
+-	if (sc->vtpci_res != NULL) {
+-		bus_release_resource(dev, SYS_RES_IOPORT, PCIR_BAR(0),
+-		    sc->vtpci_res);
+-		sc->vtpci_res = NULL;
+-	}
++	vtpci_release_bars(sc);
+ 
+ 	return (0);
+ }
+@@ -380,7 +737,7 @@ vtpci_read_ivar(device_t dev, device_t child, int index, uintptr_t *result)
+ 
+ 	switch (index) {
+ 	case VIRTIO_IVAR_DEVTYPE:
+-		*result = pci_get_subdevice(dev);
++		*result = sc->vtpci_devtype;
+ 		break;
+ 	default:
+ 		return (ENOENT);
+@@ -418,7 +775,20 @@ vtpci_negotiate_features(device_t dev, uint64_t child_features)
+ 
+ 	sc = device_get_softc(dev);
+ 
+-	host_features = vtpci_read_config_4(sc, VIRTIO_PCI_HOST_FEATURES);
++	if (vtpci_is_modern(sc)) {
++		uint32_t lo, hi;
++
++		vtpci_common_write_4(sc, VIRTIO_PCI_COMMON_DFSELECT, 0);
++		lo = vtpci_common_read_4(sc, VIRTIO_PCI_COMMON_DF);
++		vtpci_common_write_4(sc, VIRTIO_PCI_COMMON_DFSELECT, 1);
++		hi = vtpci_common_read_4(sc, VIRTIO_PCI_COMMON_DF);
++		host_features = ((uint64_t)hi << 32) | lo;
++
++		child_features |= VIRTIO_F_VERSION_1;
++	} else {
++		host_features = vtpci_read_config_4(sc,
++		    VIRTIO_PCI_HOST_FEATURES);
++	}
+ 	vtpci_describe_features(sc, "host", host_features);
+ 
+ 	/*
+@@ -430,11 +800,102 @@ vtpci_negotiate_features(device_t dev, uint64_t child_features)
+ 	sc->vtpci_features = features;
+ 
+ 	vtpci_describe_features(sc, "negotiated", features);
+-	vtpci_write_config_4(sc, VIRTIO_PCI_GUEST_FEATURES, features);
++	if (vtpci_is_modern(sc)) {
++		if ((features & VIRTIO_F_VERSION_1) == 0) {
++			device_printf(dev,
++			    "modern device does not offer VIRTIO_F_VERSION_1\n");
++		}
++		vtpci_common_write_4(sc, VIRTIO_PCI_COMMON_GFSELECT, 0);
++		vtpci_common_write_4(sc, VIRTIO_PCI_COMMON_GF,
++		    (uint32_t)(features & 0xFFFFFFFFUL));
++		vtpci_common_write_4(sc, VIRTIO_PCI_COMMON_GFSELECT, 1);
++		vtpci_common_write_4(sc, VIRTIO_PCI_COMMON_GF,
++		    (uint32_t)(features >> 32));
++	} else {
++		vtpci_write_config_4(sc, VIRTIO_PCI_GUEST_FEATURES, features);
++	}
+ 
+ 	return (features);
+ }
+ 
++static int
++vtpci_finalize_features(struct vtpci_softc *sc)
++{
++	if (!vtpci_is_modern(sc))
++		return (0);
++
++	if ((sc->vtpci_flags & VIRTIO_PCI_FLAG_FEATURES_OK) != 0)
++		return (0);
++
++	if ((sc->vtpci_features & VIRTIO_F_VERSION_1) == 0) {
++		device_printf(sc->vtpci_dev,
++		    "VIRTIO_F_VERSION_1 was not negotiated\n");
++		return (ENXIO);
++	}
++
++	vtpci_set_status(sc->vtpci_dev, VIRTIO_CONFIG_STATUS_FEATURES_OK);
++	if ((vtpci_get_status(sc->vtpci_dev) &
++	    VIRTIO_CONFIG_STATUS_FEATURES_OK) == 0) {
++		device_printf(sc->vtpci_dev,
++		    "host rejected negotiated features\n");
++		return (ENXIO);
++	}
++
++	sc->vtpci_flags |= VIRTIO_PCI_FLAG_FEATURES_OK;
++	return (0);
++}
++
++static void
++vtpci_select_virtqueue(struct vtpci_softc *sc, uint16_t queue)
++{
++	if (vtpci_is_modern(sc))
++		vtpci_common_write_2(sc, VIRTIO_PCI_COMMON_Q_SELECT, queue);
++	else
++		vtpci_write_config_2(sc, VIRTIO_PCI_QUEUE_SEL, queue);
++}
++
++static void
++vtpci_common_write_paddr(struct vtpci_softc *sc, bus_size_t off,
++    vm_paddr_t paddr)
++{
++	uint64_t addr = (uint64_t)paddr;
++
++	vtpci_common_write_4(sc, off, (uint32_t)(addr & 0xFFFFFFFFUL));
++	vtpci_common_write_4(sc, off + 4, (uint32_t)(addr >> 32));
++}
++
++static int
++vtpci_setup_modern_vq(struct vtpci_softc *sc, int queue,
++    struct vtpci_virtqueue *vqx)
++{
++	uint16_t notify_off;
++	uint64_t notify_pos;
++
++	vtpci_common_write_2(sc, VIRTIO_PCI_COMMON_Q_SELECT, queue);
++	vtpci_common_write_2(sc, VIRTIO_PCI_COMMON_Q_SIZE,
++	    virtqueue_size(vqx->vq));
++	vtpci_common_write_paddr(sc, VIRTIO_PCI_COMMON_Q_DESCLO,
++	    virtqueue_desc_paddr(vqx->vq));
++	vtpci_common_write_paddr(sc, VIRTIO_PCI_COMMON_Q_AVAILLO,
++	    virtqueue_avail_paddr(vqx->vq));
++	vtpci_common_write_paddr(sc, VIRTIO_PCI_COMMON_Q_USEDLO,
++	    virtqueue_used_paddr(vqx->vq));
++
++	notify_off = vtpci_common_read_2(sc, VIRTIO_PCI_COMMON_Q_NOFF);
++	notify_pos = (uint64_t)notify_off * sc->vtpci_notify_mult;
++	if (notify_pos > sc->vtpci_notify_cfg.length ||
++	    sc->vtpci_notify_cfg.length - notify_pos < sizeof(uint16_t)) {
++		device_printf(sc->vtpci_dev,
++		    "virtqueue %d notify offset %u out of range\n",
++		    queue, notify_off);
++		return (ENXIO);
++	}
++	vqx->notify_off = sc->vtpci_notify_cfg.offset + (bus_size_t)notify_pos;
++
++	vtpci_common_write_2(sc, VIRTIO_PCI_COMMON_Q_ENABLE, 1);
++	return (0);
++}
++
+ static int
+ vtpci_with_feature(device_t dev, uint64_t feature)
+ {
+@@ -461,7 +922,7 @@ static int
+ vtpci_intr_alloc(device_t dev, int *cnt, int use_config, int *cpus)
+ {
+ 	struct vtpci_softc *sc = device_get_softc(dev);
+-	int i;
++	int base_vec, i, nmsix;
+ 
+ 	if (sc->vtpci_nintr_res > 0)
+ 		return (EINVAL);
+@@ -469,13 +930,25 @@ vtpci_intr_alloc(device_t dev, int *cnt, int use_config, int *cpus)
+ 	if (*cnt <= 0)
+ 		return (EINVAL);
+ 
++	nmsix = 0;
++	base_vec = 0;
+ 	if (vtpci_disable_msix == 0 && sc->vtpci_msix_res != NULL) {
+-		int nmsix = pci_msix_count(dev);
+-		if (nmsix < *cnt)
+-			*cnt = nmsix;
++		nmsix = pci_msix_count(dev);
++		if (nmsix > 0) {
++			/*
++			 * Reserve MSI-X vector 0 for configuration change
++			 * interrupts when a modern device provides enough
++			 * vectors, so virtqueue 0 starts at vector 1.
++			 */
++			if (vtpci_is_modern(sc) && !use_config &&
++			    nmsix > *cnt)
++				base_vec = 1;
++			if (nmsix - base_vec < *cnt)
++				*cnt = nmsix - base_vec;
++		}
+ 	}
+ 
+-	if ((*cnt > 1 || use_config == 0) &&
++	if (nmsix > 0 && (*cnt > 1 || use_config == 0) &&
+ 	    vtpci_disable_msix == 0 && sc->vtpci_msix_res != NULL) {
+ 		if (pci_setup_msix(dev) != 0) {
+ 			device_printf(dev, "pci_setup_msix failed\n");
+@@ -491,8 +964,8 @@ vtpci_intr_alloc(device_t dev, int *cnt, int use_config, int *cpus)
+ 					cpu = device_get_unit(dev) + i;
+ 					cpu %= ncpus;
+ 				}
+-				if (pci_alloc_msix_vector(dev, i, &rid, cpu)
+-				    != 0) {
++				if (pci_alloc_msix_vector(dev, base_vec + i,
++				    &rid, cpu) != 0) {
+ 					if (i > 1 || (i == 1 && !use_config)) {
+ 						*cnt = i;
+ 						/* Got some MSI-X vectors. */
+@@ -505,12 +978,14 @@ vtpci_intr_alloc(device_t dev, int *cnt, int use_config, int *cpus)
+ 					 * Allocate the legacy IRQ instead.
+ 					 */
+ 					if (i == 1) {
+-						pci_release_msix_vector(dev, 0);
++						pci_release_msix_vector(dev,
++						    sc->vtpci_intr_res[0].rid);
+ 					}
+ 					pci_teardown_msix(dev);
+ 					break;
+ 				}
+ 				sc->vtpci_intr_res[i].rid = rid;
++				sc->vtpci_intr_res[i].msix_vec = base_vec + i;
+ 			}
+ 			/* Got all the MSI-X vectors we wanted. */
+ 			sc->vtpci_irq_flags = RF_ACTIVE;
+@@ -604,6 +1079,7 @@ vtpci_alloc_virtqueues(device_t dev, int nvqs, struct vq_alloc_info *vq_info)
+ 	struct vtpci_softc *sc;
+ 	struct vtpci_virtqueue *vqx;
+ 	struct vq_alloc_info *info;
++	vm_paddr_t highaddr;
+ 	int queue, error;
+ 	uint16_t vq_size;
+ 
+@@ -613,21 +1089,56 @@ vtpci_alloc_virtqueues(device_t dev, int nvqs, struct vq_alloc_info *vq_info)
+ 	    nvqs > VIRTIO_MAX_VIRTQUEUES)
+ 		return (EINVAL);
+ 
++	error = vtpci_finalize_features(sc);
++	if (error)
++		return (error);
++
++	if (vtpci_is_modern(sc)) {
++		uint16_t max_vqs;
++
++		max_vqs = vtpci_common_read_2(sc, VIRTIO_PCI_COMMON_NUMQ);
++		if (nvqs > max_vqs) {
++			device_printf(dev,
++			    "requested %d virtqueues, device supports %u\n",
++			    nvqs, max_vqs);
++			return (EINVAL);
++		}
++		highaddr = BUS_SPACE_MAXADDR;
++	} else {
++		highaddr = 0xFFFFFFFFUL;
++	}
++
+ 	for (queue = 0; queue < nvqs; queue++) {
+ 		vqx = &sc->vtpci_vqx[queue];
+ 		info = &vq_info[queue];
+ 
+ 		vqx->ires_idx = -1;
+-		vtpci_write_config_2(sc, VIRTIO_PCI_QUEUE_SEL, queue);
++		vtpci_select_virtqueue(sc, queue);
++
++		if (vtpci_is_modern(sc)) {
++			if (vtpci_common_read_2(sc,
++			    VIRTIO_PCI_COMMON_Q_ENABLE) != 0)
++				return (EBUSY);
++			vq_size = vtpci_common_read_2(sc,
++			    VIRTIO_PCI_COMMON_Q_SIZE);
++		} else {
++			vq_size = vtpci_read_config_2(sc, VIRTIO_PCI_QUEUE_NUM);
++		}
+ 
+-		vq_size = vtpci_read_config_2(sc, VIRTIO_PCI_QUEUE_NUM);
+ 		error = virtqueue_alloc(dev, queue, vq_size,
+-		    VIRTIO_PCI_VRING_ALIGN, 0xFFFFFFFFUL, info, &vqx->vq);
++		    VIRTIO_PCI_VRING_ALIGN, highaddr, info, &vqx->vq);
+ 		if (error)
+ 			return (error);
+ 
+-		vtpci_write_config_4(sc, VIRTIO_PCI_QUEUE_PFN,
+-		    virtqueue_paddr(vqx->vq) >> VIRTIO_PCI_QUEUE_ADDR_SHIFT);
++		if (vtpci_is_modern(sc)) {
++			error = vtpci_setup_modern_vq(sc, queue, vqx);
++			if (error)
++				return (error);
++		} else {
++			vtpci_write_config_4(sc, VIRTIO_PCI_QUEUE_PFN,
++			    virtqueue_paddr(vqx->vq) >>
++			    VIRTIO_PCI_QUEUE_ADDR_SHIFT);
++		}
+ 
+ 		*info->vqai_vq = vqx->vq;
+ 		sc->vtpci_nvqs++;
+@@ -757,7 +1268,7 @@ vtpci_bind_intr(device_t dev, uint irq, int what,
+ 
+ 	vqx->ires_idx = irq;
+ 	if (sc->vtpci_flags & VIRTIO_PCI_FLAG_MSIX) {
+-		vtpci_write_config_2(sc, VIRTIO_PCI_QUEUE_SEL, what);
++		vtpci_select_virtqueue(sc, what);
+ 		error = vtpci_register_msix_vector(sc, VIRTIO_MSI_QUEUE_VECTOR,
+ 		    irq);
+ 		if (error)
+@@ -798,7 +1309,7 @@ vtpci_unbind_intr(device_t dev, int what)
+ 	irq = vqx->ires_idx;
+ 	vqx->ires_idx = -1;
+ 	if (sc->vtpci_flags & VIRTIO_PCI_FLAG_MSIX) {
+-		vtpci_write_config_2(sc, VIRTIO_PCI_QUEUE_SEL, what);
++		vtpci_select_virtqueue(sc, what);
+ 		vtpci_register_msix_vector(sc, VIRTIO_MSI_QUEUE_VECTOR, -1);
+ 	}
+ done:
+@@ -844,6 +1355,9 @@ vtpci_reinit(device_t dev, uint64_t features)
+ 	vtpci_set_status(dev, VIRTIO_CONFIG_STATUS_DRIVER);
+ 
+ 	vtpci_negotiate_features(dev, features);
++	error = vtpci_finalize_features(sc);
++	if (error)
++		return (error);
+ 
+ 	if (sc->vtpci_flags & VIRTIO_PCI_FLAG_MSIX) {
+ 		pci_enable_msix(dev);
+@@ -860,9 +1374,14 @@ vtpci_reinit(device_t dev, uint64_t features)
+ 		vq = vqx->vq;
+ 
+ 		KASSERT(vq != NULL, ("vq %d not allocated", queue));
+-		vtpci_write_config_2(sc, VIRTIO_PCI_QUEUE_SEL, queue);
++		vtpci_select_virtqueue(sc, queue);
++
++		if (vtpci_is_modern(sc))
++			vq_size = vtpci_common_read_2(sc,
++			    VIRTIO_PCI_COMMON_Q_SIZE);
++		else
++			vq_size = vtpci_read_config_2(sc, VIRTIO_PCI_QUEUE_NUM);
+ 
+-		vq_size = vtpci_read_config_2(sc, VIRTIO_PCI_QUEUE_NUM);
+ 		error = virtqueue_reinit(vq, vq_size);
+ 		if (error)
+ 			return (error);
+@@ -875,8 +1394,15 @@ vtpci_reinit(device_t dev, uint64_t features)
+ 				return (error);
+ 		}
+ 
+-		vtpci_write_config_4(sc, VIRTIO_PCI_QUEUE_PFN,
+-		    virtqueue_paddr(vqx->vq) >> VIRTIO_PCI_QUEUE_ADDR_SHIFT);
++		if (vtpci_is_modern(sc)) {
++			error = vtpci_setup_modern_vq(sc, queue, vqx);
++			if (error)
++				return (error);
++		} else {
++			vtpci_write_config_4(sc, VIRTIO_PCI_QUEUE_PFN,
++			    virtqueue_paddr(vqx->vq) >>
++			    VIRTIO_PCI_QUEUE_ADDR_SHIFT);
++		}
+ 	}
+ 
+ 	return (0);
+@@ -896,7 +1422,12 @@ vtpci_notify_virtqueue(device_t dev, uint16_t queue)
+ 
+ 	sc = device_get_softc(dev);
+ 
+-	vtpci_write_config_2(sc, VIRTIO_PCI_QUEUE_NOTIFY, queue);
++	if (vtpci_is_modern(sc)) {
++		bus_write_2(sc->vtpci_notify_cfg.res,
++		    sc->vtpci_vqx[queue].notify_off, queue);
++	} else {
++		vtpci_write_config_2(sc, VIRTIO_PCI_QUEUE_NOTIFY, queue);
++	}
+ }
+ 
+ static uint8_t
+@@ -906,6 +1437,8 @@ vtpci_get_status(device_t dev)
+ 
+ 	sc = device_get_softc(dev);
+ 
++	if (vtpci_is_modern(sc))
++		return (vtpci_common_read_1(sc, VIRTIO_PCI_COMMON_STATUS));
+ 	return (vtpci_read_config_1(sc, VIRTIO_PCI_STATUS));
+ }
+ 
+@@ -919,7 +1452,10 @@ vtpci_set_status(device_t dev, uint8_t status)
+ 	if (status != VIRTIO_CONFIG_STATUS_RESET)
+ 		status |= vtpci_get_status(dev);
+ 
+-	vtpci_write_config_1(sc, VIRTIO_PCI_STATUS, status);
++	if (vtpci_is_modern(sc))
++		vtpci_common_write_1(sc, VIRTIO_PCI_COMMON_STATUS, status);
++	else
++		vtpci_write_config_1(sc, VIRTIO_PCI_STATUS, status);
+ }
+ 
+ static void
+@@ -932,6 +1468,50 @@ vtpci_read_dev_config(device_t dev, bus_size_t offset,
+ 	int size;
+ 
+ 	sc = device_get_softc(dev);
++
++	if (vtpci_is_modern(sc)) {
++		uint8_t gen;
++		int read_len, rem;
++
++		if (length <= 0)
++			return;
++		if (sc->vtpci_dev_cfg.res == NULL ||
++		    offset >= sc->vtpci_dev_cfg.length) {
++			bzero(dst, length);
++			return;
++		}
++		read_len = length;
++		if ((bus_size_t)read_len > sc->vtpci_dev_cfg.length - offset) {
++			bzero(dst, length);
++			read_len = (int)(sc->vtpci_dev_cfg.length - offset);
++		}
++
++		do {
++			gen = vtpci_common_read_1(sc,
++			    VIRTIO_PCI_COMMON_CFGGENERATION);
++			off = sc->vtpci_dev_cfg.offset + offset;
++			rem = read_len;
++			for (d = dst; rem > 0;
++			    d += size, off += size, rem -= size) {
++				if (rem >= 4 && (off & 3) == 0) {
++					size = 4;
++					*(uint32_t *)d = bus_read_4(
++					    sc->vtpci_dev_cfg.res, off);
++				} else if (rem >= 2 && (off & 1) == 0) {
++					size = 2;
++					*(uint16_t *)d = bus_read_2(
++					    sc->vtpci_dev_cfg.res, off);
++				} else {
++					size = 1;
++					*d = bus_read_1(
++					    sc->vtpci_dev_cfg.res, off);
++				}
++			}
++		} while (gen != vtpci_common_read_1(sc,
++		    VIRTIO_PCI_COMMON_CFGGENERATION));
++		return;
++	}
++
+ 	off = VIRTIO_PCI_CONFIG(sc) + offset;
+ 
+ 	for (d = dst; length > 0; d += size, off += size, length -= size) {
+@@ -958,6 +1538,34 @@ vtpci_write_dev_config(device_t dev, bus_size_t offset,
+ 	int size;
+ 
+ 	sc = device_get_softc(dev);
++
++	if (vtpci_is_modern(sc)) {
++		if (length <= 0 || sc->vtpci_dev_cfg.res == NULL ||
++		    offset >= sc->vtpci_dev_cfg.length ||
++		    (bus_size_t)length > sc->vtpci_dev_cfg.length - offset)
++			return;
++		if (vtpci_finalize_features(sc) != 0)
++			return;
++
++		off = sc->vtpci_dev_cfg.offset + offset;
++		for (s = src; length > 0;
++		    s += size, off += size, length -= size) {
++			if (length >= 4 && (off & 3) == 0) {
++				size = 4;
++				bus_write_4(sc->vtpci_dev_cfg.res, off,
++				    *(uint32_t *)s);
++			} else if (length >= 2 && (off & 1) == 0) {
++				size = 2;
++				bus_write_2(sc->vtpci_dev_cfg.res, off,
++				    *(uint16_t *)s);
++			} else {
++				size = 1;
++				bus_write_1(sc->vtpci_dev_cfg.res, off, *s);
++			}
++		}
++		return;
++	}
++
+ 	off = VIRTIO_PCI_CONFIG(sc) + offset;
+ 
+ 	for (s = src; length > 0; s += size, off += size, length -= size) {
+@@ -1006,6 +1614,8 @@ vtpci_probe_and_attach_child(struct vtpci_softc *sc)
+ 
+ 	vtpci_set_status(dev, VIRTIO_CONFIG_STATUS_DRIVER);
+ 	error = device_probe_and_attach(child);
++	if (error == 0 && device_get_state(child) != DS_NOTPRESENT)
++		error = vtpci_finalize_features(sc);
+ 	if (error != 0 || device_get_state(child) == DS_NOTPRESENT) {
+ 		vtpci_set_status(dev, VIRTIO_CONFIG_STATUS_FAILED);
+ 		vtpci_reset(sc);
+@@ -1021,7 +1631,8 @@ static int
+ vtpci_register_msix_vector(struct vtpci_softc *sc, int offset, int res_idx)
+ {
+ 	device_t dev;
+-	uint16_t vector;
++	uint16_t vector, readback;
++	bus_size_t reg;
+ 
+ 	dev = sc->vtpci_dev;
+ 
+@@ -1030,15 +1641,23 @@ vtpci_register_msix_vector(struct vtpci_softc *sc, int offset, int res_idx)
+ 		return (EINVAL);
+ 
+ 	if (res_idx != -1) {
+-		/* Map from rid to host vector. */
+-		vector = res_idx;
++		/* Map from interrupt resource index to PCI MSI-X vector. */
++		vector = sc->vtpci_intr_res[res_idx].msix_vec;
+ 	} else {
+ 		vector = VIRTIO_MSI_NO_VECTOR;
+ 	}
+ 
+-	vtpci_write_config_2(sc, offset, vector);
++	if (vtpci_is_modern(sc)) {
++		reg = (offset == VIRTIO_MSI_CONFIG_VECTOR) ?
++		    VIRTIO_PCI_COMMON_MSIX : VIRTIO_PCI_COMMON_Q_MSIX;
++		vtpci_common_write_2(sc, reg, vector);
++		readback = vtpci_common_read_2(sc, reg);
++	} else {
++		vtpci_write_config_2(sc, offset, vector);
++		readback = vtpci_read_config_2(sc, offset);
++	}
+ 
+-	if (vtpci_read_config_2(sc, offset) != vector) {
++	if (readback != vector) {
+ 		device_printf(dev, "insufficient host resources for "
+ 		    "MSIX interrupts\n");
+ 		return (ENODEV);
+@@ -1120,12 +1739,39 @@ vtpci_release_child_resources(struct vtpci_softc *sc)
+ static void
+ vtpci_reset(struct vtpci_softc *sc)
+ {
++	int timeout;
++
++	if (vtpci_is_modern(sc)) {
++		if (sc->vtpci_common_cfg.res == NULL)
++			return;
++	} else if (sc->vtpci_res == NULL) {
++		return;
++	}
+ 
+ 	/*
+ 	 * Setting the status to RESET sets the host device to
+ 	 * the original, uninitialized state.
+ 	 */
+ 	vtpci_set_status(sc->vtpci_dev, VIRTIO_CONFIG_STATUS_RESET);
++	sc->vtpci_flags &= ~VIRTIO_PCI_FLAG_FEATURES_OK;
++
++	/*
++	 * Per VirtIO 1.0 section 4.1.4.3.1, wait for a read of device_status
++	 * to return 0 after writing 0 before reinitializing the device.
++	 */
++	if (vtpci_is_modern(sc)) {
++		for (timeout = 0; timeout < 1000; timeout++) {
++			if (vtpci_get_status(sc->vtpci_dev) ==
++			    VIRTIO_CONFIG_STATUS_RESET)
++				break;
++			DELAY(1000);
++		}
++		if (vtpci_get_status(sc->vtpci_dev) !=
++		    VIRTIO_CONFIG_STATUS_RESET) {
++			device_printf(sc->vtpci_dev,
++			    "device reset timed out\n");
++		}
++	}
+ }
+ 
+ static void
+@@ -1140,7 +1786,11 @@ vtpci_legacy_intr(void *arg)
+ 	sc = ires->ires_sc;
+ 
+ 	/* Reading the ISR also clears it. */
+-	isr = vtpci_read_config_1(sc, VIRTIO_PCI_ISR);
++	if (vtpci_is_modern(sc))
++		isr = bus_read_1(sc->vtpci_isr_cfg.res,
++		    sc->vtpci_isr_cfg.offset);
++	else
++		isr = vtpci_read_config_1(sc, VIRTIO_PCI_ISR);
+ 
+ 	TAILQ_FOREACH(e, &ires->ls, entries) {
+ 		/*
+diff --git a/sys/dev/virtual/virtio/pci/virtio_pci.h b/sys/dev/virtual/virtio/pci/virtio_pci.h
+index 4773146c..dec268a4 100644
+--- a/sys/dev/virtual/virtio/pci/virtio_pci.h
++++ b/sys/dev/virtual/virtio/pci/virtio_pci.h
+@@ -36,13 +36,59 @@
+ #ifndef _VIRTIO_PCI_H
+ #define _VIRTIO_PCI_H
+ 
+-/* VirtIO PCI vendor/device ID. */
+-#define VIRTIO_PCI_VENDORID	0x1AF4
+-#define VIRTIO_PCI_DEVICEID_MIN	0x1000
+-#define VIRTIO_PCI_DEVICEID_MAX	0x103F
++/* VirtIO PCI vendor and device IDs. */
++#define VIRTIO_PCI_VENDORID		0x1AF4
++#define VIRTIO_PCI_DEVICEID_MIN		0x1000
++#define VIRTIO_PCI_DEVICEID_MAX		0x103F
++#define VIRTIO_PCI_DEVICEID_MODERN_MIN	0x1040
++#define VIRTIO_PCI_DEVICEID_MODERN_MAX	0x107F
+ 
+-/* VirtIO ABI version, this must match exactly. */
+-#define VIRTIO_PCI_ABI_VERSION	0
++/* VirtIO ABI versions. */
++#define VIRTIO_PCI_ABI_VERSION		0
++#define VIRTIO_PCI_MODERN_ABI_VERSION	1
++
++/* VirtIO 1.0 PCI capability types. */
++#define VIRTIO_PCI_CAP_COMMON_CFG	1	/* Common configuration */
++#define VIRTIO_PCI_CAP_NOTIFY_CFG	2	/* Notifications */
++#define VIRTIO_PCI_CAP_ISR_CFG		3	/* ISR access */
++#define VIRTIO_PCI_CAP_DEVICE_CFG	4	/* Device specific configuration */
++#define VIRTIO_PCI_CAP_PCI_CFG		5	/* PCI configuration access */
++
++/* Field offsets within struct virtio_pci_cap in PCI configuration space. */
++#define VIRTIO_PCI_CAP_VNDR		0	/* Generic PCI field: PCIY_VENDOR */
++#define VIRTIO_PCI_CAP_NEXT		1	/* Generic PCI field: next ptr */
++#define VIRTIO_PCI_CAP_LEN		2	/* Generic PCI field: cap length */
++#define VIRTIO_PCI_CAP_CFG_TYPE		3	/* Identifies the structure */
++#define VIRTIO_PCI_CAP_BAR		4	/* Where to find it */
++#define VIRTIO_PCI_CAP_OFFSET		8	/* Offset within bar */
++#define VIRTIO_PCI_CAP_LENGTH		12	/* Length of the structure */
++#define VIRTIO_PCI_CAP_SIZE		16	/* Minimum capability size */
++
++/* Additional field in struct virtio_pci_notify_cap. */
++#define VIRTIO_PCI_NOTIFY_CAP_MULT	16	/* Multiplier for queue_notify_off */
++#define VIRTIO_PCI_NOTIFY_CAP_SIZE	20
++
++/* Field offsets within VIRTIO_PCI_CAP_COMMON_CFG. */
++#define VIRTIO_PCI_COMMON_DFSELECT	0x00	/* device_feature_select (32, RW) */
++#define VIRTIO_PCI_COMMON_DF		0x04	/* device_feature (32, RO) */
++#define VIRTIO_PCI_COMMON_GFSELECT	0x08	/* driver_feature_select (32, RW) */
++#define VIRTIO_PCI_COMMON_GF		0x0C	/* driver_feature (32, RW) */
++#define VIRTIO_PCI_COMMON_MSIX		0x10	/* config_msix_vector (16, RW) */
++#define VIRTIO_PCI_COMMON_NUMQ		0x12	/* num_queues (16, RO) */
++#define VIRTIO_PCI_COMMON_STATUS	0x14	/* device_status (8, RW) */
++#define VIRTIO_PCI_COMMON_CFGGENERATION	0x15	/* config_generation (8, RO) */
++#define VIRTIO_PCI_COMMON_Q_SELECT	0x16	/* queue_select (16, RW) */
++#define VIRTIO_PCI_COMMON_Q_SIZE	0x18	/* queue_size (16, RW) */
++#define VIRTIO_PCI_COMMON_Q_MSIX	0x1A	/* queue_msix_vector (16, RW) */
++#define VIRTIO_PCI_COMMON_Q_ENABLE	0x1C	/* queue_enable (16, RW) */
++#define VIRTIO_PCI_COMMON_Q_NOFF	0x1E	/* queue_notify_off (16, RO) */
++#define VIRTIO_PCI_COMMON_Q_DESCLO	0x20	/* queue_desc low 32 (32, RW) */
++#define VIRTIO_PCI_COMMON_Q_DESCHI	0x24	/* queue_desc high 32 (32, RW) */
++#define VIRTIO_PCI_COMMON_Q_AVAILLO	0x28	/* queue_avail low 32 (32, RW) */
++#define VIRTIO_PCI_COMMON_Q_AVAILHI	0x2C	/* queue_avail high 32 (32, RW) */
++#define VIRTIO_PCI_COMMON_Q_USEDLO	0x30	/* queue_used low 32 (32, RW) */
++#define VIRTIO_PCI_COMMON_Q_USEDHI	0x34	/* queue_used high 32 (32, RW) */
++#define VIRTIO_PCI_COMMON_SIZE		0x38	/* Size of common config structure */
+ 
+ /*
+  * VirtIO Header, located in BAR 0.
+diff --git a/sys/dev/virtual/virtio/virtio/virtio.c b/sys/dev/virtual/virtio/virtio/virtio.c
+index 2302ce24..9955848b 100644
+--- a/sys/dev/virtual/virtio/virtio/virtio.c
++++ b/sys/dev/virtual/virtio/virtio/virtio.c
+@@ -69,6 +69,7 @@ static struct virtio_feature_desc virtio_common_feature_desc[] = {
+ 	{ VIRTIO_RING_F_INDIRECT_DESC,	"RingIndirect"	},
+ 	{ VIRTIO_RING_F_EVENT_IDX,	"EventIdx"	},
+ 	{ VIRTIO_F_BAD_FEATURE,		"BadFeature"	},
++	{ VIRTIO_F_VERSION_1,		"Version1"	},
+ 
+ 	{ 0, NULL }
+ };
+diff --git a/sys/dev/virtual/virtio/virtio/virtio.h b/sys/dev/virtual/virtio/virtio/virtio.h
+index fa2c0078..91fe9f26 100644
+--- a/sys/dev/virtual/virtio/virtio/virtio.h
++++ b/sys/dev/virtual/virtio/virtio/virtio.h
+@@ -51,6 +51,7 @@ struct vq_alloc_info;
+ #define VIRTIO_CONFIG_STATUS_ACK		0x01
+ #define VIRTIO_CONFIG_STATUS_DRIVER		0x02
+ #define VIRTIO_CONFIG_STATUS_DRIVER_OK		0x04
++#define VIRTIO_CONFIG_STATUS_FEATURES_OK	0x08
+ #define VIRTIO_CONFIG_STATUS_DEVICE_NEEDS_RESET	0x40
+ #define VIRTIO_CONFIG_STATUS_FAILED		0x80
+ 
+@@ -69,13 +70,16 @@ struct vq_alloc_info;
+  */
+ #define VIRTIO_F_BAD_FEATURE (1 << 30)
+ 
++/* The device is compliant with the VirtIO 1.0 specification. */
++#define VIRTIO_F_VERSION_1 (1ULL << 32)
++
+ /*
+- * Some VirtIO feature bits (currently bits 28 through 31) are
+- * reserved for the transport being used (eg. virtio_ring), the
+- * rest are per-device feature bits.
++ * Some VirtIO feature bits (bits 28 through 37) are reserved for the
++ * transport being used (eg. virtio_ring), and the rest are per-device
++ * feature bits.
+  */
+ #define VIRTIO_TRANSPORT_F_START	28
+-#define VIRTIO_TRANSPORT_F_END		32
++#define VIRTIO_TRANSPORT_F_END		38
+ 
+ /*
+  * Maximum number of virtqueues per device.
+diff --git a/sys/dev/virtual/virtio/virtio/virtqueue.c b/sys/dev/virtual/virtio/virtio/virtqueue.c
+index b8dfe6e5..ba89c395 100644
+--- a/sys/dev/virtual/virtio/virtio/virtqueue.c
++++ b/sys/dev/virtual/virtio/virtio/virtqueue.c
+@@ -133,9 +133,11 @@ virtqueue_filter_features(uint64_t features)
+ {
+ 	uint64_t mask;
+ 
+-	mask = (1 << VIRTIO_TRANSPORT_F_START) - 1;
++	mask = (1ULL << VIRTIO_TRANSPORT_F_START) - 1;
++	mask |= ~((1ULL << VIRTIO_TRANSPORT_F_END) - 1);
+ 	mask |= VIRTIO_RING_F_INDIRECT_DESC;
+ 	mask |= VIRTIO_RING_F_EVENT_IDX;
++	mask |= VIRTIO_F_VERSION_1;
+ 
+ 	return (features & mask);
+ }
+@@ -361,6 +363,24 @@ virtqueue_paddr(struct virtqueue *vq)
+ 	return (vtophys(vq->vq_ring_mem));
+ }
+ 
++vm_paddr_t
++virtqueue_desc_paddr(struct virtqueue *vq)
++{
++	return (vtophys(vq->vq_ring.desc));
++}
++
++vm_paddr_t
++virtqueue_avail_paddr(struct virtqueue *vq)
++{
++	return (vtophys(vq->vq_ring.avail));
++}
++
++vm_paddr_t
++virtqueue_used_paddr(struct virtqueue *vq)
++{
++	return (vtophys(vq->vq_ring.used));
++}
++
+ int
+ virtqueue_size(struct virtqueue *vq)
+ {
+diff --git a/sys/dev/virtual/virtio/virtio/virtqueue.h b/sys/dev/virtual/virtio/virtio/virtqueue.h
+index 312984a8..a0a44e1b 100644
+--- a/sys/dev/virtual/virtio/virtio/virtqueue.h
++++ b/sys/dev/virtual/virtio/virtio/virtqueue.h
+@@ -77,6 +77,9 @@ void	 virtqueue_disable_intr(struct virtqueue *vq);
+ 
+ /* Get physical address of the virtqueue ring. */
+ vm_paddr_t virtqueue_paddr(struct virtqueue *vq);
++vm_paddr_t virtqueue_desc_paddr(struct virtqueue *vq);
++vm_paddr_t virtqueue_avail_paddr(struct virtqueue *vq);
++vm_paddr_t virtqueue_used_paddr(struct virtqueue *vq);
+ 
+ int	 virtqueue_full(struct virtqueue *vq);
+ int	 virtqueue_empty(struct virtqueue *vq);

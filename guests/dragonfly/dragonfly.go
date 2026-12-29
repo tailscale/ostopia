@@ -9,8 +9,12 @@
 package dragonfly
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
+	_ "embed"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -25,11 +29,17 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+//go:embed virtio-modern.patch
+var virtioModernPatch string
+
 const (
 	dflyVersion = "6.4.2"
 	imgName     = "dfly-x86_64-" + dflyVersion + "_REL.img"
 	imgURL      = "https://mirror-master.dragonflybsd.org/iso-images/" + imgName + ".bz2"
 	imgSHA256   = "f1c1fb4c2aff3537b4fd03dc47cc2173966cbabf7c37ec4af0f9ab7f3b9a91eb"
+	srcName     = "v" + dflyVersion + ".tar.gz"
+	srcURL      = "https://github.com/DragonFlyBSD/DragonFlyBSD/archive/refs/tags/" + srcName
+	srcSHA256   = "26c450b87a38f2611191896051340b77245bf356d29b1cd67a02d423cc178d41"
 
 	user     = "dragonfly"
 	password = "admin"
@@ -54,7 +64,9 @@ func (builder) Desc() string {
 
 func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 	spec := b.Spec()
-	baseImg := filepath.Join(cfg.CacheRoot, "dragonfly-img", dflyVersion, imgName)
+	cacheDir := filepath.Join(cfg.CacheRoot, "dragonfly-img", dflyVersion)
+	baseImg := filepath.Join(cacheDir, imgName)
+	srcTar := filepath.Join(cacheDir, srcName)
 
 	qemubuild.RegisterLifecycle(bd, cfg, qemubuild.LifecycleSpec{
 		Spec: spec,
@@ -65,6 +77,11 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 				SHA256:     imgSHA256,
 				Decompress: ostopia.CompressBzip2,
 			},
+			{
+				Dest:   srcTar,
+				URL:    srcURL,
+				SHA256: srcSHA256,
+			},
 		},
 		Manifest: ostopia.ManifestSpec{
 			Spec:       spec,
@@ -72,13 +89,13 @@ func (b builder) Register(bd *buildy.Build, cfg ostopia.Config) error {
 			DiskFile:   "disk.qcow2",
 		},
 		BuildFn: func(ctx context.Context, tc *buildy.TargetContext, vd *ostopia.VersionDir) error {
-			return buildImage(ctx, tc, cfg, baseImg, vd)
+			return buildImage(ctx, tc, cfg, baseImg, srcTar, vd)
 		},
 	})
 	return nil
 }
 
-func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseImg string, vd *ostopia.VersionDir) error {
+func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, baseImg, srcTar string, vd *ostopia.VersionDir) error {
 	tmpDir, err := os.MkdirTemp("", "dragonfly-build-*")
 	if err != nil {
 		return err
@@ -87,12 +104,24 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 
 	diskSize := cfg.ExtraOr("disk-size", "20G")
 	ramMB := cfg.ExtraOr("ram", "2048")
-	cpus := cfg.ExtraOr("cpus", "2")
+	cpus := cfg.ExtraOr("cpus", "4")
 
 	cacherOut := filepath.Join(tmpDir, "cigocacher")
 	tc.Logf("cross-compiling cigocacher (dragonfly/amd64)...")
 	if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherOut, "dragonfly", "amd64", ""); err != nil {
 		return fmt.Errorf("cross-compiling cigocacher: %w", err)
+	}
+
+	// Filter the DragonFly v6.4.2 archive down to just the subtrees required by
+	// make nativekernel (Makefile, Makefile.inc1, share, include, sys).
+	kernelSrcTar := filepath.Join(tmpDir, "kernel-src.tar.gz")
+	tc.Logf("preparing trimmed DragonFly %s kernel source archive...", dflyVersion)
+	if err := extractKernelSrcTarball(srcTar, kernelSrcTar); err != nil {
+		return fmt.Errorf("preparing kernel source archive: %w", err)
+	}
+	patchFile := filepath.Join(tmpDir, "virtio-modern.patch")
+	if err := os.WriteFile(patchFile, []byte(virtioModernPatch), 0o644); err != nil {
+		return err
 	}
 
 	work := filepath.Join(tmpDir, "disk.qcow2")
@@ -101,7 +130,7 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 		return fmt.Errorf("creating target disk: %w", err)
 	}
 
-	if err := install(ctx, tc, tmpDir, baseImg, work, cacherOut, ramMB, cpus); err != nil {
+	if err := install(ctx, tc, tmpDir, baseImg, work, cacherOut, kernelSrcTar, patchFile, ramMB, cpus); err != nil {
 		return err
 	}
 	if err := verify(ctx, tc, tmpDir, work, ramMB, cpus); err != nil {
@@ -121,7 +150,7 @@ func buildImage(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Confi
 	return nil
 }
 
-func install(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseImg, work, cacherOut, ramMB, cpus string) error {
+func install(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseImg, work, cacherOut, kernelSrcTar, patchFile, ramMB, cpus string) error {
 	sshPort, err := qemubuild.FreeTCPPort()
 	if err != nil {
 		return err
@@ -249,8 +278,14 @@ func install(ctx context.Context, tc *buildy.TargetContext, tmpDir, baseImg, wor
 	if err := qemubuild.SSHCopy(sshCli, cacherOut, "/tmp/cigocacher"); err != nil {
 		return fmt.Errorf("copying cigocacher: %w", err)
 	}
+	if err := qemubuild.SSHCopy(sshCli, kernelSrcTar, "/tmp/kernel-src.tar.gz"); err != nil {
+		return fmt.Errorf("copying kernel-src.tar.gz: %w", err)
+	}
+	if err := qemubuild.SSHCopy(sshCli, patchFile, "/tmp/virtio-modern.patch"); err != nil {
+		return fmt.Errorf("copying virtio-modern.patch: %w", err)
+	}
 
-	tc.Logf("installing DragonFly BSD %s onto /dev/vbd1...", dflyVersion)
+	tc.Logf("installing DragonFly BSD %s and building VirtIO 1.0 kernel onto /dev/vbd1...", dflyVersion)
 	if err := qemubuild.SSHRunStdin(sshCli, "/bin/sh -eu", installScript(), tc.Logf); err != nil {
 		return fmt.Errorf("install script failed: %w", err)
 	}
@@ -361,7 +396,12 @@ grep -q '^PermitRootLogin no' /mnt/target/etc/ssh/sshd_config || echo 'PermitRoo
 mkdir -p /mnt/target/usr/local/bin
 install -m 0755 /tmp/cigocacher /mnt/target/usr/local/bin/cigocacher
 
-# Create CI user and install dports packages inside chroot.
+# Stage kernel source archive and VirtIO 1.0 patch into target chroot.
+cp /tmp/kernel-src.tar.gz /mnt/target/tmp/kernel-src.tar.gz
+cp /tmp/virtio-modern.patch /mnt/target/tmp/virtio-modern.patch
+
+# Create CI user, install dports packages, and rebuild X86_64_GENERIC kernel
+# with modern VirtIO 1.0 support inside the target chroot.
 cp /etc/resolv.conf /mnt/target/etc/resolv.conf
 mount_devfs /mnt/target/dev
 chroot /mnt/target /bin/sh -eu <<'CHROOT'
@@ -380,6 +420,15 @@ ASSUME_ALWAYS_YES=yes pkg clean -a -y -q || true
 mkdir -p /usr/local/etc/sudoers.d
 printf '%s ALL=(ALL) NOPASSWD: ALL\n' > /usr/local/etc/sudoers.d/90-ci
 chmod 0440 /usr/local/etc/sudoers.d/90-ci
+
+mkdir -p /usr/src
+tar -xzf /tmp/kernel-src.tar.gz -C /usr/src
+cd /usr/src
+patch -p1 < /tmp/virtio-modern.patch
+make -j$(sysctl -n hw.ncpu) nativekernel KERNCONF=X86_64_GENERIC MODULES_OVERRIDE="dev/virtual/virtio"
+install -m 555 /usr/obj/usr/src/sys/X86_64_GENERIC/kernel.stripped /boot/kernel/kernel
+install -m 555 /usr/obj/usr/src/sys/X86_64_GENERIC/usr/src/sys/dev/virtual/virtio/*/*.ko /boot/kernel/
+rm -rf /usr/src /usr/obj /tmp/kernel-src.tar.gz /tmp/virtio-modern.patch
 CHROOT
 umount /mnt/target/dev
 
@@ -396,15 +445,18 @@ func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, 
 		return err
 	}
 	verifySerial := filepath.Join(tmpDir, "verify-serial.log")
-	tc.Logf("booting installed DragonFly BSD %s without live image to verify SSH...", dflyVersion)
+	tc.Logf("booting installed DragonFly BSD %s with modern VirtIO 1.0 to verify SSH...", dflyVersion)
 	start := time.Now()
 	vm, err := qemubuild.StartVM(ctx, qemubuild.VMConfig{
-		Name:      "dragonfly-verify",
-		Arch:      "amd64",
-		RAMMB:     ramMB,
-		CPUs:      cpus,
-		Disk:      work,
-		SSHPort:   sshPort,
+		Name:    "dragonfly-verify",
+		Arch:    "amd64",
+		RAMMB:   ramMB,
+		CPUs:    cpus,
+		SSHPort: sshPort,
+		ExtraArgs: []string{
+			"-drive", fmt.Sprintf("file=%s,format=qcow2,if=none,id=hd0,cache=writeback", work),
+			"-device", "virtio-blk-pci,drive=hd0,disable-legacy=on",
+		},
 		SerialLog: verifySerial,
 		Out:       tc.Output(),
 		Logf:      tc.Logf,
@@ -447,6 +499,73 @@ func verify(ctx context.Context, tc *buildy.TargetContext, tmpDir, work, ramMB, 
 	}
 	vm.SerialLog = ""
 	return nil
+}
+
+// extractKernelSrcTarball filters the full DragonFlyBSD release archive down to
+// the minimal subtrees needed by "make nativekernel" and strips the leading
+// top-level directory prefix.
+func extractKernelSrcTarball(srcTar, dstTar string) error {
+	in, err := os.Open(srcTar)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	gzr, err := gzip.NewReader(in)
+	if err != nil {
+		return err
+	}
+	defer gzr.Close()
+	tr := tar.NewReader(gzr)
+
+	out, err := os.Create(dstTar)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	gzw := gzip.NewWriter(out)
+	tw := tar.NewWriter(gzw)
+
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		slash := strings.IndexByte(hdr.Name, '/')
+		if slash < 0 || slash+1 >= len(hdr.Name) {
+			continue
+		}
+		rel := hdr.Name[slash+1:]
+		keep := rel == "Makefile" ||
+			rel == "Makefile.inc1" ||
+			strings.HasPrefix(rel, "share/") ||
+			strings.HasPrefix(rel, "include/") ||
+			strings.HasPrefix(rel, "sys/")
+		if !keep {
+			continue
+		}
+		newHdr := *hdr
+		newHdr.Name = rel
+		if newHdr.Typeflag == tar.TypeLink {
+			if ls := strings.IndexByte(newHdr.Linkname, '/'); ls >= 0 {
+				newHdr.Linkname = newHdr.Linkname[ls+1:]
+			}
+		}
+		if err := tw.WriteHeader(&newHdr); err != nil {
+			return err
+		}
+		if newHdr.Typeflag == tar.TypeReg && newHdr.Size > 0 {
+			if _, err := io.Copy(tw, tr); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gzw.Close()
 }
 
 func sendSlowLine(c net.Conn, line string) error {
