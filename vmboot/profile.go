@@ -385,33 +385,26 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "fuchsia":
 		signer, _ := fuchsia.CISSHKeyPair()
 		kargs := "TERM=xterm-256color kernel.serial=legacy kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
-		backends := []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro}
 		thvNitro := BootDirectKernel
-		nitroOK := true
-		nitroErr := ""
 		if spec.Arch == "arm64" {
 			kargs = "TERM=xterm-256color kernel.entropy-mixin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kernel.halt-on-panic=true"
-			backends = []Backend{BackendQEMU, BackendTHVKVM}
-			thvNitro = ""
-			nitroOK = false
-			nitroErr = "arm64 Nitro EifLoaderBoot returns EFI_UNSUPPORTED (requires PE/COFF EFI-stub kernel, not raw Linux arm64 Image)"
+			thvNitro = BootUEFI
 		}
 		return Profile{
-			SSHUser:           "fuchsia",
-			SSHSigner:         signer,
-			PoweroffCmd:       "dm poweroff",
-			RAMMB:             4096,
-			CPUs:              4,
-			SmokeCmds:         []string{"ls /", "ps"},
-			Backends:          backends,
-			QEMUBoot:          BootDirectKernel,
-			THVKVMBoot:        BootDirectKernel,
-			THVNitro:          thvNitro,
-			DiskBus:           DiskVirtioBlk,
-			NICModel:          NICVirtioNet,
-			KernelArgs:        kargs,
-			NitroSandbox:      nitroOK,
-			NitroSandboxError: nitroErr,
+			SSHUser:      "fuchsia",
+			SSHSigner:    signer,
+			PoweroffCmd:  "dm poweroff",
+			RAMMB:        4096,
+			CPUs:         4,
+			SmokeCmds:    []string{"ls /", "ps"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootDirectKernel,
+			THVKVMBoot:   BootDirectKernel,
+			THVNitro:     thvNitro,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			KernelArgs:   kargs,
+			NitroSandbox: true,
 		}, true
 	case "redox":
 		// The nightly's uutils cat crashes, so smoke commands avoid it.

@@ -5,16 +5,20 @@ package fuchsia
 
 import (
 	"bytes"
+	"debug/elf"
 	"encoding/binary"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/klauspost/compress/zstd"
 )
 
 const (
 	zbiTypeContainer     = 0x544f4f42 // "BOOT"
+	zbiTypeStorageKernel = 0x5254534b // "KSTR"
 	zbiTypeStorageBootfs = 0x42534642 // "BFSB"
+	zbiTypeCmdline       = 0x4c444d43 // "CMDL"
 	zbiItemMagic         = 0xb5781729
 	zbiItemNoCRC32       = 0x4a87e8d6
 	zbiFlagVersion       = 0x00010000
@@ -258,4 +262,312 @@ func writeZeroPad(buf *bytes.Buffer, n int) {
 		buf.Write(zeros[:k])
 		n -= k
 	}
+}
+
+// PatchARM64NitroZBI adapts an arm64 Fuchsia ZBI for UEFI booting on AWS Nitro
+// Graviton sandboxes (thv-nitro).
+//
+// It applies two targeted binary patches (verifying every original byte before
+// modifying) and appends cmdline as a ZBI_TYPE_CMDLINE item:
+//  1. In zircon/vmzircon/image.elf (inside KSTR), shifts the GICv3 ITS
+//     pre-mapped PCI DeviceID stride from slot<<3 (QEMU bus 0 slots 0..31) to
+//     slot<<8 (AWS Nitro buses 0..31 dev 0 fn 0) so MSI-X LPIs from VirtIO
+//     devices behind Nitro's PCIe switch are delivered.
+//  2. In driver/virt.so (inside BFSB), updates the hardcoded QEMU PCIe root
+//     constants (ECAM 0x20000000, bus range 1..15 skipping the bus-0 UART,
+//     MMIO32 0x84000000..0x90000000, MMIO64 0x400000000000, and legacy IRQ
+//     base 48 avoiding Nitro's SPCR UART IRQ 37).
+func PatchARM64NitroZBI(zbiBytes []byte, cmdline string) ([]byte, error) {
+	if len(zbiBytes) < 32 {
+		return nil, fmt.Errorf("zbi too short (%d bytes)", len(zbiBytes))
+	}
+	var cont zbiHeader
+	if err := binary.Read(bytes.NewReader(zbiBytes[:32]), binary.LittleEndian, &cont); err != nil {
+		return nil, err
+	}
+	if cont.Type != zbiTypeContainer || cont.Magic != zbiItemMagic {
+		return nil, fmt.Errorf("invalid ZBI container header (type=%#x magic=%#x)", cont.Type, cont.Magic)
+	}
+	end := 32 + int(cont.Length)
+	if end > len(zbiBytes) {
+		return nil, fmt.Errorf("truncated ZBI container: header length %d exceeds file size %d", cont.Length, len(zbiBytes))
+	}
+
+	var itemsOut bytes.Buffer
+	patchedKernel := false
+	patchedVirt := false
+	pos := 32
+	for pos < end {
+		if pos+32 > end {
+			return nil, fmt.Errorf("truncated ZBI item header at offset %d", pos)
+		}
+		var ih zbiHeader
+		if err := binary.Read(bytes.NewReader(zbiBytes[pos:pos+32]), binary.LittleEndian, &ih); err != nil {
+			return nil, err
+		}
+		if ih.Magic != zbiItemMagic {
+			return nil, fmt.Errorf("invalid ZBI item magic %#x at offset %d", ih.Magic, pos)
+		}
+		itemEnd := pos + 32 + int(ih.Length)
+		if itemEnd > end {
+			return nil, fmt.Errorf("truncated ZBI item payload at offset %d", pos)
+		}
+		payload := zbiBytes[pos+32 : itemEnd]
+		pos = pos + 32 + alignUp(int(ih.Length), 8)
+
+		if (ih.Type == zbiTypeStorageKernel && !patchedKernel) || (ih.Type == zbiTypeStorageBootfs && !patchedVirt) {
+			raw, err := decompressZBIItem(ih, payload)
+			if err != nil {
+				return nil, err
+			}
+			if ih.Type == zbiTypeStorageKernel {
+				if err := patchNitroKernelBootfs(raw); err != nil {
+					return nil, fmt.Errorf("patching KSTR vmzircon for Nitro: %w", err)
+				}
+				patchedKernel = true
+			} else {
+				if err := patchNitroVirtDriverBootfs(raw); err != nil {
+					return nil, fmt.Errorf("patching BFSB driver/virt.so for Nitro: %w", err)
+				}
+				patchedVirt = true
+			}
+			enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
+			if err != nil {
+				return nil, fmt.Errorf("creating zstd encoder: %w", err)
+			}
+			comp := enc.EncodeAll(raw, nil)
+			enc.Close()
+
+			newIH := zbiHeader{
+				Type:   ih.Type,
+				Length: uint32(len(comp)),
+				Extra:  uint32(len(raw)),
+				Flags:  (ih.Flags &^ zbiFlagCompressed) | zbiFlagVersion | zbiFlagCompressed,
+				Magic:  zbiItemMagic,
+				CRC32:  zbiItemNoCRC32,
+			}
+			if err := binary.Write(&itemsOut, binary.LittleEndian, newIH); err != nil {
+				return nil, err
+			}
+			itemsOut.Write(comp)
+			writeZeroPad(&itemsOut, alignUp(len(comp), 8)-len(comp))
+			continue
+		}
+
+		if err := binary.Write(&itemsOut, binary.LittleEndian, ih); err != nil {
+			return nil, err
+		}
+		itemsOut.Write(payload)
+		writeZeroPad(&itemsOut, alignUp(len(payload), 8)-len(payload))
+	}
+
+	if !patchedKernel {
+		return nil, fmt.Errorf("no KSTR kernel storage item found in ZBI")
+	}
+	if !patchedVirt {
+		return nil, fmt.Errorf("no BFSB BOOTFS item found in ZBI")
+	}
+
+	if cmdline != "" {
+		cmdPayload := append([]byte(cmdline), 0)
+		cmdIH := zbiHeader{
+			Type:   zbiTypeCmdline,
+			Length: uint32(len(cmdPayload)),
+			Flags:  zbiFlagVersion,
+			Magic:  zbiItemMagic,
+			CRC32:  zbiItemNoCRC32,
+		}
+		if err := binary.Write(&itemsOut, binary.LittleEndian, cmdIH); err != nil {
+			return nil, err
+		}
+		itemsOut.Write(cmdPayload)
+		writeZeroPad(&itemsOut, alignUp(len(cmdPayload), 8)-len(cmdPayload))
+	}
+
+	var out bytes.Buffer
+	newCont := zbiHeader{
+		Type:   cont.Type,
+		Length: uint32(itemsOut.Len()),
+		Extra:  cont.Extra,
+		Flags:  cont.Flags,
+		Magic:  zbiItemMagic,
+		CRC32:  zbiItemNoCRC32,
+	}
+	if err := binary.Write(&out, binary.LittleEndian, newCont); err != nil {
+		return nil, err
+	}
+	out.Write(itemsOut.Bytes())
+	return out.Bytes(), nil
+}
+
+func decompressZBIItem(ih zbiHeader, payload []byte) ([]byte, error) {
+	if ih.Flags&zbiFlagCompressed == 0 {
+		return append([]byte(nil), payload...), nil
+	}
+	dec, err := zstd.NewReader(nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating zstd decoder: %w", err)
+	}
+	defer dec.Close()
+	return dec.DecodeAll(payload, nil)
+}
+
+func findBootfsFile(bfs []byte, wantName string) ([]byte, error) {
+	if len(bfs) < 16 {
+		return nil, fmt.Errorf("bootfs too short (%d bytes)", len(bfs))
+	}
+	if binary.LittleEndian.Uint32(bfs[0:4]) != bootfsMagic {
+		return nil, fmt.Errorf("invalid bootfs magic")
+	}
+	dirSize := int(binary.LittleEndian.Uint32(bfs[4:8]))
+	if 16+dirSize > len(bfs) {
+		return nil, fmt.Errorf("bootfs directory overflows image")
+	}
+	dp := 16
+	for dp < 16+dirSize {
+		nameLen := int(binary.LittleEndian.Uint32(bfs[dp : dp+4]))
+		dataLen := int(binary.LittleEndian.Uint32(bfs[dp+4 : dp+8]))
+		dataOff := int(binary.LittleEndian.Uint32(bfs[dp+8 : dp+12]))
+		name := string(bytes.TrimRight(bfs[dp+12:dp+12+nameLen], "\x00"))
+		dp += 12 + alignUp(nameLen, 4)
+		if name == wantName {
+			if dataOff+dataLen > len(bfs) {
+				return nil, fmt.Errorf("bootfs entry %q overflows image", wantName)
+			}
+			return bfs[dataOff : dataOff+dataLen], nil
+		}
+	}
+	return nil, fmt.Errorf("bootfs entry %q not found", wantName)
+}
+
+func patchU32(buf []byte, off int, wantOld, newVal uint32, label string) error {
+	if off < 0 || off+4 > len(buf) {
+		return fmt.Errorf("%s: offset %#x out of bounds (len=%#x)", label, off, len(buf))
+	}
+	got := binary.LittleEndian.Uint32(buf[off : off+4])
+	if got != wantOld {
+		return fmt.Errorf("%s at %#x: got %#08x, want %#08x", label, off, got, wantOld)
+	}
+	binary.LittleEndian.PutUint32(buf[off:off+4], newVal)
+	return nil
+}
+
+func patchNitroKernelBootfs(kstr []byte) error {
+	img, err := findBootfsFile(kstr, "zircon/vmzircon/image.elf")
+	if err != nil {
+		return err
+	}
+	ef, err := elf.NewFile(bytes.NewReader(img))
+	if err != nil {
+		return fmt.Errorf("parsing vmzircon ELF: %w", err)
+	}
+	defer ef.Close()
+
+	vaToOff := func(va uint64) (int, error) {
+		for _, p := range ef.Progs {
+			if p.Type == elf.PT_LOAD && va >= p.Vaddr && va < p.Vaddr+p.Filesz {
+				return int(p.Off + (va - p.Vaddr)), nil
+			}
+		}
+		return 0, fmt.Errorf("vaddr %#x not in any PT_LOAD segment", va)
+	}
+
+	// Shift GICv3 ITS DeviceID step from 1<<35 (slot<<3, QEMU bus 0 slots 0..31)
+	// to 1<<40 (slot<<8, AWS Nitro PCIe buses 0..31 dev 0 fn 0) in gic_init_its
+	// (MAPD loop) and msi_alloc_block (MAPTI loop).
+	patches := []struct {
+		va      uint64
+		wantOld uint32
+		newVal  uint32
+		label   string
+	}{
+		{0x7421d0, 0xb25d73f6, 0xb2585ff6, "gic_init_its MAPD init (-1<<35 -> -1<<40)"},
+		{0x7421e8, 0xd2c00119, 0xd2c02019, "gic_init_its MAPD step (1<<35 -> 1<<40)"},
+		{0x777eac, 0xd2c00113, 0xd2c02013, "msi_alloc_block MAPTI step (1<<35 -> 1<<40)"},
+	}
+	for _, p := range patches {
+		off, err := vaToOff(p.va)
+		if err != nil {
+			return err
+		}
+		if err := patchU32(img, off, p.wantOld, p.newVal, p.label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func patchNitroVirtDriverBootfs(bfs []byte) error {
+	pkgIdx, err := findBootfsFile(bfs, "data/bootfs_packages")
+	if err != nil {
+		return err
+	}
+	var virtPkgMerkle string
+	for _, ln := range strings.Split(string(pkgIdx), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(ln), "="); ok && k == "virt/0" {
+			virtPkgMerkle = v
+			break
+		}
+	}
+	if virtPkgMerkle == "" {
+		return fmt.Errorf("virt/0 package not found in data/bootfs_packages")
+	}
+	far, err := findBootfsFile(bfs, "blob/"+virtPkgMerkle)
+	if err != nil {
+		return err
+	}
+	const key = "driver/virt.so="
+	idx := bytes.Index(far, []byte(key))
+	if idx < 0 {
+		return fmt.Errorf("driver/virt.so entry not found in virt/0 FAR")
+	}
+	rest := far[idx+len(key):]
+	if nl := bytes.IndexByte(rest, '\n'); nl >= 0 {
+		rest = rest[:nl]
+	}
+	virtBlob, err := findBootfsFile(bfs, "blob/"+string(rest))
+	if err != nil {
+		return err
+	}
+
+	// Verify and update kVirtPcieMcfg at 0x2940:
+	//   address=0x20000000, segment=0, start_bus=1 (skip bus 0 UART), end_bus=0x0f.
+	if got := binary.LittleEndian.Uint64(virtBlob[0x2940:0x2948]); got != 0x3f000000 {
+		return fmt.Errorf("virt.so kVirtPcieMcfg.address: got %#x, want 0x3f000000", got)
+	}
+	binary.LittleEndian.PutUint64(virtBlob[0x2940:0x2948], 0x20000000)
+	binary.LittleEndian.PutUint16(virtBlob[0x2948:0x294a], 0)
+	virtBlob[0x294a] = 1
+	virtBlob[0x294b] = 0x0f
+
+	// Verify and update kVirtPcieMmio32 at 0x2830: [0x84000000, 0x90000000).
+	if gotBase, gotSz := binary.LittleEndian.Uint64(virtBlob[0x2830:0x2838]), binary.LittleEndian.Uint64(virtBlob[0x2838:0x2840]); gotBase != 0x10000000 || gotSz != 0x2eff0000 {
+		return fmt.Errorf("virt.so kVirtPcieMmio32: got (%#x, %#x)", gotBase, gotSz)
+	}
+	binary.LittleEndian.PutUint64(virtBlob[0x2830:0x2838], 0x84000000)
+	binary.LittleEndian.PutUint64(virtBlob[0x2838:0x2840], 0x0c000000)
+
+	// Patch MMIO64 window, ECAM physical VMO base (bus 1 = 0x20100000),
+	// non-colliding legacy IRQ base (48..51 instead of 35..38 which collides
+	// with Nitro's SPCR UART IRQ 37), and start_bus_num=1 in GetPciPlatformInfo.
+	patches := []struct {
+		off     int
+		wantOld uint32
+		newVal  uint32
+		label   string
+	}{
+		{0x21420, 0xd2c01008, 0xd2c80008, "kVirtPcieMmio64 (0x80_0000_0000 -> 0x4000_0000_0000)"},
+		{0x50864, 0x52a7e001, 0x52a40201, "ECAM VMO base (0x3f000000 -> 0x20100000)"},
+		{0x41364, 0x52800474, 0x52800614, "CreateInterrupts base (35 -> 48)"},
+		{0x413d8, 0x71009e9f, 0x7100d29f, "CreateInterrupts end (39 -> 52)"},
+		{0x413f8, 0x0f018469, 0x0f018609, "CreateInterrupts routing base (35 -> 48)"},
+		{0x42a94, 0x52800478, 0x52800618, "GetPciPlatformInfo IRQ base (35 -> 48)"},
+		{0x42af8, 0x5281e00a, 0x5281e02a, "GetPciPlatformInfo start/end bus (0..15 -> 1..15)"},
+	}
+	for _, p := range patches {
+		if err := patchU32(virtBlob, p.off, p.wantOld, p.newVal, p.label); err != nil {
+			return err
+		}
+	}
+	return nil
 }
