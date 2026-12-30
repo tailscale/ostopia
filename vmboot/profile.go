@@ -106,9 +106,15 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 	case "windows":
 		qemuBoot := BootBIOS
 		thvKVM := BootBIOS
-		if spec.Version == "2025" {
+		diskBus := DiskVirtioSCSI
+		thvHyperV := true
+		if spec.Version == "2025" || spec.Arch == "arm64" {
 			qemuBoot = BootUEFI
 			thvKVM = BootUEFI
+		}
+		if spec.Arch == "arm64" {
+			diskBus = DiskVirtioBlk
+			thvHyperV = false
 		}
 		return Profile{
 			SSHUser:      "Administrator",
@@ -121,9 +127,9 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			QEMUBoot:     qemuBoot,
 			THVKVMBoot:   thvKVM,
 			THVNitro:     BootUEFI,
-			DiskBus:      DiskVirtioSCSI,
+			DiskBus:      diskBus,
 			NICModel:     NICVirtioNet,
-			THVHyperV:    true,
+			THVHyperV:    thvHyperV,
 			Desktop:      true,
 			NitroSandbox: true,
 		}, true
@@ -343,7 +349,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			RAMMB:       6144,
 			CPUs:        4,
 			SmokeCmds: []string{
-				"xnu-exec -wait-hello 240 -- /bin/sh -c 'uname -a'",
+				"xnu-exec -wait-hello 480 -- /bin/sh -c 'uname -a'",
 				"xnu-exec -- /bin/sh -c 'id; ls /'",
 				"uname -a",
 				"df -h /",

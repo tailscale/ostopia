@@ -44,6 +44,60 @@ func TestRenderAutounattend(t *testing.T) {
 	}
 }
 
+func TestRenderAutounattendARM64(t *testing.T) {
+	for _, tc := range []struct {
+		name, wimIndex, productKey string
+	}{
+		{"Windows 11 Pro (client ISO)", "3", genericWin11ProKey},
+		{"Windows 11 IoT Enterprise LTSC 2024 Eval", "1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := RenderAutounattendARM64("w11", tc.wimIndex, tc.productKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec := xml.NewDecoder(bytes.NewReader(got))
+			for {
+				_, err := dec.Token()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("output is not well-formed XML: %v", err)
+				}
+			}
+			s := string(got)
+			for _, ph := range []string{virtioOSPlaceholder, wimIndexPlaceholder, productKeyPlaceholder} {
+				if strings.Contains(s, ph) {
+					t.Errorf("output still contains %s", ph)
+				}
+			}
+			if !strings.Contains(s, "<Value>"+tc.wimIndex+"</Value>") {
+				t.Errorf("output lacks WIM index %s", tc.wimIndex)
+			}
+			if tc.productKey != "" && !strings.Contains(s, "<Key>"+tc.productKey+"</Key>") {
+				t.Errorf("output lacks product key %s", tc.productKey)
+			}
+			for _, drive := range []string{"D:", "E:"} {
+				for _, drv := range []string{"viostor", "NetKVM", "vioscsi", "Balloon", "viorng", "vioserial", "viogpudo", "vioinput"} {
+					if want := drive + `\` + drv + `\w11\ARM64`; !strings.Contains(s, want) {
+						t.Errorf("output lacks ARM64 driver path %s", want)
+					}
+				}
+			}
+			if !strings.Contains(s, `processorArchitecture="arm64"`) {
+				t.Errorf("output lacks arm64 processorArchitecture")
+			}
+			if strings.Contains(s, `processorArchitecture="amd64"`) {
+				t.Errorf("output contains amd64 processorArchitecture")
+			}
+			if !strings.Contains(s, "BypassTPMCheck") || !strings.Contains(s, "BypassSecureBootCheck") {
+				t.Errorf("output lacks LabConfig hardware requirement bypasses")
+			}
+		})
+	}
+}
+
 func TestParseNitroAndManifest(t *testing.T) {
 	cases := []struct {
 		extra   map[string]string

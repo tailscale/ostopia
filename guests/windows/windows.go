@@ -39,20 +39,36 @@ var autounattendTemplate []byte
 //go:embed setup.ps1
 var setupPS1 []byte
 
+//go:embed autounattend-arm64.xml
+var autounattendARM64Template []byte
+
+//go:embed setup-arm64.ps1
+var setupARM64PS1 []byte
+
 const (
-	virtioURL           = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
-	virtioOSPlaceholder = "@VIRTIO_OS@"
+	virtioURL             = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+	virtioOSPlaceholder   = "@VIRTIO_OS@"
+	wimIndexPlaceholder   = "@WIM_INDEX@"
+	productKeyPlaceholder = "@PRODUCT_KEY_XML@"
+	// genericWin11ProKey is Microsoft's standard generic install key for
+	// Windows 11 Pro so retail multi-edition setup proceeds unattended.
+	genericWin11ProKey = "VK7JG-NPHTM-C97JM-9MPGT-3V66T"
 )
 
 var virtioOSDir = map[string]string{
 	"2022": "2k22",
 	"2025": "2k25",
+	"11":   "w11",
 }
 
 type builder struct {
-	spec       image.Spec
-	aliases    []string
-	winVersion string
+	spec         image.Spec
+	aliases      []string
+	winVersion   string
+	arch         string
+	arm64ISOName string // default ISO filename in ~/.cache/windows-iso for arm64
+	wimIndex     string // edition index inside sources\install.wim for arm64
+	productKey   string // optional generic install key for retail arm64 ISOs
 }
 
 // New2022 returns the builder for Windows Server 2022.
@@ -61,6 +77,7 @@ func New2022() ostopia.Builder {
 		spec:       image.Spec{OS: "windows", Distro: "server", Version: "2022", Arch: "amd64"},
 		aliases:    []string{"windows", "windows-2022"},
 		winVersion: "2022",
+		arch:       "amd64",
 	}
 }
 
@@ -70,16 +87,52 @@ func New2025() ostopia.Builder {
 		spec:       image.Spec{OS: "windows", Distro: "server", Version: "2025", Arch: "amd64"},
 		aliases:    []string{"windows-2025"},
 		winVersion: "2025",
+		arch:       "amd64",
+	}
+}
+
+// New11Client returns the builder for the Windows 11 Pro client arm64 image.
+func New11Client() ostopia.Builder {
+	return &builder{
+		spec:         image.Spec{OS: "windows", Distro: "client", Version: "11", Arch: "arm64"},
+		aliases:      []string{"windows-11", "windows-client-11"},
+		winVersion:   "11",
+		arch:         "arm64",
+		arm64ISOName: "Windows11_Client_arm64_en-us_26300_9457.iso",
+		wimIndex:     "3",
+		productKey:   genericWin11ProKey,
+	}
+}
+
+// New11LTSC returns the builder for the Windows 11 IoT Enterprise LTSC 2024
+// evaluation arm64 image.
+func New11LTSC() ostopia.Builder {
+	return &builder{
+		spec:         image.Spec{OS: "windows", Distro: "ltsc", Version: "11", Arch: "arm64"},
+		aliases:      []string{"windows-ltsc", "windows-ltsc-11"},
+		winVersion:   "11",
+		arch:         "arm64",
+		arm64ISOName: "win-arm64-ltsc-CLIENT_IOT_LTSC_EVAL_A64FRE_en-us.iso",
+		wimIndex:     "1",
 	}
 }
 
 func (w *builder) Spec() image.Spec  { return w.spec }
 func (w *builder) Aliases() []string { return w.aliases }
 func (w *builder) Desc() string {
+	if w.arch == "arm64" {
+		if w.spec.Distro == "ltsc" {
+			return "Windows 11 IoT Enterprise LTSC 2024 (arm64, eval)"
+		}
+		return "Windows 11 Pro (arm64, 26300)"
+	}
 	return "Windows Server " + w.winVersion + " + fast-restore migration snapshot"
 }
 
 func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {
+	if w.arch == "arm64" {
+		return w.registerARM64(b, cfg)
+	}
 	nitro, err := parseNitro(cfg)
 	if err != nil {
 		return err
@@ -194,7 +247,7 @@ func (w *builder) manifestSpec(nitro bool) ostopia.ManifestSpec {
 		DiskFile:   "disk.qcow2",
 		USBTablet:  true,
 	}
-	if !nitro {
+	if !nitro && w.arch != "arm64" {
 		ms.SnapshotFile = "vm-state.bin"
 	}
 	return ms
@@ -366,6 +419,497 @@ waitLoop:
 	case <-time.After(10 * time.Second):
 		return errors.New("timed out waiting for Windows serial console EOF")
 	}
+	return nil
+}
+
+// RenderAutounattendARM64 substitutes the VirtIO OS directory (w11), WIM
+// image index, and optional product key into the embedded arm64 answer file.
+func RenderAutounattendARM64(virtioOS, wimIndex, productKey string) ([]byte, error) {
+	keyXML := ""
+	if productKey != "" {
+		keyXML = "<Key>" + productKey + "</Key>"
+	}
+	out := autounattendARM64Template
+	for _, sub := range []struct{ placeholder, value string }{
+		{virtioOSPlaceholder, virtioOS},
+		{wimIndexPlaceholder, wimIndex},
+		{productKeyPlaceholder, keyXML},
+	} {
+		if !bytes.Contains(out, []byte(sub.placeholder)) {
+			return nil, fmt.Errorf("arm64 autounattend.xml missing %s placeholder", sub.placeholder)
+		}
+		out = bytes.ReplaceAll(out, []byte(sub.placeholder), []byte(sub.value))
+	}
+	return out, nil
+}
+
+func (w *builder) registerARM64(b *buildy.Build, cfg ostopia.Config) error {
+	isoDir := filepath.Join(cfg.CacheRoot, "windows-iso")
+	winISO := cfg.ExtraOr("win-iso", filepath.Join(isoDir, w.arm64ISOName))
+	virtioISO := cfg.ExtraOr("virtio-iso", filepath.Join(isoDir, "virtio-win.iso"))
+
+	var minted *ostopia.VersionDir
+
+	b.Target("deps", &buildy.Target{
+		Desc:      "Ensure arm64 QEMU and xorriso are installed",
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			if err := ostopia.EnsureBins(ctx, []string{"xorriso"}, tc.Logf); err != nil {
+				return err
+			}
+			return ostopia.EnsureQEMUForArch(ctx, cfg, "arm64", tc.Logf)
+		},
+	})
+
+	b.Target("download", &buildy.Target{
+		Desc:      "Verify Windows arm64 ISO and VirtIO drivers ISO",
+		NoClean:   true,
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			if err := ostopia.Download(ctx, cfg, ostopia.DownloadSpec{
+				Dest:         virtioISO,
+				URL:          virtioURL,
+				S3MirrorName: "virtio-win.iso",
+			}, tc.Logf); err != nil {
+				return err
+			}
+			return ostopia.Download(ctx, cfg, ostopia.DownloadSpec{
+				Dest:         winISO,
+				S3MirrorName: w.arm64ISOName,
+				ManualInstructions: fmt.Sprintf(
+					"Download the Windows 11 arm64 ISO manually (it is not redistributable).\nSave to:\n  %s", winISO),
+			}, tc.Logf)
+		},
+	})
+
+	b.Target("image", &buildy.Target{
+		Desc:      "Build base " + w.spec.ID() + " QCOW2 via unattended install",
+		Deps:      []string{"deps", "download"},
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			vd, err := ostopia.MintVersionDir(cfg, w.spec)
+			if err != nil {
+				return err
+			}
+			minted = vd
+			return w.buildARM64Image(ctx, tc, cfg, winISO, virtioISO, filepath.Join(vd.Dir, "disk.qcow2"))
+		},
+	})
+
+	b.Target("build", &buildy.Target{
+		Desc:      "Build Windows arm64 base image, verify boot, and write manifest.json",
+		Deps:      []string{"image"},
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			if minted == nil {
+				return errors.New("no built Windows version dir available")
+			}
+			if err := w.verifyARM64Image(ctx, tc, cfg, filepath.Join(minted.Dir, "disk.qcow2")); err != nil {
+				return err
+			}
+			_, err := ostopia.WriteManifest(minted, w.manifestSpec(true))
+			return err
+		},
+	})
+
+	b.Target("push", &buildy.Target{
+		Desc:      "Build, verify, record boot extents, and upload " + w.spec.ID() + " image to S3",
+		Deps:      []string{"build"},
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			if minted == nil {
+				return errors.New("no built Windows version dir available to push")
+			}
+			return ostopia.Publish(ctx, cfg, minted, w.manifestSpec(true), []string{"disk.qcow2"}, tc.Logf)
+		},
+	})
+
+	return nil
+}
+
+// statusDiskSizeBytes is the size of the small FAT status disk attached to
+// arm64 install VMs. setup-arm64.ps1 writes ASCII progress lines that the host
+// polls directly from the raw file.
+const statusDiskSizeBytes = 64 << 20
+
+func (w *builder) buildARM64Image(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, winISO, virtioISO, outDisk string) error {
+	virtioOS := virtioOSDir[w.winVersion]
+	if virtioOS == "" {
+		return fmt.Errorf("unsupported Windows version %q", w.winVersion)
+	}
+	tmpDir, err := os.MkdirTemp("", "win-arm64-build-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	answerDir := filepath.Join(tmpDir, "answer")
+	if err := os.MkdirAll(answerDir, 0755); err != nil {
+		return err
+	}
+	auBytes, err := RenderAutounattendARM64(virtioOS, w.wimIndex, w.productKey)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(answerDir, "autounattend.xml"), auBytes, 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(answerDir, "setup-arm64.ps1"), setupARM64PS1, 0644); err != nil {
+		return err
+	}
+
+	cigocacherDst := filepath.Join(answerDir, "cigocacher.exe")
+	if prebuilt := cfg.ExtraOr("cigocacher", ""); prebuilt != "" {
+		tc.Logf("using prebuilt cigocacher.exe from %s", prebuilt)
+		if err := qemubuild.CopyFile(prebuilt, cigocacherDst); err != nil {
+			return err
+		}
+	} else {
+		tc.Logf("cross-compiling cigocacher (windows/arm64)...")
+		if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cigocacherDst, "windows", "arm64", ""); err != nil {
+			return err
+		}
+	}
+
+	answerISO := filepath.Join(tmpDir, "answer.iso")
+	if err := tc.Command(ctx, "xorriso", "-as", "mkisofs", "-quiet", "-o", answerISO, "-J", "-r", answerDir); err != nil {
+		return err
+	}
+
+	defaultDisk := "40G"
+	if w.spec.Distro == "client" {
+		defaultDisk = "50G"
+	}
+	diskSize := cfg.ExtraOr("disk-size", defaultDisk)
+	ramMB := cfg.ExtraOr("ram", "6144")
+	cpus := cfg.ExtraOr("cpus", "4")
+
+	workDisk := filepath.Join(tmpDir, "work.qcow2")
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "create", "-f", "qcow2", workDisk, diskSize); err != nil {
+		return err
+	}
+
+	// Create the small FAT status disk that setup-arm64.ps1 writes ASCII
+	// progress lines into. Pre-formatting it with mkfs.vfat when available
+	// lets Windows auto-mount it with label STATUS immediately.
+	statusDisk := filepath.Join(tmpDir, "status.raw")
+	sf, err := os.Create(statusDisk)
+	if err != nil {
+		return err
+	}
+	if err := sf.Truncate(statusDiskSizeBytes); err != nil {
+		sf.Close()
+		return err
+	}
+	if err := sf.Close(); err != nil {
+		return err
+	}
+	mkfs := ""
+	for _, cand := range []string{"mkfs.vfat", "/usr/sbin/mkfs.vfat", "/sbin/mkfs.vfat"} {
+		if p, err := exec.LookPath(cand); err == nil {
+			mkfs = p
+			break
+		}
+	}
+	if mkfs != "" {
+		if err := tc.Command(ctx, mkfs, "-F", "32", "-n", "STATUS", statusDisk); err != nil {
+			tc.Logf("warning: mkfs.vfat failed (%v); guest will initialize status disk", err)
+		}
+	}
+
+	fw := qemu.FindARM64Firmware()
+	if fw == "" {
+		return fmt.Errorf("arm64 UEFI firmware not found (install qemu-efi-aarch64/AAVMF)")
+	}
+	bin, machine, cpu := qemu.DefaultsForArch("arm64")
+
+	qmpSock := filepath.Join(tmpDir, "qmp.sock")
+	serialLog := filepath.Join(tmpDir, "serial.log")
+
+	args := []string{
+		"-name", "windows-arm64-build",
+		"-machine", machine,
+		"-cpu", cpu,
+		"-smp", cpus,
+		"-m", ramMB,
+		"-nodefaults",
+		"-bios", fw,
+		// The Windows root disk (virtio-blk / viostor ARM64 driver).
+		"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=unsafe", workDisk),
+		"-device", "virtio-blk-pci,drive=hd0,bootindex=1",
+		// The FAT status disk polled by the host.
+		"-drive", fmt.Sprintf("id=sd0,file=%s,format=raw,if=none,cache=writeback", statusDisk),
+		"-device", "virtio-blk-pci,drive=sd0",
+		// Attach the Windows, VirtIO, and answer ISOs over xHCI usb-storage
+		// with media=cdrom. AAVMF lacks an AHCI/SATA driver, whereas both
+		// AAVMF (XhciDxe) and WinPE (USBXHCI + USBSTOR) support USB CD-ROMs
+		// out of the box before VirtIO drivers load.
+		"-device", "qemu-xhci,id=xhci,p2=8,p3=8",
+		"-drive", fmt.Sprintf("file=%s,media=cdrom,readonly=on,if=none,id=cd0", winISO),
+		"-device", "usb-storage,drive=cd0,bus=xhci.0,bootindex=2",
+		"-drive", fmt.Sprintf("file=%s,media=cdrom,readonly=on,if=none,id=cd1", virtioISO),
+		"-device", "usb-storage,drive=cd1,bus=xhci.0",
+		"-drive", fmt.Sprintf("file=%s,media=cdrom,readonly=on,if=none,id=cd2", answerISO),
+		"-device", "usb-storage,drive=cd2,bus=xhci.0",
+		"-device", "virtio-net-pci,netdev=net0",
+		"-netdev", "user,id=net0",
+		"-device", "virtio-rng-pci",
+		"-device", "ramfb",
+		"-device", "usb-kbd,bus=xhci.0",
+		"-device", "usb-tablet,bus=xhci.0",
+		"-serial", "file:"+serialLog,
+		"-qmp", fmt.Sprintf("unix:%s,server,nowait", qmpSock),
+		"-display", "none",
+	}
+
+	tc.Logf("starting %s unattended install under UEFI (AARCH64)...", w.spec.ID())
+	vm, err := qemubuild.StartRawVM(ctx, qemu.ResolveBin(bin), args, serialLog, tc.Output(), tc.Logf)
+	if err != nil {
+		return err
+	}
+
+	// Press Enter briefly via QMP to pass the UEFI "Press any key to boot
+	// from CD or DVD" prompt on the first boot without colliding with WinPE
+	// once Setup starts (~10s in).
+	go func() {
+		for range 6 {
+			time.Sleep(time.Second)
+			if qc, err := qemubuild.DialQMPTimeout(qmpSock, time.Second); err == nil {
+				_ = qc.SendKey("ret")
+				qc.Close()
+			}
+		}
+	}()
+
+	timeout := time.After(90 * time.Minute)
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	start := time.Now()
+	loggedStatus := map[string]bool{}
+	var completeDeadline <-chan time.Time
+
+waitInstall:
+	for {
+		select {
+		case err := <-vm.Done:
+			if err != nil {
+				tc.Logf("QEMU exited with error: %v", err)
+			}
+			if err := checkARM64StatusDisk(statusDisk, loggedStatus, tc.Logf); err != nil {
+				return err
+			}
+			break waitInstall
+		case <-ticker.C:
+			elapsed := time.Since(start).Round(time.Second)
+			size := "?"
+			if fi, err := os.Stat(workDisk); err == nil {
+				size = qemubuild.FormatSize(fi.Size())
+			}
+			rd, wr := queryDiskIO(qmpSock)
+			ioPart := ""
+			if rd > 0 || wr > 0 {
+				ioPart = fmt.Sprintf(", disk: %s read / %s written", qemubuild.FormatSize(rd), qemubuild.FormatSize(wr))
+			}
+			tc.Logf("  %v elapsed, image: %s%s", elapsed, size, ioPart)
+			done, err := pollARM64StatusDisk(statusDisk, loggedStatus, tc.Logf)
+			if done && err != nil {
+				vm.Kill()
+				<-vm.Done
+				return err
+			}
+			if done && completeDeadline == nil {
+				// Let Stop-Computer flush NTFS and registry hives cleanly.
+				tc.Logf("setup script reported completion; waiting for clean guest shutdown...")
+				completeDeadline = time.After(3 * time.Minute)
+			}
+		case <-completeDeadline:
+			tc.Logf("guest did not power off within 3m after completion; killing QEMU...")
+			vm.Kill()
+			<-vm.Done
+			break waitInstall
+		case <-timeout:
+			vm.Kill()
+			<-vm.Done
+			return errors.New("Windows arm64 build timed out after 90m")
+		case <-ctx.Done():
+			vm.Kill()
+			<-vm.Done
+			return ctx.Err()
+		}
+	}
+
+	tc.Logf("compacting QCOW2 with zstd -> %s...", outDisk)
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-c", "-f", "qcow2", "-O", "qcow2", "-o", "cluster_size=65536,compression_type=zstd", workDisk, outDisk); err != nil {
+		return fmt.Errorf("compacting disk image: %w", err)
+	}
+	if fi, err := os.Stat(outDisk); err == nil {
+		tc.Logf("built %s (%s)", outDisk, qemubuild.FormatSize(fi.Size()))
+	}
+	return nil
+}
+
+func isStatusLine(line string) bool {
+	return strings.HasPrefix(line, "STEP ") ||
+		strings.HasPrefix(line, "INFO:") ||
+		strings.HasPrefix(line, "WARN:") ||
+		strings.HasPrefix(line, "FAIL:") ||
+		(strings.HasPrefix(line, "ALL ") && strings.HasSuffix(line, " STEPS COMPLETE"))
+}
+
+// pollARM64StatusDisk reads the raw FAT status disk, logs any new ASCII
+// progress lines, and reports whether the setup script finished (either
+// successfully or with a failure).
+func pollARM64StatusDisk(statusDisk string, logged map[string]bool, logf func(string, ...any)) (done bool, err error) {
+	raw, rerr := os.ReadFile(statusDisk)
+	if rerr != nil || len(raw) == 0 {
+		return false, nil
+	}
+	for _, line := range extractASCIILines(raw) {
+		if !isStatusLine(line) {
+			continue
+		}
+		if !logged[line] {
+			logged[line] = true
+			logf("  [setup] %s", line)
+		}
+		if strings.HasPrefix(line, "FAIL:") {
+			return true, errors.New("Windows arm64 setup script failed: " + strings.TrimPrefix(line, "FAIL:"))
+		}
+		if strings.HasPrefix(line, "ALL ") && strings.HasSuffix(line, " STEPS COMPLETE") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkARM64StatusDisk validates the final status disk contents once the
+// install VM has exited.
+func checkARM64StatusDisk(statusDisk string, logged map[string]bool, logf func(string, ...any)) error {
+	raw, err := os.ReadFile(statusDisk)
+	if err != nil {
+		return fmt.Errorf("reading status disk: %w", err)
+	}
+	sawComplete := false
+	for _, line := range extractASCIILines(raw) {
+		if !isStatusLine(line) {
+			continue
+		}
+		if !logged[line] {
+			logged[line] = true
+			logf("  [setup] %s", line)
+		}
+		if strings.HasPrefix(line, "FAIL:") {
+			return errors.New("Windows arm64 setup script failed: " + strings.TrimPrefix(line, "FAIL:"))
+		}
+		if strings.HasPrefix(line, "ALL ") && strings.HasSuffix(line, " STEPS COMPLETE") {
+			sawComplete = true
+		}
+	}
+	if !sawComplete {
+		return errors.New("Windows arm64 guest provisioning did not complete")
+	}
+	return nil
+}
+
+// extractASCIILines extracts printable ASCII runs of at least 8 characters
+// from a raw FAT image so the host can read progress.txt without mounting it.
+func extractASCIILines(raw []byte) []string {
+	var lines []string
+	start := -1
+	for i, b := range raw {
+		printable := b >= 0x20 && b < 0x7f
+		if printable {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			if run := raw[start:i]; len(run) >= 8 {
+				lines = append(lines, strings.TrimSpace(string(run)))
+			}
+			start = -1
+		}
+	}
+	if start >= 0 {
+		if run := raw[start:]; len(run) >= 8 {
+			lines = append(lines, strings.TrimSpace(string(run)))
+		}
+	}
+	return lines
+}
+
+func (w *builder) verifyARM64Image(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, disk string) error {
+	tmpDir, err := os.MkdirTemp("", "win-arm64-verify-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	sshPort, err := qemubuild.FreeTCPPort()
+	if err != nil {
+		return err
+	}
+	fw := qemu.FindARM64Firmware()
+	if fw == "" {
+		return fmt.Errorf("arm64 UEFI firmware not found")
+	}
+	bin, machine, cpu := qemu.DefaultsForArch("arm64")
+	serialLog := filepath.Join(tmpDir, "serial.log")
+
+	tc.Logf("booting installed %s without install media to verify SSH...", w.spec.ID())
+	args := []string{
+		"-name", "windows-arm64-verify",
+		"-machine", machine,
+		"-cpu", cpu,
+		"-smp", "4",
+		"-m", "4096",
+		"-nodefaults",
+		"-bios", fw,
+		"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,snapshot=on,cache=unsafe", disk),
+		"-device", "virtio-blk-pci,drive=hd0",
+		"-device", "virtio-net-pci,netdev=net0",
+		"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
+		"-device", "virtio-rng-pci",
+		"-device", "ramfb",
+		"-device", "qemu-xhci",
+		"-device", "usb-kbd",
+		"-device", "usb-tablet",
+		"-serial", "file:"+serialLog,
+		"-display", "none",
+	}
+	vm, err := qemubuild.StartRawVM(ctx, qemu.ResolveBin(bin), args, serialLog, tc.Output(), tc.Logf)
+	if err != nil {
+		return err
+	}
+	defer vm.Kill()
+
+	sc, err := qemubuild.WaitForSSH(ctx, sshPort, "Administrator", []ssh.AuthMethod{ssh.Password("admin")}, 15*time.Minute, tc.Logf)
+	if err != nil {
+		return fmt.Errorf("verify SSH: %w", err)
+	}
+	defer sc.Close()
+
+	checks := []string{
+		`cmd /c ver`,
+		`git --version`,
+		`dir C:\tsci\bin\cigocacher.exe`,
+		`systeminfo | findstr /B /C:"OS Name" /C:"OS Version"`,
+	}
+	for _, c := range checks {
+		tc.Logf("  $ %s", c)
+		if err := qemubuild.SSHRun(sc, c, tc.Logf); err != nil {
+			return fmt.Errorf("verify check %q failed: %w", c, err)
+		}
+	}
+
+	tc.Logf("shutting down verification VM...")
+	_ = qemubuild.SSHRun(sc, `Stop-Computer -Force`, tc.Logf)
+	sc.Close()
+	if err := vm.Wait(3 * time.Minute); err != nil {
+		tc.Logf("verify QEMU exited with: %v", err)
+	}
+	vm.SerialLog = ""
 	return nil
 }
 

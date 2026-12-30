@@ -9,7 +9,7 @@ Tailscale client issues on different systems (e.g.
 [Linux DNS](https://tailscale.com/blog/sisyphean-dns-client-linux)), where we
 often need [GUI desktop support](#gui).
 
-OStopia currently includes definitions for 77 guest images, 63 of which are
+OStopia currently includes definitions for 79 guest images, 70 of which are
 [pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
 can serve cached byte ranges on demand from
 [guestnet](https://pkg.go.dev/github.com/tailscale/tb/guestnet).
@@ -62,8 +62,8 @@ can serve cached byte ranges on demand from
 
 * [Server 2022](https://www.microsoft.com/windows-server)[^byo][^snapshot]: amd64
 * [Server 2025](https://www.microsoft.com/windows-server)[^byo][^snapshot]: amd64
-* [Windows 11 Pro](https://www.microsoft.com/windows/windows-11)[^byo]: arm64, work in progress
-* [Windows 11 IoT Enterprise LTSC 2024 eval](https://learn.microsoft.com/windows/iot/iot-enterprise/ltsc/)[^byo]: arm64, work in progress
+* [Windows 11 Pro](https://www.microsoft.com/windows/windows-11)[^byo]: arm64
+* [Windows 11 IoT Enterprise LTSC 2024 eval](https://learn.microsoft.com/windows/iot/iot-enterprise/ltsc/)[^byo]: arm64
 
 ### macOS
 
