@@ -163,8 +163,14 @@ func bootDefaultsFor(hostOS, hostArch string, hasKVM bool, guestArch string) (bi
 	}
 }
 
+// ForceTCG reports whether the caller explicitly disabled KVM acceleration via
+// OSTOPIA_QEMU_TCG=1 in favor of QEMU TCG software emulation.
+func ForceTCG() bool {
+	return os.Getenv("OSTOPIA_QEMU_TCG") == "1"
+}
+
 func hasOpenableKVM() bool {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" || ForceTCG() {
 		return false
 	}
 	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)

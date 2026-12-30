@@ -38,3 +38,17 @@ func TestBootDefaultsFor(t *testing.T) {
 		})
 	}
 }
+
+func TestForceTCG(t *testing.T) {
+	t.Setenv("OSTOPIA_QEMU_TCG", "")
+	if ForceTCG() {
+		t.Fatal("ForceTCG() = true with empty env, want false")
+	}
+	t.Setenv("OSTOPIA_QEMU_TCG", "1")
+	if !ForceTCG() {
+		t.Fatal("ForceTCG() = false with OSTOPIA_QEMU_TCG=1, want true")
+	}
+	if hasOpenableKVM() {
+		t.Fatal("hasOpenableKVM() = true with OSTOPIA_QEMU_TCG=1, want false")
+	}
+}

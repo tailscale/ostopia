@@ -165,6 +165,12 @@ jobs:
 
       - name: Build ${{ inputs.image }}
         run: |
+          # GitHub Actions' nested AMD SVM KVM runners leave ReactOS amd64's
+          # CR8 IRQL stuck above APC_LEVEL during PnP startup; run it under
+          # QEMU TCG in CI instead.
+          case "${{ inputs.image }}" in
+            reactos-*-amd64) export OSTOPIA_QEMU_TCG=1 ;;
+          esac
           ./ostopia-cli "${{ inputs.image }}" \
             --channel="${{ inputs.channel }}" \
             --verbose \
@@ -176,6 +182,10 @@ jobs:
           TEST_TIMEOUT="5m"
           case "${{ inputs.image }}" in
             xnulinux-*) TEST_TIMEOUT="15m" ;;
+            reactos-*-amd64)
+              export OSTOPIA_QEMU_TCG=1
+              TEST_TIMEOUT="10m"
+              ;;
             *-arm64) TEST_TIMEOUT="10m" ;;
             *-s390x|*-riscv64) TEST_TIMEOUT="15m" ;;
           esac

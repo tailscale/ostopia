@@ -226,16 +226,24 @@ func BuildQEMUArgs(
 		// neoverse-v1 provides ARMv8.4 with fast impdef PAC under TCG.
 		cpu = "neoverse-v1,pauth-impdef=on"
 	}
-	if spec.OS == "reactos" && spec.Arch == "amd64" && strings.Contains(machine, "accel=kvm") {
-		// Avoid Intel-only Skylake-Server-v3 on AMD EPYC KVM hosts (such as
-		// GitHub Actions runners), where it stalls ReactOS amd64 after freeldr.
-		cpu = "host"
+	cpus := prof.CPUs
+	if spec.OS == "reactos" && spec.Arch == "amd64" {
+		if strings.Contains(machine, "accel=tcg") {
+			// Under TCG (e.g. OSTOPIA_QEMU_TCG=1 on nested-KVM CI runners),
+			// use qemu64 and a single vCPU matching ReactOS's UP APIC HAL.
+			cpu = "qemu64"
+			cpus = 1
+		} else if strings.Contains(machine, "accel=kvm") {
+			// Avoid Intel-only Skylake-Server-v3 so KVM works on both Intel
+			// and bare-metal AMD hosts.
+			cpu = "host"
+		}
 	}
 	args := []string{
 		"-name", "ostopia-" + spec.ID(),
 		"-machine", machine,
 		"-cpu", cpu,
-		"-smp", strconv.Itoa(prof.CPUs),
+		"-smp", strconv.Itoa(cpus),
 		"-m", strconv.Itoa(prof.RAMMB),
 		"-nodefaults",
 	}

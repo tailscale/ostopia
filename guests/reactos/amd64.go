@@ -5,6 +5,7 @@ package reactos
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
 	"fmt"
@@ -160,7 +161,8 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 	lfbbvidPath := filepath.Join(viostorDir, "lfbbvid.dll")
 
 	// Build patched ReactOS amd64 binaries (or reuse cached prebuilt dir).
-	patchedDir := cfg.ExtraOr("patched-dir", filepath.Join(cacheDir, "patched-"+reactosGitCommit[:12]))
+	patchSum := sha256.Sum256([]byte(nitroAMD64Patch))
+	patchedDir := cfg.ExtraOr("patched-dir", filepath.Join(cacheDir, fmt.Sprintf("patched-%s-%x", reactosGitCommit[:12], patchSum[:4])))
 	if err := ensurePatchedReactOSAMD64(ctx, tc, patchedDir); err != nil {
 		return fmt.Errorf("building patched ReactOS amd64 binaries: %w", err)
 	}
@@ -213,11 +215,20 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 	}
 
 	bin, machine, cpu := qemu.BootDefaultsForArch("amd64")
-	if strings.Contains(machine, "accel=kvm") {
-		// BootDefaultsForArch uses Skylake-Server-v3 (Intel-only), which
-		// stalls ReactOS amd64 right after freeldr on AMD EPYC KVM hosts.
-		// Our patched ntoskrnl masks XSTATE to 0x7 so -cpu host works cleanly
-		// on both Intel and AMD KVM runners.
+	s2Timeout := 5 * time.Minute
+	s3SSHTimeout := 3 * time.Minute
+	if cfg.ExtraOr("tcg", "") == "1" || strings.Contains(machine, "accel=tcg") {
+		// Use qemu64 and a single vCPU when running under TCG (such as when
+		// OSTOPIA_QEMU_TCG=1 is set on nested-KVM CI runners) with longer
+		// timeouts for software emulation.
+		machine = "type=pc,accel=tcg"
+		cpu = "qemu64"
+		cpus = "1"
+		s2Timeout = 10 * time.Minute
+		s3SSHTimeout = 5 * time.Minute
+	} else if strings.Contains(machine, "accel=kvm") {
+		// BootDefaultsForArch uses Skylake-Server-v3 (Intel-only); our patched
+		// ntoskrnl masks XSTATE to 0x7 so -cpu host works cleanly across KVM hosts.
 		cpu = "host"
 	}
 
@@ -264,13 +275,17 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 	// Stage 2 uses ReactOS_Debug (our GCC non-WinDbg kdcom.dll) so serial
 	// captures full kernel/syssetup output on failure; stage2-late.cmd copies
 	// freeldr-final.ini (without /DEBUG) over C:\freeldr.ini before Stage 3.
+	// Include /NOGUIBOOT on the installed entry so ReactOS skips the early
+	// InbvRotBarThread UEFI bootvid animation (which deadlocks under TCG timing
+	// while still launching the full win32k graphical desktop once booted).
 	stage2FreeldrPath := filepath.Join(tmpDir, "stage2-freeldr.ini")
 	stage2Freeldr := strings.Replace(installedFreeldr, "DefaultOS=ReactOS\r\n", "DefaultOS=ReactOS_Debug\r\n", 1)
 	if err := os.WriteFile(stage2FreeldrPath, []byte(stage2Freeldr), 0o644); err != nil {
 		return err
 	}
 	instFreeldrPath := filepath.Join(tmpDir, "installed-freeldr.ini")
-	if err := os.WriteFile(instFreeldrPath, []byte(installedFreeldr), 0o644); err != nil {
+	instFreeldr := strings.Replace(installedFreeldr, "Options=/FASTDETECT\r\n", "Options=/FASTDETECT /NOGUIBOOT\r\n", 1)
+	if err := os.WriteFile(instFreeldrPath, []byte(instFreeldr), 0o644); err != nil {
 		return err
 	}
 
@@ -326,7 +341,7 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		"-serial", "file:" + s2Log,
 		"-display", "none",
 	}
-	if err := runBoundedQEMU(ctx, bin, s2Args, s2Log, 5*time.Minute, tc); err != nil {
+	if err := runBoundedQEMU(ctx, bin, s2Args, s2Log, s2Timeout, tc); err != nil {
 		return fmt.Errorf("Stage 2 setup: %w", err)
 	}
 
@@ -362,7 +377,7 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 	if err != nil {
 		return fmt.Errorf("starting Stage 3 verify VM: %w", err)
 	}
-	sc, err := qemubuild.WaitForSSH(ctx, sshPort, guestUser, []ssh.AuthMethod{ssh.Password(guestPassword)}, 3*time.Minute, tc.Logf)
+	sc, err := qemubuild.WaitForSSH(ctx, sshPort, guestUser, []ssh.AuthMethod{ssh.Password(guestPassword)}, s3SSHTimeout, tc.Logf)
 	if err != nil {
 		vm.Kill()
 		return fmt.Errorf("Stage 3 SSH verify: %w", err)
