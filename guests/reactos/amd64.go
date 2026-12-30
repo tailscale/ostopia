@@ -213,6 +213,13 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 	}
 
 	bin, machine, cpu := qemu.BootDefaultsForArch("amd64")
+	if strings.Contains(machine, "accel=kvm") {
+		// BootDefaultsForArch uses Skylake-Server-v3 (Intel-only), which
+		// stalls ReactOS amd64 right after freeldr on AMD EPYC KVM hosts.
+		// Our patched ntoskrnl masks XSTATE to 0x7 so -cpu host works cleanly
+		// on both Intel and AMD KVM runners.
+		cpu = "host"
+	}
 
 	// Stage 1 runs stock text-mode unattended setup under SeaBIOS+IDE to format
 	// FAT32, populate ReactOS amd64 files, and build the initial SYSTEM hive.
