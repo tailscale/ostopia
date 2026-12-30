@@ -26,6 +26,7 @@ import (
 	"github.com/tailscale/ostopia/guests/netbsd"
 	"github.com/tailscale/ostopia/guests/ninefront"
 	"github.com/tailscale/ostopia/guests/nixos"
+	"github.com/tailscale/ostopia/guests/nuttx"
 	"github.com/tailscale/ostopia/guests/openbsd"
 	"github.com/tailscale/ostopia/guests/openwrt"
 	"github.com/tailscale/ostopia/guests/opnsense"
@@ -112,6 +113,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(ninefront.NewARM64())
 	r.Register(haiku.New())
 	r.Register(hurd.New())
+	r.Register(nuttx.New())
 	r.Register(aix.NewWithOptions(o.AIX))
 	r.Register(android.New())
 	r.Register(freedos.New())

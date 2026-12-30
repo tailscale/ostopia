@@ -340,6 +340,22 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NICModel:     NICVirtioNet,
 			NitroSandbox: true,
 		}, true
+	case "nuttx":
+		return Profile{
+			SSHUser:      "root",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "reboot",
+			RAMMB:        1024,
+			CPUs:         1,
+			SmokeCmds:    []string{"uname -a", "free", "ps"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootUEFI,
+			THVKVMBoot:   BootUEFI,
+			THVNitro:     BootUEFI,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			NitroSandbox: true,
+		}, true
 	case "reactos":
 		return Profile{
 			SSHUser:      "Administrator",
