@@ -67,6 +67,7 @@ on:
           - linux-ubuntu-desktop-26.10-arm64
           - freebsd-15.2-amd64
           - freebsd-15.2-arm64
+          - freebsd-opnsense-26.7-amd64
           - netbsd-11.1-amd64
           - netbsd-11.1-arm64
           - openbsd-8.0-amd64
@@ -176,6 +177,7 @@ jobs:
               linux-ubuntu-desktop-26.10-arm64
               freebsd-15.2-amd64
               freebsd-15.2-arm64
+              freebsd-opnsense-26.7-amd64
               netbsd-11.1-amd64
               netbsd-11.1-arm64
               openbsd-8.0-amd64

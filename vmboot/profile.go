@@ -134,6 +134,23 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NitroSandbox: true,
 		}, true
 	case "freebsd":
+		if spec.Distro == "opnsense" {
+			return Profile{
+				SSHUser:      "root",
+				SSHPassword:  "admin",
+				PoweroffCmd:  "shutdown -p now",
+				RAMMB:        2048,
+				CPUs:         2,
+				SmokeCmds:    []string{"uname -a", "opnsense-version", "pfctl -si | head -n 5", "df -h /"},
+				Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+				QEMUBoot:     BootUEFI,
+				THVKVMBoot:   BootUEFI,
+				THVNitro:     BootUEFI,
+				DiskBus:      DiskVirtioBlk,
+				NICModel:     NICVirtioNet,
+				NitroSandbox: true,
+			}, true
+		}
 		qemuBoot := BootBIOS
 		thvKVM := BootPVH
 		kargs := "vfs.root.mountfrom=ufs:/dev/gpt/rootfs hint.atkbdc.0.disabled=1 hint.atkbd.0.disabled=1 hint.psm.0.disabled=1 hint.fdc.0.disabled=1"

@@ -28,6 +28,7 @@ import (
 	"github.com/tailscale/ostopia/guests/nixos"
 	"github.com/tailscale/ostopia/guests/openbsd"
 	"github.com/tailscale/ostopia/guests/openwrt"
+	"github.com/tailscale/ostopia/guests/opnsense"
 	"github.com/tailscale/ostopia/guests/plan9"
 	"github.com/tailscale/ostopia/guests/reactos"
 	"github.com/tailscale/ostopia/guests/redox"
@@ -88,6 +89,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	cloudinit.RegisterAll(r)
 	r.Register(openbsd.New())
 	r.Register(openbsd.NewARM64())
+	r.Register(opnsense.New())
 	r.Register(dragonfly.New())
 	r.Register(netbsd.New())
 	r.Register(netbsd.NewARM64())
