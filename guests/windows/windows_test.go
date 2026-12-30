@@ -48,7 +48,7 @@ func TestRenderAutounattendARM64(t *testing.T) {
 	for _, tc := range []struct {
 		name, wimIndex, productKey string
 	}{
-		{"Windows 11 Pro (client ISO)", "3", genericWin11ProKey},
+		{"Windows 11 Pro (client ISO)", "3", genericWinProKey},
 		{"Windows 11 IoT Enterprise LTSC 2024 Eval", "1", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,6 +95,40 @@ func TestRenderAutounattendARM64(t *testing.T) {
 				t.Errorf("output lacks LabConfig hardware requirement bypasses")
 			}
 		})
+	}
+}
+
+func TestRenderAutounattendWin10(t *testing.T) {
+	got, err := RenderAutounattendWin10("w10", "6", genericWinProKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := xml.NewDecoder(bytes.NewReader(got))
+	for {
+		_, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("output is not well-formed XML: %v", err)
+		}
+	}
+	s := string(got)
+	for _, ph := range []string{virtioOSPlaceholder, wimIndexPlaceholder, productKeyPlaceholder} {
+		if strings.Contains(s, ph) {
+			t.Errorf("output still contains %s", ph)
+		}
+	}
+	if !strings.Contains(s, "<Value>6</Value>") {
+		t.Errorf("output lacks WIM index 6")
+	}
+	if !strings.Contains(s, "<Key>"+genericWinProKey+"</Key>") {
+		t.Errorf("output lacks Windows 10 Pro key")
+	}
+	for _, drv := range []string{"viostor", "NetKVM", "vioscsi", "vioinput", "viogpudo"} {
+		if want := `E:\` + drv + `\w10\amd64`; !strings.Contains(s, want) {
+			t.Errorf("output lacks driver path %s", want)
+		}
 	}
 }
 

@@ -45,30 +45,37 @@ var autounattendARM64Template []byte
 //go:embed setup-arm64.ps1
 var setupARM64PS1 []byte
 
+//go:embed autounattend-win10.xml
+var autounattendWin10Template []byte
+
+//go:embed setup-win10.ps1
+var setupWin10PS1 []byte
+
 const (
 	virtioURL             = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
 	virtioOSPlaceholder   = "@VIRTIO_OS@"
 	wimIndexPlaceholder   = "@WIM_INDEX@"
 	productKeyPlaceholder = "@PRODUCT_KEY_XML@"
-	// genericWin11ProKey is Microsoft's standard generic install key for
-	// Windows 11 Pro so retail multi-edition setup proceeds unattended.
-	genericWin11ProKey = "VK7JG-NPHTM-C97JM-9MPGT-3V66T"
+	// genericWinProKey is Microsoft's standard generic install key for
+	// Windows 10/11 Pro so retail multi-edition setup proceeds unattended.
+	genericWinProKey = "VK7JG-NPHTM-C97JM-9MPGT-3V66T"
 )
 
 var virtioOSDir = map[string]string{
 	"2022": "2k22",
 	"2025": "2k25",
+	"10":   "w10",
 	"11":   "w11",
 }
 
 type builder struct {
-	spec         image.Spec
-	aliases      []string
-	winVersion   string
-	arch         string
-	arm64ISOName string // default ISO filename in ~/.cache/windows-iso for arm64
-	wimIndex     string // edition index inside sources\install.wim for arm64
-	productKey   string // optional generic install key for retail arm64 ISOs
+	spec       image.Spec
+	aliases    []string
+	winVersion string
+	arch       string
+	clientISO  string // default ISO filename in ~/.cache/windows-iso for client/arm64
+	wimIndex   string // edition index inside sources\install.wim
+	productKey string // optional generic install key for retail client ISOs
 }
 
 // New2022 returns the builder for Windows Server 2022.
@@ -91,16 +98,29 @@ func New2025() ostopia.Builder {
 	}
 }
 
+// New10Client returns the builder for the Windows 10 Pro (22H2) amd64 image.
+func New10Client() ostopia.Builder {
+	return &builder{
+		spec:       image.Spec{OS: "windows", Distro: "client", Version: "10", Arch: "amd64"},
+		aliases:    []string{"windows-10", "windows-client-10"},
+		winVersion: "10",
+		arch:       "amd64",
+		clientISO:  "Win10_22H2_English_x64v1.iso",
+		wimIndex:   "6",
+		productKey: genericWinProKey,
+	}
+}
+
 // New11Client returns the builder for the Windows 11 Pro client arm64 image.
 func New11Client() ostopia.Builder {
 	return &builder{
-		spec:         image.Spec{OS: "windows", Distro: "client", Version: "11", Arch: "arm64"},
-		aliases:      []string{"windows-11", "windows-client-11"},
-		winVersion:   "11",
-		arch:         "arm64",
-		arm64ISOName: "Windows11_Client_arm64_en-us_26300_9457.iso",
-		wimIndex:     "3",
-		productKey:   genericWin11ProKey,
+		spec:       image.Spec{OS: "windows", Distro: "client", Version: "11", Arch: "arm64"},
+		aliases:    []string{"windows-11", "windows-client-11"},
+		winVersion: "11",
+		arch:       "arm64",
+		clientISO:  "Windows11_Client_arm64_en-us_26300_9457.iso",
+		wimIndex:   "3",
+		productKey: genericWinProKey,
 	}
 }
 
@@ -108,18 +128,21 @@ func New11Client() ostopia.Builder {
 // evaluation arm64 image.
 func New11LTSC() ostopia.Builder {
 	return &builder{
-		spec:         image.Spec{OS: "windows", Distro: "ltsc", Version: "11", Arch: "arm64"},
-		aliases:      []string{"windows-ltsc", "windows-ltsc-11"},
-		winVersion:   "11",
-		arch:         "arm64",
-		arm64ISOName: "win-arm64-ltsc-CLIENT_IOT_LTSC_EVAL_A64FRE_en-us.iso",
-		wimIndex:     "1",
+		spec:       image.Spec{OS: "windows", Distro: "ltsc", Version: "11", Arch: "arm64"},
+		aliases:    []string{"windows-ltsc", "windows-ltsc-11"},
+		winVersion: "11",
+		arch:       "arm64",
+		clientISO:  "win-arm64-ltsc-CLIENT_IOT_LTSC_EVAL_A64FRE_en-us.iso",
+		wimIndex:   "1",
 	}
 }
 
 func (w *builder) Spec() image.Spec  { return w.spec }
 func (w *builder) Aliases() []string { return w.aliases }
 func (w *builder) Desc() string {
+	if w.winVersion == "10" {
+		return "Windows 10 Pro (amd64, 22H2)"
+	}
 	if w.arch == "arm64" {
 		if w.spec.Distro == "ltsc" {
 			return "Windows 11 IoT Enterprise LTSC 2024 (arm64, eval)"
@@ -132,6 +155,9 @@ func (w *builder) Desc() string {
 func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	if w.arch == "arm64" {
 		return w.registerARM64(b, cfg)
+	}
+	if w.winVersion == "10" {
+		return w.registerWin10(b, cfg)
 	}
 	nitro, err := parseNitro(cfg)
 	if err != nil {
@@ -247,7 +273,7 @@ func (w *builder) manifestSpec(nitro bool) ostopia.ManifestSpec {
 		DiskFile:   "disk.qcow2",
 		USBTablet:  true,
 	}
-	if !nitro && w.arch != "arm64" {
+	if !nitro && w.arch != "arm64" && w.winVersion != "10" {
 		ms.SnapshotFile = "vm-state.bin"
 	}
 	return ms
@@ -445,7 +471,7 @@ func RenderAutounattendARM64(virtioOS, wimIndex, productKey string) ([]byte, err
 
 func (w *builder) registerARM64(b *buildy.Build, cfg ostopia.Config) error {
 	isoDir := filepath.Join(cfg.CacheRoot, "windows-iso")
-	winISO := cfg.ExtraOr("win-iso", filepath.Join(isoDir, w.arm64ISOName))
+	winISO := cfg.ExtraOr("win-iso", filepath.Join(isoDir, w.clientISO))
 	virtioISO := cfg.ExtraOr("virtio-iso", filepath.Join(isoDir, "virtio-win.iso"))
 
 	var minted *ostopia.VersionDir
@@ -475,7 +501,7 @@ func (w *builder) registerARM64(b *buildy.Build, cfg ostopia.Config) error {
 			}
 			return ostopia.Download(ctx, cfg, ostopia.DownloadSpec{
 				Dest:         winISO,
-				S3MirrorName: w.arm64ISOName,
+				S3MirrorName: w.clientISO,
 				ManualInstructions: fmt.Sprintf(
 					"Download the Windows 11 arm64 ISO manually (it is not redistributable).\nSave to:\n  %s", winISO),
 			}, tc.Logf)
@@ -897,6 +923,349 @@ func (w *builder) verifyARM64Image(ctx context.Context, tc *buildy.TargetContext
 		`systeminfo | findstr /B /C:"OS Name" /C:"OS Version"`,
 	}
 	for _, c := range checks {
+		tc.Logf("  $ %s", c)
+		if err := qemubuild.SSHRun(sc, c, tc.Logf); err != nil {
+			return fmt.Errorf("verify check %q failed: %w", c, err)
+		}
+	}
+
+	tc.Logf("shutting down verification VM...")
+	_ = qemubuild.SSHRun(sc, `Stop-Computer -Force`, tc.Logf)
+	sc.Close()
+	if err := vm.Wait(3 * time.Minute); err != nil {
+		tc.Logf("verify QEMU exited with: %v", err)
+	}
+	vm.SerialLog = ""
+	return nil
+}
+
+// RenderAutounattendWin10 substitutes the VirtIO OS directory (w10), WIM
+// image index, and optional product key into the embedded Windows 10 UEFI
+// answer file template.
+func RenderAutounattendWin10(virtioOS, wimIndex, productKey string) ([]byte, error) {
+	keyXML := ""
+	if productKey != "" {
+		keyXML = "<Key>" + productKey + "</Key>"
+	}
+	out := autounattendWin10Template
+	for _, sub := range []struct{ placeholder, value string }{
+		{virtioOSPlaceholder, virtioOS},
+		{wimIndexPlaceholder, wimIndex},
+		{productKeyPlaceholder, keyXML},
+	} {
+		if !bytes.Contains(out, []byte(sub.placeholder)) {
+			return nil, fmt.Errorf("win10 autounattend.xml missing %s placeholder", sub.placeholder)
+		}
+		out = bytes.ReplaceAll(out, []byte(sub.placeholder), []byte(sub.value))
+	}
+	return out, nil
+}
+
+func (w *builder) registerWin10(b *buildy.Build, cfg ostopia.Config) error {
+	isoDir := filepath.Join(cfg.CacheRoot, "windows-iso")
+	winISO := cfg.ExtraOr("win-iso", filepath.Join(isoDir, w.clientISO))
+	virtioISO := cfg.ExtraOr("virtio-iso", filepath.Join(isoDir, "virtio-win.iso"))
+
+	var minted *ostopia.VersionDir
+
+	b.Target("deps", &buildy.Target{
+		Desc:      "Ensure amd64 QEMU and xorriso are installed",
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			if err := ostopia.EnsureBins(ctx, []string{"xorriso"}, tc.Logf); err != nil {
+				return err
+			}
+			return ostopia.EnsureQEMUForArch(ctx, cfg, "amd64", tc.Logf)
+		},
+	})
+
+	b.Target("download", &buildy.Target{
+		Desc:      "Verify Windows 10 ISO and VirtIO drivers ISO",
+		NoClean:   true,
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			if err := ostopia.Download(ctx, cfg, ostopia.DownloadSpec{
+				Dest:         virtioISO,
+				URL:          virtioURL,
+				S3MirrorName: "virtio-win.iso",
+			}, tc.Logf); err != nil {
+				return err
+			}
+			return ostopia.Download(ctx, cfg, ostopia.DownloadSpec{
+				Dest:         winISO,
+				S3MirrorName: w.clientISO,
+				ManualInstructions: fmt.Sprintf(
+					"Download the Windows 10 22H2 x64 ISO manually (it is not redistributable).\nSave to:\n  %s", winISO),
+			}, tc.Logf)
+		},
+	})
+
+	b.Target("image", &buildy.Target{
+		Desc:      "Build base " + w.spec.ID() + " QCOW2 via unattended UEFI install",
+		Deps:      []string{"deps", "download"},
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			vd, err := ostopia.MintVersionDir(cfg, w.spec)
+			if err != nil {
+				return err
+			}
+			minted = vd
+			return w.buildWin10Image(ctx, tc, cfg, winISO, virtioISO, filepath.Join(vd.Dir, "disk.qcow2"))
+		},
+	})
+
+	b.Target("build", &buildy.Target{
+		Desc:      "Build Windows 10 amd64 base image, verify SSH boot, and write manifest.json",
+		Deps:      []string{"image"},
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			if minted == nil {
+				return errors.New("no built Windows version dir available")
+			}
+			if err := w.verifyWin10Image(ctx, tc, cfg, filepath.Join(minted.Dir, "disk.qcow2")); err != nil {
+				return err
+			}
+			_, err := ostopia.WriteManifest(minted, w.manifestSpec(true))
+			return err
+		},
+	})
+
+	b.Target("push", &buildy.Target{
+		Desc:      "Build, verify, record boot extents, and upload " + w.spec.ID() + " image to S3",
+		Deps:      []string{"build"},
+		AlwaysRun: true,
+		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
+			if minted == nil {
+				return errors.New("no built Windows version dir available to push")
+			}
+			return ostopia.Publish(ctx, cfg, minted, w.manifestSpec(true), []string{"disk.qcow2"}, tc.Logf)
+		},
+	})
+
+	return nil
+}
+
+func (w *builder) buildWin10Image(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, winISO, virtioISO, outDisk string) error {
+	ovmf := qemu.FindAMD64Firmware()
+	if ovmf == "" {
+		return fmt.Errorf("OVMF firmware not found (install ovmf)")
+	}
+	tmpDir, err := os.MkdirTemp("", "win10-build-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	answerDir := filepath.Join(tmpDir, "answer")
+	if err := os.MkdirAll(answerDir, 0o755); err != nil {
+		return err
+	}
+	auBytes, err := RenderAutounattendWin10(virtioOSDir[w.winVersion], w.wimIndex, w.productKey)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(answerDir, "autounattend.xml"), auBytes, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(answerDir, "setup-win10.ps1"), setupWin10PS1, 0o644); err != nil {
+		return err
+	}
+
+	cigocacherDst := filepath.Join(answerDir, "cigocacher.exe")
+	if prebuilt := cfg.ExtraOr("cigocacher", ""); prebuilt != "" {
+		tc.Logf("using prebuilt cigocacher.exe from %s", prebuilt)
+		if err := qemubuild.CopyFile(prebuilt, cigocacherDst); err != nil {
+			return err
+		}
+	} else {
+		tc.Logf("cross-compiling cigocacher (windows/amd64)...")
+		if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cigocacherDst, "windows", "amd64", ""); err != nil {
+			return err
+		}
+	}
+
+	answerISO := filepath.Join(tmpDir, "answer.iso")
+	if err := tc.Command(ctx, "xorriso", "-as", "mkisofs", "-quiet", "-o", answerISO, "-J", "-r", answerDir); err != nil {
+		return err
+	}
+
+	diskSize := cfg.ExtraOr("disk-size", "40G")
+	ramMB := cfg.ExtraOr("ram", "4096")
+	cpus := cfg.ExtraOr("cpus", "4")
+
+	workDisk := filepath.Join(tmpDir, "work.qcow2")
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "create", "-f", "qcow2", workDisk, diskSize); err != nil {
+		return err
+	}
+
+	serialSock := filepath.Join(tmpDir, "serial.sock")
+	qmpSock := filepath.Join(tmpDir, "qmp.sock")
+	bin, machine, cpu := qemu.BootDefaultsForArch("amd64")
+
+	args := []string{
+		"-name", "win10-amd64-build",
+		"-machine", machine,
+		"-cpu", cpu,
+		"-smp", cpus,
+		"-m", ramMB,
+		"-nodefaults",
+		"-drive", fmt.Sprintf("if=pflash,format=raw,readonly=on,file=%s", ovmf),
+		"-device", "VGA",
+		"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=unsafe", workDisk),
+		"-device", "virtio-blk-pci,drive=hd0,bootindex=1",
+		"-device", "virtio-net-pci,netdev=net0",
+		"-netdev", "user,id=net0",
+		"-device", "virtio-rng-pci",
+		"-drive", fmt.Sprintf("file=%s,if=none,media=cdrom,readonly=on,id=cd0", winISO),
+		"-device", "ide-cd,drive=cd0,bus=ide.0,unit=0,bootindex=2",
+		"-drive", fmt.Sprintf("file=%s,if=none,media=cdrom,readonly=on,id=cd1", virtioISO),
+		"-device", "ide-cd,drive=cd1,bus=ide.0,unit=1",
+		"-drive", fmt.Sprintf("file=%s,if=none,media=cdrom,readonly=on,id=cd2", answerISO),
+		"-device", "ide-cd,drive=cd2,bus=ide.1,unit=0",
+		"-device", "piix3-usb-uhci",
+		"-device", "usb-kbd",
+		"-device", "usb-tablet",
+		"-serial", fmt.Sprintf("unix:%s,server,nowait", serialSock),
+		"-qmp", fmt.Sprintf("unix:%s,server,nowait", qmpSock),
+		"-display", "none",
+	}
+
+	tc.Logf("starting %s unattended install under UEFI (amd64)...", w.spec.ID())
+	vm, err := qemubuild.StartRawVM(ctx, qemu.ResolveBin(bin), args, "", tc.Output(), tc.Logf)
+	if err != nil {
+		return err
+	}
+
+	serialDone := make(chan bool, 1)
+	go func() { serialDone <- readWindowsSerial(serialSock, tc.Logf) }()
+
+	// Press Enter briefly via QMP to clear UEFI's "Press any key to boot from
+	// CD or DVD" prompt without colliding with Setup once WinPE starts.
+	go func() {
+		for range 6 {
+			time.Sleep(time.Second)
+			if qc, err := qemubuild.DialQMPTimeout(qmpSock, time.Second); err == nil {
+				_ = qc.SendKey("ret")
+				qc.Close()
+			}
+		}
+	}()
+
+	timeout := time.After(60 * time.Minute)
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	start := time.Now()
+	var lastRead, lastWritten int64
+
+waitLoop:
+	for {
+		select {
+		case err := <-vm.Done:
+			if err != nil {
+				tc.Logf("QEMU exited with error: %v", err)
+			}
+			break waitLoop
+		case <-ticker.C:
+			elapsed := time.Since(start).Round(time.Second)
+			size := "?"
+			if fi, err := os.Stat(workDisk); err == nil {
+				size = qemubuild.FormatSize(fi.Size())
+			}
+			rd, wr := queryDiskIO(qmpSock)
+			var ioPart string
+			if rd > 0 || wr > 0 {
+				ioPart = fmt.Sprintf(", disk: %s read / %s written", qemubuild.FormatSize(rd), qemubuild.FormatSize(wr))
+				if lastRead > 0 || lastWritten > 0 {
+					ioPart += fmt.Sprintf(" (+%s/+%s)", qemubuild.FormatSize(rd-lastRead), qemubuild.FormatSize(wr-lastWritten))
+				}
+				lastRead, lastWritten = rd, wr
+			}
+			tc.Logf("  %v elapsed, image: %s%s", elapsed, size, ioPart)
+		case <-timeout:
+			vm.Kill()
+			return errors.New("Windows 10 build timed out after 60m")
+		case <-ctx.Done():
+			vm.Kill()
+			return ctx.Err()
+		}
+	}
+
+	select {
+	case complete := <-serialDone:
+		if !complete {
+			return errors.New("Windows 10 guest provisioning did not complete")
+		}
+	case <-time.After(10 * time.Second):
+		return errors.New("timed out waiting for Windows 10 serial console EOF")
+	}
+
+	tc.Logf("compacting QCOW2 with zstd -> %s...", outDisk)
+	if err := tc.Command(ctx, qemu.ResolveBin("qemu-img"), "convert", "-c", "-f", "qcow2", "-O", "qcow2", "-o", "cluster_size=65536,compression_type=zstd", workDisk, outDisk); err != nil {
+		return fmt.Errorf("compacting disk image: %w", err)
+	}
+	if fi, err := os.Stat(outDisk); err == nil {
+		tc.Logf("built %s (%s)", outDisk, qemubuild.FormatSize(fi.Size()))
+	}
+	return nil
+}
+
+func (w *builder) verifyWin10Image(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Config, disk string) error {
+	ovmf := qemu.FindAMD64Firmware()
+	if ovmf == "" {
+		return fmt.Errorf("OVMF firmware not found")
+	}
+	tmpDir, err := os.MkdirTemp("", "win10-verify-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	sshPort, err := qemubuild.FreeTCPPort()
+	if err != nil {
+		return err
+	}
+	bin, machine, cpu := qemu.BootDefaultsForArch("amd64")
+	serialLog := filepath.Join(tmpDir, "serial.log")
+
+	tc.Logf("booting installed %s without install media to verify SSH...", w.spec.ID())
+	args := []string{
+		"-name", "win10-amd64-verify",
+		"-machine", machine,
+		"-cpu", cpu,
+		"-smp", "4",
+		"-m", "4096",
+		"-nodefaults",
+		"-drive", fmt.Sprintf("if=pflash,format=raw,readonly=on,file=%s", ovmf),
+		"-device", "VGA",
+		"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,snapshot=on,cache=unsafe", disk),
+		"-device", "virtio-blk-pci,drive=hd0",
+		"-device", "virtio-net-pci,netdev=net0",
+		"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
+		"-device", "virtio-rng-pci",
+		"-device", "piix3-usb-uhci",
+		"-device", "usb-kbd",
+		"-device", "usb-tablet",
+		"-serial", "file:" + serialLog,
+		"-display", "none",
+	}
+	vm, err := qemubuild.StartRawVM(ctx, qemu.ResolveBin(bin), args, serialLog, tc.Output(), tc.Logf)
+	if err != nil {
+		return err
+	}
+	defer vm.Kill()
+
+	sc, err := qemubuild.WaitForSSH(ctx, sshPort, "Administrator", []ssh.AuthMethod{ssh.Password("admin")}, 10*time.Minute, tc.Logf)
+	if err != nil {
+		return fmt.Errorf("verify SSH: %w", err)
+	}
+	defer sc.Close()
+
+	for _, c := range []string{
+		`cmd /c ver`,
+		`git --version`,
+		`dir C:\tsci\bin\cigocacher.exe`,
+		`Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version`,
+	} {
 		tc.Logf("  $ %s", c)
 		if err := qemubuild.SSHRun(sc, c, tc.Logf); err != nil {
 			return fmt.Errorf("verify check %q failed: %w", c, err)

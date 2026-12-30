@@ -108,12 +108,14 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 		thvKVM := BootBIOS
 		diskBus := DiskVirtioSCSI
 		thvHyperV := true
-		if spec.Version == "2025" || spec.Arch == "arm64" {
+		if spec.Version == "2025" || spec.Arch == "arm64" || spec.Distro == "client" {
 			qemuBoot = BootUEFI
 			thvKVM = BootUEFI
 		}
-		if spec.Arch == "arm64" {
+		if spec.Arch == "arm64" || spec.Distro == "client" {
 			diskBus = DiskVirtioBlk
+		}
+		if spec.Arch == "arm64" {
 			thvHyperV = false
 		}
 		return Profile{
