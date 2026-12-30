@@ -32,6 +32,8 @@ func RegisterAll(r *ostopia.Registry) {
 	r.Register(DebianDesktop14ARM64())
 	r.Register(Fedora())
 	r.Register(FedoraARM64())
+	r.Register(Gentoo())
+	r.Register(GentooARM64())
 	r.Register(OpenSUSE161())
 	r.Register(OpenSUSE161ARM64())
 	r.Register(OpenSUSETumbleweed())
