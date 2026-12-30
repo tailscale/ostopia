@@ -561,9 +561,9 @@ func linuxProfile(spec image.Spec) Profile {
 	smokeCmds := []string{"uname -a", "df -h /"}
 	nitroOK := false
 	nitroErr := "unverified on Nitro Sandboxes"
-	if spec.Distro == "rocky" && spec.Version != "8" {
-		// Rocky Linux 9 and 10 GenericCloud-Base images are GPT UEFI-only on
-		// both amd64 and arm64.
+	if (spec.Distro == "rocky" && spec.Version != "8") || spec.Distro == "opensuse" {
+		// Rocky Linux 9/10 and openSUSE Leap 16.1/Tumbleweed Minimal-VM Cloud
+		// images are GPT UEFI images on both amd64 and arm64.
 		qemuBoot = BootUEFI
 	}
 	if spec.Distro == "rocky" && spec.Version == "8" && spec.Arch == "arm64" {
