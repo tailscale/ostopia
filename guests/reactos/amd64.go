@@ -71,7 +71,7 @@ func (builderAMD64) Desc() string {
 func (builderAMD64) Register(b *buildy.Build, cfg ostopia.Config) error {
 	cacheDir := filepath.Join(cfg.CacheRoot, "reactos-image", reactosAMD64Version+"-amd64")
 	iso7zPath := filepath.Join(cacheDir, amd64ISO7zName)
-	virtioISOPath := cfg.ExtraOr("virtio-iso", filepath.Join(cfg.CacheRoot, "windows-isos", "virtio-win.iso"))
+	virtioISOPath := cfg.ExtraOr("virtio-iso", filepath.Join(cfg.CacheRoot, "windows-iso", "virtio-win.iso"))
 
 	downloads := []ostopia.DownloadSpec{
 		{
@@ -174,8 +174,10 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 	}
 
 	// Remaster the BootCD ISO with unattended setup, our patched registry.inf
-	// (CriticalDeviceDatabase + MSISupported for viostor and netkvm), and
-	// patched ntoskrnl.exe (so Stage 1 boots under -cpu host with AVX-512).
+	// (CriticalDeviceDatabase + MSISupported for viostor and netkvm), and our
+	// non-blocking kdcom.dll. Keep stock MSVC ntoskrnl.exe and hal.dll intact
+	// during Stage 1 so they stay ABI-matched (Stage 1 runs with -cpu Haswell
+	// so stock ntoskrnl never sees AVX-512 XSTATE bits).
 	freeldrPath := filepath.Join(tmpDir, "freeldr.ini")
 	if err := os.WriteFile(freeldrPath, []byte(unattendFreeldr), 0o644); err != nil {
 		return err
@@ -193,9 +195,7 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		"-update", freeldrPath, "/freeldr.ini",
 		"-update", unattendPath, "/amd64/unattend.inf",
 		"-update", filepath.Join(patchedDir, "registry.inf"), "/amd64/registry.inf",
-		"-update", filepath.Join(patchedDir, "ntoskrnl.exe"), "/amd64/system32/ntoskrnl.exe",
-		"-update", filepath.Join(patchedDir, "i8042prt.sys"), "/amd64/system32/drivers/i8042prt.sys",
-		"-update", filepath.Join(patchedDir, "i8042prt.sys"), "/reactos/system32/drivers/i8042prt.sys",
+		"-update", filepath.Join(patchedDir, "kdcom.dll"), "/amd64/system32/kdcom.dll",
 	); err != nil {
 		return fmt.Errorf("remastering unattended ISO: %w", err)
 	}
@@ -210,13 +210,15 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 
 	// Stage 1 runs stock text-mode unattended setup under SeaBIOS+IDE to format
 	// FAT32, populate ReactOS amd64 files, and build the initial SYSTEM hive.
+	// Use -cpu Haswell (no AVX-512) and -smp 1 (matching the stock APIC UP HAL)
+	// so Stage 1 behaves identically on Intel and AMD KVM hosts.
 	tc.Logf("Stage 1: running unattended text-mode ReactOS amd64 setup...")
 	s1Log := filepath.Join(tmpDir, "stage1.log")
 	s1Args := []string{
 		"-name", "reactos-amd64-stage1",
 		"-machine", machine,
-		"-cpu", cpu,
-		"-smp", cpus,
+		"-cpu", "Haswell-noTSX",
+		"-smp", "1",
 		"-m", "1024",
 		"-nodefaults",
 		"-no-reboot",
@@ -351,10 +353,12 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		}
 	}
 	tc.Logf("shutting down ReactOS amd64 VM...")
-	_ = qemubuild.SSHRun(sc, "shutdown /s /t 0", tc.Logf)
+	_ = qemubuild.SSHRun(sc, "shutdown /r /t 0", tc.Logf)
 	sc.Close()
-	if err := vm.Wait(2 * time.Minute); err != nil {
-		tc.Logf("ReactOS QEMU exited with: %v", err)
+	if err := vm.Wait(30 * time.Second); err != nil {
+		tc.Logf("ReactOS QEMU did not exit cleanly (%v); killing...", err)
+		vm.Kill()
+		_ = vm.Wait(10 * time.Second)
 	}
 
 	tc.Logf("converting raw disk to compacted QCOW2 -> %s...", outQCOW2)
