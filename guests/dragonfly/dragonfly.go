@@ -29,6 +29,19 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// virtioModernPatch backports modern VirtIO 1.0 PCI + MSI-X support for
+// DragonFly BSD 6.4.2 (needed for thv-kvm and AWS Nitro Sandboxes).
+//
+// Upstream PR https://github.com/DragonFlyBSD/DragonFlyBSD/pull/110 ports
+// FreeBSD's modern VirtIO PCI/MMIO stack and bulk MSI-X allocation, covering
+// all of our Nitro and VirtIO 1.0 requirements (0x1040..0x107f IDs with
+// subvendor 0x1d0f, shared per-BAR capability/MSI-X resources, nvectors+1
+// MSI-X allocation, 12-byte vtnet header without MRG_RXBUF, DRIVER_OK before
+// notify, read-only MAC config, and virtio_random in X86_64_GENERIC). Once
+// PR #110 lands and we bump past 6.4.2 (e.g. 6.5/6.6+), we should be able to
+// drop the VirtIO hunks from virtio-modern.patch and keep only the
+// AcpiGbl_FACS NULL guard for thv-kvm UEFI CLOUDHV.fd if still needed.
+//
 //go:embed virtio-modern.patch
 var virtioModernPatch string
 
