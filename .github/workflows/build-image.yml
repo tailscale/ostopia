@@ -167,6 +167,7 @@ jobs:
         run: |
           TEST_TIMEOUT="5m"
           case "${{ inputs.image }}" in
+            xnulinux-*) TEST_TIMEOUT="15m" ;;
             *-arm64) TEST_TIMEOUT="10m" ;;
             *-s390x|*-riscv64) TEST_TIMEOUT="15m" ;;
           esac

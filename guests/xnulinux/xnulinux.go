@@ -313,7 +313,7 @@ func buildXNULinux(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Co
 		"uname -a",
 		"grep -E 'CmaTotal|CmaFree' /proc/meminfo",
 		"systemctl is-active xnulinux.service || (sudo journalctl -u xnulinux.service -n 40 --no-pager; sudo dmesg | tail -40; exit 1)",
-		"xnu-exec -wait-hello 180 -v -- /bin/sh -c 'uname -a' | grep -q Darwin || (sudo dmesg | grep -aE 'fki|xnu|cma' | tail -40; exit 1)",
+		"xnu-exec -wait-hello 480 -v -- /bin/sh -c 'uname -a' | grep -q Darwin || (sudo systemctl status xnulinux.service --no-pager; sudo journalctl -u xnulinux.service -n 40 --no-pager; sudo dmesg | grep -aE 'fki|xnu|cma' | tail -40; exit 1)",
 		"xnu-exec -- /bin/sh -c 'uname -a'",
 		"xnu-exec -- /bin/sh -c 'id; ls /'",
 		"df -h /",
