@@ -261,6 +261,14 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 	if err := os.WriteFile(stage2CmdPath, []byte(stage2Cmd), 0o644); err != nil {
 		return err
 	}
+	// Stage 2 uses ReactOS_Debug (our GCC non-WinDbg kdcom.dll) so serial
+	// captures full kernel/syssetup output on failure; stage2-late.cmd copies
+	// freeldr-final.ini (without /DEBUG) over C:\freeldr.ini before Stage 3.
+	stage2FreeldrPath := filepath.Join(tmpDir, "stage2-freeldr.ini")
+	stage2Freeldr := strings.Replace(installedFreeldr, "DefaultOS=ReactOS\r\n", "DefaultOS=ReactOS_Debug\r\n", 1)
+	if err := os.WriteFile(stage2FreeldrPath, []byte(stage2Freeldr), 0o644); err != nil {
+		return err
+	}
 	instFreeldrPath := filepath.Join(tmpDir, "installed-freeldr.ini")
 	if err := os.WriteFile(instFreeldrPath, []byte(installedFreeldr), 0o644); err != nil {
 		return err
@@ -285,7 +293,7 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		{cisshdPath, "::/ReactOS/system32/cisshd.exe"},
 		{stage2CmdPath, "::/ReactOS/stage2-late.cmd"},
 		{instFreeldrPath, "::/ReactOS/freeldr-final.ini"},
-		{instFreeldrPath, "::/freeldr.ini"},
+		{stage2FreeldrPath, "::/freeldr.ini"},
 	}
 	for _, pair := range copies {
 		if err := tc.Command(ctx, "mcopy", "-o", "-i", mImg, pair[0], pair[1]); err != nil {
@@ -295,13 +303,14 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 
 	// Stage 2 boots under OVMF UEFI with pure modern VirtIO 1.0 storage and
 	// networking, completes GUI syssetup, runs stage2-late.cmd, and reboots.
+	// Use -smp 1 to match ReactOS amd64's APIC UP HAL during syssetup.
 	tc.Logf("Stage 2: running unattended GUI setup on UEFI + VirtIO 1.0...")
 	s2Log := filepath.Join(tmpDir, "stage2.log")
 	s2Args := []string{
 		"-name", "reactos-amd64-stage2",
 		"-machine", machine,
 		"-cpu", cpu,
-		"-smp", cpus,
+		"-smp", "1",
 		"-m", ramMB,
 		"-nodefaults",
 		"-no-reboot",
