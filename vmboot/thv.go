@@ -130,6 +130,8 @@ func BuildTHVArgs(
 		if wantGUI {
 			if spec.OS == "plan9" {
 				cmdline = strings.TrimSpace(cmdline + " ostopiagui=1 vgasize=1280x800x32 monitor=vesa mouseport=ps2")
+			} else if spec.OS == "inferno" {
+				cmdline = strings.TrimSpace(cmdline + " ostopiagui=1 vgasize=1280x800x32")
 			} else if spec.OS == "serenity" {
 				cmdline = strings.ReplaceAll(cmdline, "root=lun1:0:0", "root=lun2:0:0")
 				cmdline = strings.ReplaceAll(cmdline, "graphics_subsystem_mode=off ", "")

@@ -74,6 +74,7 @@ on:
           - openbsd-8.0-arm64
           - dragonfly-6.4.2-amd64
           - illumos-omnios-r151060-amd64
+          - inferno-4e-386
           - plan9-9legacy-386
           - plan9-9front-amd64
           - plan9-9front-arm64
@@ -185,6 +186,7 @@ jobs:
               openbsd-8.0-arm64
               dragonfly-6.4.2-amd64
               illumos-omnios-r151060-amd64
+              inferno-4e-386
               plan9-9legacy-386
               plan9-9front-amd64
               plan9-9front-arm64

@@ -22,6 +22,7 @@ import (
 	"github.com/tailscale/ostopia/guests/guix"
 	"github.com/tailscale/ostopia/guests/haiku"
 	"github.com/tailscale/ostopia/guests/hurd"
+	"github.com/tailscale/ostopia/guests/inferno"
 	"github.com/tailscale/ostopia/guests/macos"
 	"github.com/tailscale/ostopia/guests/netbsd"
 	"github.com/tailscale/ostopia/guests/ninefront"
@@ -114,6 +115,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(ninefront.NewARM64())
 	r.Register(haiku.New())
 	r.Register(hurd.New())
+	r.Register(inferno.New())
 	r.Register(nuttx.New())
 	r.Register(aix.NewWithOptions(o.AIX))
 	r.Register(android.New())

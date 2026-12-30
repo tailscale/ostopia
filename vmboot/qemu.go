@@ -277,7 +277,7 @@ func BuildQEMUArgs(
 
 	wantGUI := opts.GUI || opts.VNC != ""
 	if wantGUI && spec.Arch != "s390x" && spec.Arch != "ppc64" && spec.Arch != "riscv64" {
-		if spec.OS != "plan9" {
+		if spec.OS != "plan9" && spec.OS != "inferno" {
 			args = append(args, "-smbios", "type=11,value=io.systemd.credential:ostopia.gui=1")
 		}
 		switch spec.OS {
@@ -295,6 +295,10 @@ func BuildQEMUArgs(
 		case "reactos":
 			// ReactOS configures VGA above and attaches piix3-usb-uhci after
 			// virtio-net-pci below so PCI slot numbering stays stable.
+		case "inferno":
+			// Inferno's vgabochs driver drives Bochs VBE DISPI VGA (1234:1111)
+			// alongside pc's built-in PS/2 keyboard and mouse.
+			args = append(args, "-device", "VGA")
 		case "plan9":
 			// Plan 9's aux/vga vesa driver binds standard Bochs/VESA VGA (1234:1111).
 			args = append(args,
@@ -371,6 +375,9 @@ func BuildQEMUArgs(
 		if spec.OS == "plan9" && spec.Arch == "arm64" {
 			// 9front's 9qemu arm64 kernel requires modern non-transitional VirtIO PCI.
 			blkDev = "virtio-blk-pci-non-transitional,drive=hd0"
+		} else if spec.OS == "inferno" {
+			// Match thv-kvm and Nitro's VirtIO 1.0 Modern PCI device ID (1af4:1042).
+			blkDev = "virtio-blk-pci,drive=hd0,disable-legacy=on"
 		} else if spec.OS == "reactos" || spec.OS == "hurd" {
 			// Match thv-kvm and Nitro's VirtIO 1.0 Modern PCI device ID (1af4:1042)
 			// and mark the disk bootable for OVMF.
@@ -400,7 +407,7 @@ func BuildQEMUArgs(
 		)
 	default:
 		nicDev := "virtio-net-pci,netdev=net0"
-		if spec.OS == "reactos" || spec.OS == "hurd" {
+		if spec.OS == "reactos" || spec.OS == "hurd" || spec.OS == "inferno" {
 			// Match thv-kvm's VirtIO 1.0 Modern PCI device ID (1af4:1041).
 			nicDev = "virtio-net-pci,netdev=net0,disable-legacy=on"
 		} else if spec.OS == "plan9" && spec.Arch == "arm64" {
@@ -436,6 +443,8 @@ func BuildQEMUArgs(
 		if wantGUI {
 			if spec.OS == "plan9" {
 				kargs = strings.TrimSpace(kargs + " ostopiagui=1 vgasize=1280x800x32 monitor=vesa mouseport=ps2")
+			} else if spec.OS == "inferno" {
+				kargs = strings.TrimSpace(kargs + " ostopiagui=1 vgasize=1280x800x32")
 			} else if spec.OS == "serenity" {
 				// Adding qemu-xhci in GUI mode claims storage controller 1
 				// before virtio-blk-pci, shifting the root LUN from 1 to 2.

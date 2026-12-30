@@ -248,6 +248,23 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NICModel:     NICVirtioNet,
 			NitroSandbox: true,
 		}, true
+	case "inferno":
+		return Profile{
+			SSHUser:      "inferno",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "poweroff",
+			RAMMB:        1024,
+			CPUs:         1,
+			SmokeCmds:    []string{"cat /dev/sysname", "cat /net/ipifc/0/status"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootMultiboot1,
+			THVKVMBoot:   BootMultiboot1,
+			THVNitro:     BootMultiboot1,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			Desktop:      true,
+			NitroSandbox: true,
+		}, true
 	case "plan9":
 		bus := DiskVirtioSCSI
 		smoke := []string{"/386/bin/cicheck"}

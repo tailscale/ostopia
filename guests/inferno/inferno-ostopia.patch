@@ -1,0 +1,5836 @@
+diff --git a/appl/cmd/mkfile b/appl/cmd/mkfile
+index a3cc6c09..01cfba80 100644
+--- a/appl/cmd/mkfile
++++ b/appl/cmd/mkfile
+@@ -114,6 +114,7 @@ TARG=\
+ 	pause.dis\
+ 	plumb.dis\
+ 	plumber.dis\
++	poweroff.dis\
+ 	prof.dis\
+ 	ps.dis\
+ 	puttar.dis\
+@@ -134,6 +135,7 @@ TARG=\
+ 	sleep.dis\
+ 	sort.dis\
+ 	src.dis\
++	sshd.dis\
+ 	stack.dis\
+ 	stackv.dis\
+ 	stream.dis\
+diff --git a/emu/Linux/emu-g b/emu/Linux/emu-g
+index d072b4f4..0d479c35 100644
+--- a/emu/Linux/emu-g
++++ b/emu/Linux/emu-g
+@@ -73,6 +73,7 @@ code
+ 	ulong strtochan(char *s){USED(s); return ~0;}
+ 	int tkstylus;
+ 	char* tkfont;
++	char* gkscanid;
+ 
+ init
+ 	emuinit
+diff --git a/os/pc/apic.c b/os/pc/apic.c
+index ffb24584..810c2f20 100644
+--- a/os/pc/apic.c
++++ b/os/pc/apic.c
+@@ -139,6 +139,7 @@ lapictimerinit(void)
+ 	lapicw(LapicTIMER, ApicIMASK|LapicCLKIN|LapicONESHOT|(VectorPIC+IrqTIMER));
+ 
+ 	if(lapictimer.hz == 0ULL){
++		ulong tccr;
+ 		x = fastticks(&hz);
+ 		x += hz/10;
+ 		lapicw(LapicTICR, 0xffffffff);
+@@ -146,13 +147,19 @@ lapictimerinit(void)
+ 			v = fastticks(nil);
+ 		}while(v < x);
+ 
+-		lapictimer.hz = (0xffffffffUL-lapicr(LapicTCCR))*10;
++		tccr = lapicr(LapicTCCR);
++		lapictimer.hz = (uvlong)(0xffffffffUL - tccr) * 10ULL;
++		if(lapictimer.hz == 0)
++			lapictimer.hz = 100000000ULL;
+ 		lapictimer.max = lapictimer.hz/HZ;
+ 		lapictimer.min = lapictimer.hz/(100*HZ);
+ 
+ 		if(lapictimer.hz > hz)
+-			panic("lapic clock faster than cpu clock");
+-		lapictimer.div = hz/lapictimer.hz;
++			lapictimer.div = 1;
++		else
++			lapictimer.div = hz/lapictimer.hz;
++		if(lapictimer.div == 0)
++			lapictimer.div = 1;
+ 	}
+ }
+ 
+@@ -350,10 +357,8 @@ void
+ lapictimerset(uvlong next)
+ {
+ 	vlong period;
+-	int x;
+ 
+-	x = splhi();
+-	lock(&m->apictimerlock);
++	ilock(&m->apictimerlock);
+ 
+ 	period = lapictimer.max;
+ 	if(next != 0){
+@@ -367,8 +372,7 @@ lapictimerset(uvlong next)
+ 	}
+ 	lapicw(LapicTICR, period);
+ 
+-	unlock(&m->apictimerlock);
+-	splx(x);
++	iunlock(&m->apictimerlock);
+ }
+ 
+ void
+diff --git a/os/pc/archmp.c b/os/pc/archmp.c
+index fbbda091..fca1dd81 100644
+--- a/os/pc/archmp.c
++++ b/os/pc/archmp.c
+@@ -45,25 +45,29 @@ mpsearch(void)
+ 	 */
+ 	bda = KADDR(0x400);
+ 	if((p = (bda[0x0F]<<8)|bda[0x0E])){
+-		if(mp = mpscan(KADDR(p), 1024))
++		if(mp = mpscan(KADDR(p<<4), 1024))
+ 			return mp;
+ 	}
+ 	else{
+ 		p = ((bda[0x14]<<8)|bda[0x13])*1024;
+-		if(mp = mpscan(KADDR(p-1024), 1024))
++		if(p >= 1024 && (mp = mpscan(KADDR(p-1024), 1024)))
+ 			return mp;
+ 	}
+-	return mpscan(KADDR(0xF0000), 0x10000);
++	if(mp = mpscan(KADDR(0x9FC00), 1024))
++		return mp;
++	return mpscan(KADDR(0xE0000), 0x20000);
+ }
+ 
+ static int identify(void);
++static void mpclockenable(void) {}
+ 
+ PCArch archmp = {
+-.id=		"_MP_",	
++.id=		"_MP_",
+ .ident=		identify,
+ .reset=		mpshutdown,
+ .intrinit=	mpinit,
+ .intrenable=	mpintrenable,
++.clockenable=	mpclockenable,
+ .fastclock=	i8253read,
+ .timerset=	lapictimerset,
+ };
+@@ -110,21 +114,9 @@ Lock mpsynclock;
+ void
+ syncclock(void)
+ {
+-	uvlong x;
+-
+ 	if(arch->fastclock != tscticks)
+ 		return;
+-
+-	if(m->machno == 0){
+-		wrmsr(0x10, 0);
+-		m->tscticks = 0;
+-	} else {
+-		x = MACHP(0)->tscticks;
+-		while(x == MACHP(0)->tscticks)
+-			;
+-		wrmsr(0x10, MACHP(0)->tscticks);
+-		cycles(&m->tscticks);
+-	}
++	cycles(&m->tscticks);
+ }
+ 
+ uvlong
+diff --git a/os/pc/devarch.c b/os/pc/devarch.c
+index 6a7b52fe..4fd96068 100644
+--- a/os/pc/devarch.c
++++ b/os/pc/devarch.c
+@@ -689,13 +689,12 @@ cpuidentify(void)
+ 	m->cpuidtype = t->name;
+ 
+ 	/*
+-	 *  if there is one, set tsc to a known value
++	 * Use the TSC cycle counter when available, without writing MSR 0x10
++	 * because hypervisors such as AWS Nitro may trap IA32_TSC writes.
+ 	 */
+ 	if(m->cpuiddx & 0x10){
+ 		m->havetsc = 1;
+ 		cycles = _cycles;
+-		if(m->cpuiddx & 0x20)
+-			wrmsr(0x10, 0);
+ 	}
+ 
+ 	/*
+@@ -716,20 +715,18 @@ cpuidentify(void)
+ 			nomce = strtoul(p, 0, 0);
+ 		else
+ 			nomce = 0;
+-		if((m->cpuiddx & 0x80) && !nomce){
++		if(family == 5 && (m->cpuiddx & 0x80) && !nomce){
+ 			cr4 |= 0x40;		/* machine check enable */
+-			if(family == 5){
+-				rdmsr(0x00, &mca);
+-				rdmsr(0x01, &mct);
+-			}
++			rdmsr(0x00, &mca);
++			rdmsr(0x01, &mct);
+ 		}
+-	
++
+ 		/*
+ 		 * Detect whether the chip supports the global bit
+ 		 * in page directory and page table entries.  When set
+ 		 * in a particular entry, it means ``don't bother removing
+-		 * this from the TLB when CR3 changes.''  
+-		 * 
++		 * this from the TLB when CR3 changes.''
++		 *
+ 		 * We flag all kernel pages with this bit.  Doing so lessens the
+ 		 * overhead of switching processes on bare hardware,
+ 		 * even more so on VMware.  See mmu.c:/^memglobal.
+@@ -745,7 +742,7 @@ cpuidentify(void)
+ 		}
+ 
+ 		putcr4(cr4);
+-		if(m->cpuiddx & 0x80)
++		if(family == 5 && (m->cpuiddx & 0x80))
+ 			rdmsr(0x01, &mct);
+ 	}
+ 
+diff --git a/os/pc/devvga.c b/os/pc/devvga.c
+index 0d7a9f0d..15253b52 100644
+--- a/os/pc/devvga.c
++++ b/os/pc/devvga.c
+@@ -81,12 +81,23 @@ static Cmdtab vgactlmsg[] = {
+ static void
+ vgareset(void)
+ {
++	extern VGAdev *vgadev[];
++	int i;
++
+ 	/* reserve the 'standard' vga registers */
+ 	if(ioalloc(0x2b0, 0x2df-0x2b0+1, 0, "vga") < 0)
+-		panic("vga ports already allocated"); 
++		panic("vga ports already allocated");
+ 	if(ioalloc(0x3c0, 0x3da-0x3c0+1, 0, "vga") < 0)
+-		panic("vga ports already allocated"); 
++		panic("vga ports already allocated");
+ 	conf.monitor = 1;
++
++	/* Auto-initialize Bochs VBE linear framebuffer when requested on cmdline. */
++	for(i = 0; vgadev[i] != nil; i++){
++		if(strcmp(vgadev[i]->name, "bochs") == 0 && vgadev[i]->drawinit != nil){
++			vgadev[i]->drawinit(&vgascreen[0]);
++			break;
++		}
++	}
+ }
+ 
+ void
+diff --git a/os/pc/fns.h b/os/pc/fns.h
+index aa326111..1e26239e 100644
+--- a/os/pc/fns.h
++++ b/os/pc/fns.h
+@@ -110,9 +110,12 @@ void	pcihinv(Pcidev*);
+ uchar	pciipin(Pcidev*, uchar);
+ Pcidev* pcimatch(Pcidev*, int, int);
+ Pcidev* pcimatchtbdf(int);
++int	pcicap(Pcidev*, int);
+ void	pcireset(void);
+ void	pcisetbme(Pcidev*);
+ void	pcisetioe(Pcidev*);
++void	pcisetmem(Pcidev*);
++void*	pcivmap(ulong, int);
+ int	pcisetpms(Pcidev*, int);
+ void	pcmcisread(PCMslot*);
+ int	pcmcistuple(int, int, int, void*, int);
+diff --git a/os/pc/i8253.c b/os/pc/i8253.c
+index 0759088f..ef35549e 100644
+--- a/os/pc/i8253.c
++++ b/os/pc/i8253.c
+@@ -156,6 +156,13 @@ guesscpuhz(int aalcycles)
+ 			break;
+ 	}
+ 
++	if(x <= 0){
++		m->loopconst = 2000000 / aalcycles;
++		if(m->havetsc)
++			m->cpuhz = 2000000000ULL;
++		return;
++	}
++
+ 	/*
+  	 *  figure out clock frequency and a loop multiplier for delay().
+ 	 *  n.b. counter goes up by 2*Freq
+diff --git a/os/pc/io.h b/os/pc/io.h
+index 2a89edee..ddf8136c 100644
+--- a/os/pc/io.h
++++ b/os/pc/io.h
+@@ -112,8 +112,12 @@ enum {					/* type 0 & type 1 pre-defined header */
+ 	PciBAR0		= 0x10,		/* base address */
+ 	PciBAR1		= 0x14,
+ 
++	PciCapList	= 0x34,		/* capabilities pointer */
+ 	PciINTL		= 0x3C,		/* interrupt line */
+ 	PciINTP		= 0x3D,		/* interrupt pin */
++
++	PciCapVND	= 0x09,		/* vendor-specific capability */
++	PciCapMSIX	= 0x11,		/* MSI-X capability */
+ };
+ 
+ /* ccrb (base class code) values; controller types */
+diff --git a/os/pc/kbd.c b/os/pc/kbd.c
+index 8db7009c..9990c19e 100644
+--- a/os/pc/kbd.c
++++ b/os/pc/kbd.c
+@@ -174,23 +174,39 @@ i8042reset(void)
+ 	*s = 0x1234;		/* BIOS warm-boot flag */
+ 
+ 	/*
+-	 *  newer reset the machine command
++	 * Try the i8042 reset command first, then the Intel 0xCF9 reset register
++	 * for virtual machines without an i8042 controller, and finally a triple fault.
+ 	 */
+-	outready();
+-	outb(Cmd, 0xFE);
+-	outready();
++	if(inb(Status) != 0xFF){
++		outready();
++		outb(Cmd, 0xFE);
++		outready();
++	}
++	outb(0xCF9, 0x02);
++	outb(0xCF9, 0x06);
++	delay(50);
+ 
+ 	/*
+-	 *  Pulse it by hand (old somewhat reliable)
++	 * Pulse it by hand if still running.
+ 	 */
+-	x = 0xDF;
+-	for(i = 0; i < 5; i++){
+-		x ^= 1;
+-		outready();
+-		outb(Cmd, 0xD1);
+-		outready();
+-		outb(Data, x);	/* toggle reset */
+-		delay(100);
++	if(inb(Status) != 0xFF){
++		x = 0xDF;
++		for(i = 0; i < 5; i++){
++			x ^= 1;
++			outready();
++			outb(Cmd, 0xD1);
++			outready();
++			outb(Data, x);	/* toggle reset */
++			delay(100);
++		}
++	}
++	{
++		ushort zero[3];
++		zero[0] = 0;
++		zero[1] = 0;
++		zero[2] = 0;
++		lidt(zero);
++		*(volatile ulong*)0 = 0;
+ 	}
+ }
+ 
+@@ -432,12 +448,22 @@ i8042auxenable(void (*putc)(int, int))
+ void
+ kbdinit(void)
+ {
+-	int c;
++	int c, tries;
++
++	/* Skip initialization if no i8042 controller is present. */
++	if(inb(Status) == 0xFF)
++		return;
+ 
+-	/* wait for a quiescent controller */
+-	while((c = inb(Status)) & (Outbusy | Inready))
++	/* Wait for a quiescent controller with a bounded loop. */
++	for(tries = 0; tries < 10000; tries++){
++		c = inb(Status);
++		if(c == 0xFF)
++			return;
++		if((c & (Outbusy | Inready)) == 0)
++			break;
+ 		if(c & Inready)
+ 			inb(Data);
++	}
+ 
+ 	/* get current controller command byte */
+ 	outb(Cmd, 0x20);
+diff --git a/os/pc/l.s b/os/pc/l.s
+index 71c97d26..e8ff1da3 100644
+--- a/os/pc/l.s
++++ b/os/pc/l.s
+@@ -29,6 +29,8 @@
+  * mapped, so behave as if the mmu was not setup
+  */
+ TEXT _start0x80100020(SB), $0
++	MOVL	AX, DX			/* multiboot magic, if any; see _start0x00100020 */
++	BYTE	$0x90; BYTE $0x90	/* NOPs to keep _multibootheader 4-byte aligned */
+ 	MOVL	$_start0x00100020(SB), AX
+ 	ANDL	$~KZERO, AX
+ 	JMP*	AX
+@@ -64,6 +66,43 @@ TEXT _multibootheader(SB), $0
+ TEXT _start0x00100020(SB), $0
+ 	CLI					/* make sure interrupts are off */
+ 
++	/* Check whether we were entered from a Multiboot1 loader (magic in DX, info in BX). */
++	CMPL	DX, $0x2BADB002
++	JNE	_nomultiboot
++
++	/*
++	 * A plain Multiboot1 loader copies the a.out image as one piece, so data
++	 * starts right after text instead of on the next page boundary where the
++	 * linker placed it. If multibootmagic does not hold its sentinel value,
++	 * copy the data segment upwards backwards and zero BSS.
++	 */
++	MOVL	multibootmagic-KZERO(SB), CX
++	CMPL	CX, $0x9DA7A5E9
++	JEQ	_datainplace
++	MOVL	$etext-KZERO(SB), SI
++	MOVL	SI, DI
++	ADDL	$(BY2PG-1), DI
++	ANDL	$~(BY2PG-1), DI
++	MOVL	$edata-KZERO(SB), CX
++	SUBL	DI, CX
++	ADDL	CX, SI
++	DECL	SI
++	ADDL	CX, DI
++	DECL	DI
++	STD
++	REP;	MOVSB
++	CLD
++	MOVL	$edata-KZERO(SB), DI
++	MOVL	$end-KZERO(SB), CX
++	SUBL	DI, CX
++	XORL	AX, AX
++	REP;	STOSB
++
++_datainplace:
++	MOVL	DX, multibootmagic-KZERO(SB)
++	MOVL	BX, multibootinfo-KZERO(SB)
++_nomultiboot:
++
+ 	/* set up the gdt so we have sane plan 9 style gdts. */
+ 	MOVL	$tgdtptr(SB), AX
+ 	ANDL	$~KZERO, AX
+@@ -156,6 +195,10 @@ _setpte:
+ 	MOVL	CX, CR3
+ 	DELAY					/* JMP .+2 */
+ 
++	/* Clear CR4 (especially PAE left enabled by 64-bit UEFI stubs) before 32-bit paging. */
++	XORL	AX, AX
++	MOVL	AX, CR4
++
+ 	MOVL	CR0, DX
+ 	ORL	$0x80010000, DX			/* PG|WP */
+ 	ANDL	$~0x6000000A, DX		/* ~(CD|NW|TS|MP) */
+diff --git a/os/pc/main.c b/os/pc/main.c
+index 11e8d4db..b2bef619 100644
+--- a/os/pc/main.c
++++ b/os/pc/main.c
+@@ -32,6 +32,130 @@ char *confname[MAXCONF];
+ char *confval[MAXCONF];
+ int nconf;
+ 
++/*
++ * These globals are populated by l.s when entered from a Multiboot1 loader.
++ * They are explicitly initialized so they reside in the data segment rather
++ * than BSS, and l.s checks multibootmagic's sentinel value to detect whether
++ * the data segment needs to be relocated to its page-aligned address.
++ */
++ulong multibootmagic = 0x9DA7A5E9;
++ulong multibootinfo = 1;
++ulong multibootmaxmem = 0;
++
++/*
++ * mbcopy copies n bytes from an arbitrary physical address pa into dst,
++ * temporarily mapping pages above the initial 4MB boot window via the last
++ * slot of CPU0PTE.
++ */
++static void
++mbcopy(void *dst, ulong pa, ulong n)
++{
++	uchar *d;
++	ulong *pte, off, chunk, save;
++
++	d = dst;
++	pte = (ulong*)CPU0PTE + 1023;
++	while(n > 0){
++		if(pa < 4*MB - BY2PG){
++			chunk = (4*MB - BY2PG) - pa;
++			if(chunk > n)
++				chunk = n;
++			memmove(d, KADDR(pa), chunk);
++		} else {
++			off = pa & (BY2PG - 1);
++			chunk = BY2PG - off;
++			if(chunk > n)
++				chunk = n;
++			save = *pte;
++			*pte = PPN(pa) | PTEWRITE | PTEVALID;
++			putcr3(PADDR(CPU0PDB));
++			memmove(d, (uchar*)(KZERO + 1023*BY2PG) + off, chunk);
++			*pte = save;
++			putcr3(PADDR(CPU0PDB));
++		}
++		d += chunk;
++		pa += chunk;
++		n -= chunk;
++	}
++}
++
++/*
++ * multibootconf populates BOOTARGS from the first Multiboot1 module (plan9.ini)
++ * and appends any Multiboot1 command line parameters as newline-separated
++ * key=value lines.
++ */
++static void
++multibootconf(void)
++{
++	ulong mbi[16], mod[4];
++	ulong n, pos;
++	char cmdbuf[1024], *s;
++
++	if(multibootmagic != 0x2BADB002)
++		return;
++	mbcopy(mbi, multibootinfo, sizeof(mbi));
++
++	/*
++	 * Record the upper limit of contiguous usable RAM starting at 1MB from
++	 * the Multiboot1 E820 mmap (or mem_upper fallback) so ramscan does not
++	 * probe into UEFI/ACPI/MMIO regions on BIOS-less VMs such as AWS Nitro.
++	 */
++	if((mbi[0] & (1<<6)) != 0 && mbi[11] > 0 && mbi[12] != 0){
++		ulong moff, mlen, maddr;
++		ulong ent[6];
++		uvlong base, len, end;
++		mlen = mbi[11];
++		maddr = mbi[12];
++		for(moff = 0; moff + 24 <= mlen; ){
++			mbcopy(ent, maddr + moff, sizeof(ent));
++			if(ent[0] < 20)
++				break;
++			base = ((uvlong)ent[2] << 32) | ent[1];
++			len = ((uvlong)ent[4] << 32) | ent[3];
++			if(ent[5] == 1 && base <= MB && base + len > MB){
++				end = base + len;
++				if(end > 512*MB)
++					end = 512*MB;
++				multibootmaxmem = (ulong)(end & ~(MB - 1));
++			}
++			moff += ent[0] + 4;
++		}
++	}
++	if(multibootmaxmem == 0 && (mbi[0] & 1) != 0 && mbi[2] > 0){
++		uvlong end = (uvlong)MB + (uvlong)mbi[2] * 1024ULL;
++		if(end > 512*MB)
++			end = 512*MB;
++		multibootmaxmem = (ulong)(end & ~(MB - 1));
++	}
++
++	memset(BOOTLINE, 0, BOOTLINELEN);
++	pos = 0;
++
++	if((mbi[0] & (1<<3)) != 0 && mbi[5] > 0){
++		mbcopy(mod, mbi[6], sizeof(mod));
++		if(mod[1] > mod[0]){
++			n = mod[1] - mod[0];
++			if(n > BOOTARGSLEN - 1)
++				n = BOOTARGSLEN - 1;
++			mbcopy(BOOTARGS, mod[0], n);
++			pos = n;
++		}
++	}
++
++	if((mbi[0] & (1<<2)) != 0 && mbi[4] != 0){
++		mbcopy(cmdbuf, mbi[4], sizeof(cmdbuf) - 1);
++		cmdbuf[sizeof(cmdbuf) - 1] = 0;
++		s = cmdbuf;
++		if(pos > 0 && pos < BOOTARGSLEN - 1 && BOOTARGS[pos - 1] != '\n')
++			BOOTARGS[pos++] = '\n';
++		while(*s && pos < BOOTARGSLEN - 1){
++			BOOTARGS[pos++] = (*s == ' ' || *s == '\t') ? '\n' : *s;
++			s++;
++		}
++	}
++	BOOTARGS[pos] = 0;
++}
++
+ static void
+ options(void)
+ {
+@@ -74,10 +198,7 @@ options(void)
+ static void
+ doc(char *m)
+ {
+-	int i;
+-	print("%s...\n", m);
+-	for(i = 0; i < 100*1024*1024; i++)
+-		i++;
++	USED(m);
+ }
+ 
+ void
+@@ -86,9 +207,11 @@ main(void)
+ 	outb(0x3F2, 0x00);			/* botch: turn off the floppy motor */
+ 
+ 	mach0init();
++	multibootconf();
+ 	options();
+ 	ioinit();
+ 	i8250console();
++	print("inferno: console ready (maxmem=0x%lux)\n", multibootmaxmem);
+ 	quotefmtinstall();
+ 	kbdinit();
+ 	i8253init();
+@@ -222,6 +345,7 @@ userinit(void)
+ 	o->fgrp = newfgrp(nil);
+ 
+ 	o->pgrp = newpgrp();
++	o->egrp = newegrp();
+ 	kstrdup(&o->user, eve);
+ 
+ 	strcpy(p->text, "interp");
+diff --git a/os/pc/memory.c b/os/pc/memory.c
+index 85658248..91680d44 100644
+--- a/os/pc/memory.c
++++ b/os/pc/memory.c
+@@ -287,7 +287,10 @@ ramscan(ulong maxmem)
+ 	 */
+ 	x = PADDR(CPU0MACH+BY2PG);
+ 	bda = (uchar*)KADDR(0x400);
+-	n = ((bda[0x14]<<8)|bda[0x13])*KB-x;
++	n = ((bda[0x14]<<8)|bda[0x13])*KB;
++	if(n <= x || n > 640*KB)
++		n = 639*KB;
++	n -= x;
+ 	mapfree(&rmapram, x, n);
+ //	memset(KADDR(x), 0, n);			/* keep us honest */
+ 
+@@ -305,13 +308,18 @@ ramscan(ulong maxmem)
+ 	 * The value in CMOS is supposed to be the number of KB above 1MB.
+ 	 */
+ 	if(maxmem == 0){
+-		x = (nvramread(0x18)<<8)|nvramread(0x17);
+-		if(x == 0 || x >= (63*KB))
+-			maxpa = MemMaxMB*MB;
+-		else
+-			maxpa = MB+x*KB;
+-		if(maxpa < 24*MB)
+-			maxpa = 24*MB;
++		extern ulong multibootmaxmem;
++		if(multibootmaxmem >= 16*MB){
++			maxpa = multibootmaxmem;
++		} else {
++			x = (nvramread(0x18)<<8)|nvramread(0x17);
++			if(x == 0 || x >= (63*KB))
++				maxpa = MemMaxMB*MB;
++			else
++				maxpa = MB+x*KB;
++			if(maxpa < 24*MB)
++				maxpa = 24*MB;
++		}
+ 		maxmem = MemMaxMB*MB;
+ 	}
+ 	else
+diff --git a/os/pc/mmu.c b/os/pc/mmu.c
+index da86517d..b22e2af3 100644
+--- a/os/pc/mmu.c
++++ b/os/pc/mmu.c
+@@ -329,6 +329,66 @@ vmap(ulong pa, int size)
+ 	return KADDR(pa);
+ }
+ 
++/*
++ * pcivmap maps a physical PCI MMIO range uncached into a dedicated kernel
++ * virtual address window (0xC0000000..0xDF000000), avoiding collisions with
++ * KZERO RAM mappings when PCI BARs sit below 0xB0000000 (such as on AWS Nitro
++ * at 0x84000000). Repeated calls covering an already-mapped range reuse the
++ * existing mapping so shared VirtIO capability and MSI-X BARs map cleanly.
++ */
++static Lock pcivmlock;
++static ulong pcivmnext = 0xC0000000;
++static struct {
++	ulong	pa;
++	ulong	va;
++	ulong	len;
++} pcivmtab[64];
++static int npcivm;
++
++void*
++pcivmap(ulong pa, int size)
++{
++	ulong base, end, len, va;
++	int i;
++
++	if(pa == 0 || size <= 0)
++		return nil;
++	base = PPN(pa);
++	end = PGROUND(pa + size);
++	if(end <= base)
++		return nil;
++	len = end - base;
++
++	ilock(&pcivmlock);
++	for(i = 0; i < npcivm; i++){
++		if(base >= pcivmtab[i].pa && end <= pcivmtab[i].pa + pcivmtab[i].len){
++			va = pcivmtab[i].va + (pa - pcivmtab[i].pa);
++			iunlock(&pcivmlock);
++			return (void*)va;
++		}
++	}
++	va = pcivmnext;
++	if(len >= 4*MB && (base % (4*MB)) == 0)
++		va = ROUND(va, 4*MB);
++	if(va + len > 0xDF000000 || va + len < va){
++		iunlock(&pcivmlock);
++		return nil;
++	}
++	if(mmukmap(base, va, len) == 0){
++		iunlock(&pcivmlock);
++		return nil;
++	}
++	pcivmnext = va + len;
++	if(npcivm < nelem(pcivmtab)){
++		pcivmtab[npcivm].pa = base;
++		pcivmtab[npcivm].va = va;
++		pcivmtab[npcivm].len = len;
++		npcivm++;
++	}
++	iunlock(&pcivmlock);
++	return (void*)(va + (pa - base));
++}
++
+ void
+ vunmap(void *va, int size)
+ {
+diff --git a/os/pc/mp.c b/os/pc/mp.c
+index f16fab91..3df7a910 100644
+--- a/os/pc/mp.c
++++ b/os/pc/mp.c
+@@ -15,6 +15,7 @@ static int mpisabus = -1;
+ static int mpeisabus = -1;
+ extern int i8259elcr;			/* mask of level-triggered interrupts */
+ static Apic mpapic[MaxAPICNO+1];
++static Apic mpioapic[MaxAPICNO+1];
+ static int machno2apicno[MaxAPICNO+1];	/* inverse map: machno -> APIC ID */
+ static Lock mprdthilock;
+ static int mprdthi;
+@@ -43,6 +44,8 @@ static char* buses[] = {
+ 	0,
+ };
+ 
++static int mpbpapicno;
++
+ static Apic*
+ mkprocessor(PCMPprocessor* p)
+ {
+@@ -147,7 +150,7 @@ mkioapic(PCMPioapic* p)
+ 	if(mmukmap(p->addr, 0, 1024) == 0)
+ 		return 0;
+ 
+-	apic = &mpapic[p->apicno];
++	apic = &mpioapic[p->apicno];
+ 	apic->type = PcmpIOAPIC;
+ 	apic->apicno = p->apicno;
+ 	apic->addr = KADDR(p->addr);
+@@ -175,7 +178,7 @@ mkiointr(PCMPintr* p)
+ 
+ 	aintr = xalloc(sizeof(Aintr));
+ 	aintr->intr = p;
+-	aintr->apic = &mpapic[p->apicno];
++	aintr->apic = &mpioapic[p->apicno];
+ 	aintr->next = bus->aintr;
+ 	bus->aintr = aintr;
+ 
+@@ -299,53 +302,7 @@ mklintr(PCMPintr* p)
+ static void
+ checkmtrr(void)
+ {
+-	int i, vcnt;
+-	Mach *mach0;
+-
+-	/*
+-	 * If there are MTRR registers, snarf them for validation.
+-	 */
+-	if(!(m->cpuiddx & 0x1000))
+-		return;
+-
+-	rdmsr(0x0FE, &m->mtrrcap);
+-	rdmsr(0x2FF, &m->mtrrdef);
+-	if(m->mtrrcap & 0x0100){
+-		rdmsr(0x250, &m->mtrrfix[0]);
+-		rdmsr(0x258, &m->mtrrfix[1]);
+-		rdmsr(0x259, &m->mtrrfix[2]);
+-		for(i = 0; i < 8; i++)
+-			rdmsr(0x268+i, &m->mtrrfix[(i+3)]);
+-	}
+-	vcnt = m->mtrrcap & 0x00FF;
+-	if(vcnt > nelem(m->mtrrvar))
+-		vcnt = nelem(m->mtrrvar);
+-	for(i = 0; i < vcnt; i++)
+-		rdmsr(0x200+i, &m->mtrrvar[i]);
+-
+-	/*
+-	 * If not the bootstrap processor, compare.
+-	 */
+-	if(m->machno == 0)
+-		return;
+-
+-	mach0 = MACHP(0);
+-	if(mach0->mtrrcap != m->mtrrcap)
+-		print("mtrrcap%d: %lluX %lluX\n",
+-			m->machno, mach0->mtrrcap, m->mtrrcap);
+-	if(mach0->mtrrdef != m->mtrrdef)
+-		print("mtrrdef%d: %lluX %lluX\n",
+-			m->machno, mach0->mtrrdef, m->mtrrdef);
+-	for(i = 0; i < 11; i++){
+-		if(mach0->mtrrfix[i] != m->mtrrfix[i])
+-			print("mtrrfix%d: i%d: %lluX %lluX\n",
+-				m->machno, i, mach0->mtrrfix[i], m->mtrrfix[i]);
+-	}
+-	for(i = 0; i < vcnt; i++){
+-		if(mach0->mtrrvar[i] != m->mtrrvar[i])
+-			print("mtrrvar%d: i%d: %lluX %lluX\n",
+-				m->machno, i, mach0->mtrrvar[i], m->mtrrvar[i]);
+-	}
++	/* Skip MTRR MSR probes; hypervisors such as AWS Nitro may trap them. */
+ }
+ 
+ static void
+@@ -544,6 +501,7 @@ mpinit(void)
+ 		return;
+ 
+ 	lapicinit(bpapic);
++	mpbpapicno = bpapic->apicno;
+ 	lock(&mprdthilock);
+ 	mprdthi |= (1<<bpapic->apicno)<<24;
+ 	unlock(&mprdthilock);
+@@ -719,11 +677,60 @@ mpintrenablex(Vctl* v, int tbdf)
+ 	return -1;
+ }
+ 
++/*
++ * mpmsixenable configures MSI-X for a PCI function that has an MSI-X capability
++ * and either has no INTx pin (such as AWS Nitro VirtIO functions) or has no
++ * I/O APIC routing entry. Every table entry receives the same edge-triggered
++ * APIC vector because the Nitro Hypervisor raises a fixed entry per queue.
++ */
++static int
++mpmsixenable(Vctl* v, int force)
++{
++	Pcidev *p;
++	int bir, cap, ctl, i, n, vno;
++	ulong dst, off, pa, *t;
++
++	if(BUSTYPE(v->tbdf) != BusPCI || (p = pcimatchtbdf(v->tbdf)) == nil)
++		return -1;
++	if(!force && pcicfgr8(p, PciINTP) != 0)
++		return -1;
++	if((cap = pcicap(p, PciCapMSIX)) == -1)
++		return -1;
++	ctl = pcicfgr16(p, cap+2);
++	off = pcicfgr32(p, cap+4);
++	bir = off & 7;
++	if(bir >= nelem(p->mem) || (pa = p->mem[bir].bar & ~0xF) == 0)
++		return -1;
++	n = (ctl & 0x7FF) + 1;
++	pcisetmem(p);
++	if((t = pcivmap(pa + (off & ~7), 16*n)) == nil)
++		return -1;
++	vno = VectorAPIC + (incref(&mpvnoref)-1)*8;
++	if(vno > MaxVectorAPIC)
++		return -1;
++	dst = 0xFEE00000 | (mpbpapicno<<12);	/* physical destination */
++	for(i = 0; i < n; i++){
++		t[4*i+0] = dst;
++		t[4*i+1] = 0;
++		t[4*i+2] = vno;			/* fixed, edge */
++		t[4*i+3] = 0;			/* unmasked */
++	}
++	pcicfgw16(p, PciPCR, pcicfgr16(p, PciPCR) | 0x400);	/* INTx off */
++	pcicfgw16(p, cap+2, (ctl & ~0x4000) | 0x8000);		/* enable, unmask */
++	v->isr = lapicisr;
++	v->eoi = lapiceoi;
++	print("%s: msi-x vector %d (%d entries)\n", v->name, vno, n);
++	return vno;
++}
++
+ int
+ mpintrenable(Vctl* v)
+ {
+ 	int irq, tbdf, vno;
+ 
++	if((vno = mpmsixenable(v, 1)) != -1)
++		return vno;
++
+ 	/*
+ 	 * If the bus is known, try it.
+ 	 * BUSUNKNOWN is given both by [E]ISA devices and by
+@@ -731,8 +738,10 @@ mpintrenable(Vctl* v)
+ 	 * breakpoint and page-fault).
+ 	 */
+ 	tbdf = v->tbdf;
+-	if(tbdf != BUSUNKNOWN && (vno = mpintrenablex(v, tbdf)) != -1)
+-		return vno;
++	if(tbdf != BUSUNKNOWN){
++		if((vno = mpintrenablex(v, tbdf)) != -1)
++			return vno;
++	}
+ 
+ 	irq = v->irq;
+ 	if(irq >= IrqLINT0 && irq <= MaxIrqLAPIC){
+@@ -791,7 +800,7 @@ mpshutdown(void)
+ 	}
+ 
+ 	print("apshutdown: active = 0x%2.2uX\n", active.machs);
+-	delay(1000);
++	delay(10);
+ 	splhi();
+ 
+ 	/*
+diff --git a/os/pc/pci.c b/os/pc/pci.c
+index d35a306a..e4110e12 100644
+--- a/os/pc/pci.c
++++ b/os/pc/pci.c
+@@ -60,8 +60,9 @@ enum
+ static Lock pcicfglock;
+ static Lock pcicfginitlock;
+ static int pcicfgmode = -1;
+-static int pcimaxbno = 7;
++static int pcimaxbno = 31;
+ static int pcimaxdno;
++static uchar pcibusscanned[256];
+ static Pcidev* pciroot;
+ static Pcidev* pcilist;
+ static Pcidev* pcitail;
+@@ -362,6 +363,10 @@ pcilscan(int bno, Pcidev** list)
+ 	Pcidev *p, *head, *tail;
+ 	int dno, fno, i, hdt, l, maxfno, maxubn, rno, sbn, tbdf, ubn;
+ 
++	if(bno < 0 || bno >= nelem(pcibusscanned) || pcibusscanned[bno])
++		return bno;
++	pcibusscanned[bno] = 1;
++
+ 	maxubn = bno;
+ 	head = nil;
+ 	tail = nil;
+@@ -431,6 +436,11 @@ pcilscan(int bno, Pcidev** list)
+ 					rno += 4;
+ 					p->mem[i].bar = pcicfgr32(p, rno);
+ 					p->mem[i].size = pcibarsize(p, rno);
++					/* Skip the upper 32-bit half of a 64-bit MMIO BAR. */
++					if(!(p->mem[i].bar & 1) && (p->mem[i].bar & 6) == 4 && i+1 < nelem(p->mem)){
++						i++;
++						rno += 4;
++					}
+ 				}
+ 				break;
+ 
+@@ -837,7 +847,9 @@ pcicfginit(void)
+ 	list = &pciroot;
+ 	for(bno = 0; bno <= pcimaxbno; bno++) {
+ 		int sbno = bno;
+-		bno = pcilscan(bno, list);
++		if(pcibusscanned[bno])
++			continue;
++		pcilscan(bno, list);
+ 
+ 		while(*list)
+ 			list = &(*list)->link;
+@@ -1175,6 +1187,30 @@ pcihinv(Pcidev* p)
+ 	unlock(&pcicfginitlock);
+ }
+ 
++int
++pcicap(Pcidev *p, int cap)
++{
++	int ptr, id, seen;
++
++	if((pcicfgr16(p, PciPSR) & (1<<4)) == 0)
++		return -1;
++	ptr = pcicfgr8(p, PciCapList) & ~3;
++	for(seen = 0; ptr != 0 && seen < 48; seen++){
++		id = pcicfgr8(p, ptr);
++		if(id == cap)
++			return ptr;
++		ptr = pcicfgr8(p, ptr + 1) & ~3;
++	}
++	return -1;
++}
++
++void
++pcisetmem(Pcidev *p)
++{
++	p->pcr |= MEMen;
++	pcicfgw16(p, PciPCR, p->pcr);
++}
++
+ void
+ pcireset(void)
+ {
+diff --git a/os/pc/ps2mouse.c b/os/pc/ps2mouse.c
+index 49654bad..bd9609a1 100644
+--- a/os/pc/ps2mouse.c
++++ b/os/pc/ps2mouse.c
+@@ -65,6 +65,8 @@ ps2mouse(void)
+ {
+ 	if(mousetype == MousePS2)
+ 		return;
++	if(inb(0x64) == 0xFF)
++		return;
+ 
+ 	i8042auxenable(ps2mouseputc);
+ 	/* make mouse streaming, enabled */
+diff --git a/os/pc/uarti8250.c b/os/pc/uarti8250.c
+index 2d6c0da2..d7cc63cb 100644
+--- a/os/pc/uarti8250.c
++++ b/os/pc/uarti8250.c
+@@ -214,8 +214,11 @@ i8250fifo(Uart* uart, int level)
+ 	 * the transmitter is really empty.
+ 	 */
+ 	ilock(ctlr);
+-	while(!(csr8r(ctlr, Lsr) & Temt))
+-		;
++	{
++		int tries;
++		for(tries = 0; tries < 1000 && !(csr8r(ctlr, Lsr) & Temt); tries++)
++			microdelay(10);
++	}
+ 
+ 	/*
+ 	 * Set the trigger level, default is the max.
+@@ -568,11 +571,10 @@ i8250enable(Uart* uart, int ie)
+ 	 */
+ 	ilock(ctlr);
+ 	if(!ctlr->checkfifo){
+-		/*
+-		 * Wait until the transmitter is really empty.
+-		 */
+-		while(!(csr8r(ctlr, Lsr) & Temt))
+-			;
++		int tries;
++		/* Wait until the transmitter is empty with a bounded timeout. */
++		for(tries = 0; tries < 1000 && !(csr8r(ctlr, Lsr) & Temt); tries++)
++			microdelay(10);
+ 		csr8w(ctlr, Fcr, FIFOena);
+ 		if(csr8r(ctlr, Iir) & Ifena)
+ 			ctlr->hasfifo = 1;
+@@ -682,6 +684,18 @@ PhysUart i8250physuart = {
+ 	.putc		= i8250putc,
+ };
+ 
++static void
++i8250serwrite(char *s, int n)
++{
++	if(consuart == nil)
++		return;
++	while(n-- > 0){
++		if(*s == '\n')
++			i8250putc(consuart, '\r');
++		i8250putc(consuart, *s++);
++	}
++}
++
+ void
+ i8250console(void)
+ {
+@@ -702,7 +716,7 @@ i8250console(void)
+ 		break;
+ 	case 1:
+ 		uart = &i8250uart[1];
+-		break;	
++		break;
+ 	}
+ 
+ 	(*uart->phys->enable)(uart, 0);
+@@ -712,6 +726,7 @@ i8250console(void)
+ 
+ 	consuart = uart;
+ 	uart->console = 1;
++	serwrite = i8250serwrite;
+ }
+ 
+ void
+diff --git a/os/port/devpointer.c b/os/port/devpointer.c
+index 7b069397..14b827a8 100644
+--- a/os/port/devpointer.c
++++ b/os/port/devpointer.c
+@@ -74,6 +74,16 @@ mousetrack(int b, int x, int y, int isdelta)
+ 		x += mouse.x;
+ 		y += mouse.y;
+ 	}
++	if(physgscreenr.max.x > 0 && physgscreenr.max.y > 0){
++		if(x < 0)
++			x = 0;
++		else if(x >= physgscreenr.max.x)
++			x = physgscreenr.max.x - 1;
++		if(y < 0)
++			y = 0;
++		else if(y >= physgscreenr.max.y)
++			y = physgscreenr.max.y - 1;
++	}
+ 	msec = TK2MS(MACHP(0)->ticks);
+ 	if(b && (mouse.b ^ b)&0x1f){
+ 		if(msec - mouse.msec < 300 && mouse.lastb == b
+@@ -101,7 +111,7 @@ mousetrack(int b, int x, int y, int isdelta)
+ 	ptrq.put++;
+ 	wakeup(&ptrq.r);
+ 	drawactive(1);
+-	/* TO DO: cursor update */
++	cursoron(0);
+ }
+ 
+ static int
+diff --git a/appl/cmd/poweroff.b b/appl/cmd/poweroff.b
+new file mode 100644
+index 00000000..90870de2
+--- /dev/null
++++ b/appl/cmd/poweroff.b
+@@ -0,0 +1,40 @@
++implement Poweroff;
++
++# This command flushes kfs and triggers a guest reset via #c/sysctl so
++# QEMU (-no-reboot) and thv-kvm (--guest-reset-action=exit-vmm) exit cleanly.
++
++include "sys.m";
++	sys: Sys;
++include "draw.m";
++
++Poweroff: module
++{
++	init:	fn(nil: ref Draw->Context, nil: list of string);
++};
++
++Command: module
++{
++	init:	fn(ctxt: ref Draw->Context, argv: list of string);
++};
++
++init(nil: ref Draw->Context, nil: list of string)
++{
++	sys = load Sys Sys->PATH;
++
++	# Sync the main kfs filesystem if kfscmd is available.
++	kfscmd := load Command "/dis/disk/kfscmd.dis";
++	if(kfscmd != nil) {
++		{
++			kfscmd->init(nil, "kfscmd" :: "-n" :: "main" :: "sync" :: nil);
++		} exception {
++		"*" =>
++			;
++		}
++	}
++
++	fd := sys->open("#c/sysctl", Sys->OWRITE);
++	if(fd != nil) {
++		b := array of byte "reboot";
++		sys->write(fd, b, len b);
++	}
++}
+diff --git a/appl/cmd/sshd.b b/appl/cmd/sshd.b
+new file mode 100644
+index 00000000..7d588ec6
+--- /dev/null
++++ b/appl/cmd/sshd.b
+@@ -0,0 +1,2785 @@
++implement Sshd;
++
++# This program implements a minimal SSH-2 server in Limbo for Inferno OS.
++#
++# It supports the following algorithms and protocol features:
++#   KEX:      diffie-hellman-group14-sha256 (RFC 8268)
++#   Host key: rsa-sha2-256, rsa-sha2-512 (RFC 8332)
++#   Cipher:   aes128-ctr, aes256-ctr (RFC 4344)
++#   MAC:      hmac-sha2-256 (RFC 6668)
++#   Auth:     password (and none when configured password is empty)
++#   Channel:  session (exec, shell, subsystem sftp, pty-req, env, window-change, signal)
++
++include "sys.m";
++	sys: Sys;
++include "draw.m";
++include "keyring.m";
++	keyring: Keyring;
++	IPint, RSAsk, AESstate, DigestState: import keyring;
++include "arg.m";
++include "sh.m";
++
++Sshd: module
++{
++	init:	fn(ctxt: ref Draw->Context, argv: list of string);
++};
++
++SERVER_VERSION: con "SSH-2.0-InfernoSSHD_1.0";
++
++# These constants define the SSH transport, userauth, and connection message numbers (RFC 4251-4254).
++SSH_MSG_DISCONNECT:		con 1;
++SSH_MSG_IGNORE:			con 2;
++SSH_MSG_UNIMPLEMENTED:		con 3;
++SSH_MSG_DEBUG:			con 4;
++SSH_MSG_SERVICE_REQUEST:	con 5;
++SSH_MSG_SERVICE_ACCEPT:		con 6;
++SSH_MSG_KEXINIT:		con 20;
++SSH_MSG_NEWKEYS:		con 21;
++SSH_MSG_KEXDH_INIT:		con 30;
++SSH_MSG_KEXDH_REPLY:		con 31;
++SSH_MSG_USERAUTH_REQUEST:	con 50;
++SSH_MSG_USERAUTH_FAILURE:	con 51;
++SSH_MSG_USERAUTH_SUCCESS:	con 52;
++SSH_MSG_GLOBAL_REQUEST:		con 80;
++SSH_MSG_REQUEST_SUCCESS:	con 81;
++SSH_MSG_REQUEST_FAILURE:	con 82;
++SSH_MSG_CHANNEL_OPEN:		con 90;
++SSH_MSG_CHANNEL_OPEN_CONFIRMATION: con 91;
++SSH_MSG_CHANNEL_OPEN_FAILURE:	con 92;
++SSH_MSG_CHANNEL_WINDOW_ADJUST:	con 93;
++SSH_MSG_CHANNEL_DATA:		con 94;
++SSH_MSG_CHANNEL_EXTENDED_DATA:	con 95;
++SSH_MSG_CHANNEL_EOF:		con 96;
++SSH_MSG_CHANNEL_CLOSE:		con 97;
++SSH_MSG_CHANNEL_REQUEST:	con 98;
++SSH_MSG_CHANNEL_SUCCESS:	con 99;
++SSH_MSG_CHANNEL_FAILURE:	con 100;
++
++SSH_EXTENDED_DATA_STDERR:	con 1;
++SSH_OPEN_UNKNOWN_CHANNEL_TYPE:	con 3;
++
++MAX_PACKET_LEN:		con 350000;
++LOCAL_WINDOW_SIZE:	con 262144;
++LOCAL_MAX_PACKET:	con 32768;
++
++# These constants define SFTP v3 packet types, flags, and status codes
++# (draft-ietf-secsh-filexfer-02).
++SSH_FXP_INIT:		con 1;
++SSH_FXP_VERSION:	con 2;
++SSH_FXP_OPEN:		con 3;
++SSH_FXP_CLOSE:		con 4;
++SSH_FXP_READ:		con 5;
++SSH_FXP_WRITE:		con 6;
++SSH_FXP_LSTAT:		con 7;
++SSH_FXP_FSTAT:		con 8;
++SSH_FXP_SETSTAT:	con 9;
++SSH_FXP_FSETSTAT:	con 10;
++SSH_FXP_OPENDIR:	con 11;
++SSH_FXP_READDIR:	con 12;
++SSH_FXP_REMOVE:		con 13;
++SSH_FXP_MKDIR:		con 14;
++SSH_FXP_RMDIR:		con 15;
++SSH_FXP_REALPATH:	con 16;
++SSH_FXP_STAT:		con 17;
++SSH_FXP_RENAME:		con 18;
++SSH_FXP_READLINK:	con 19;
++SSH_FXP_SYMLINK:	con 20;
++SSH_FXP_STATUS:		con 101;
++SSH_FXP_HANDLE:		con 102;
++SSH_FXP_DATA:		con 103;
++SSH_FXP_NAME:		con 104;
++SSH_FXP_ATTRS:		con 105;
++
++SSH_FX_OK:			con 0;
++SSH_FX_EOF:			con 1;
++SSH_FX_NO_SUCH_FILE:		con 2;
++SSH_FX_PERMISSION_DENIED:	con 3;
++SSH_FX_FAILURE:			con 4;
++SSH_FX_BAD_MESSAGE:		con 5;
++SSH_FX_OP_UNSUPPORTED:		con 8;
++
++SSH_FXF_READ:		con 16r00000001;
++SSH_FXF_WRITE:		con 16r00000002;
++SSH_FXF_APPEND:		con 16r00000004;
++SSH_FXF_CREAT:		con 16r00000008;
++SSH_FXF_TRUNC:		con 16r00000010;
++SSH_FXF_EXCL:		con 16r00000020;
++
++SSH_FILEXFER_ATTR_SIZE:		con 16r00000001;
++SSH_FILEXFER_ATTR_UIDGID:	con 16r00000002;
++SSH_FILEXFER_ATTR_PERMISSIONS:	con 16r00000004;
++SSH_FILEXFER_ATTR_ACMODTIME:	con 16r00000008;
++SSH_FILEXFER_ATTR_EXTENDED:	con int 16r80000000;
++
++SFTP_MAX_PACKET:	con 262144;
++SFTP_MAX_READ:		con 65536;
++
++# DH14_P_HEX is the RFC 3526 Section 3 2048-bit MODP Group (Group 14) safe prime.
++DH14_P_HEX: con
++	"FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
++	"29024E088A67CC74020BBEA63B139B22514A08798E3404DD" +
++	"EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245" +
++	"E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED" +
++	"EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D" +
++	"C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F" +
++	"83655D23DCA3AD961C62F356208552BB9ED529077096966D" +
++	"670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B" +
++	"E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9" +
++	"DE2BCBF6955817183995497CEA956AE515D2261898FA0510" +
++	"15728E5A8AACAA68FFFFFFFFFFFFFFFF";
++
++# The following globals store server configuration initialized during startup.
++verbose := 0;
++wantuser := "";
++wantpass := "";
++workdir := "";
++hostkey: ref RSAsk;
++dh14p: ref IPint;
++dh14pminus1: ref IPint;
++dh14g: ref IPint;
++randfd: ref Sys->FD;
++
++# AesCtr implements AES-CTR using Keyring's C-accelerated AES-CBC primitive.
++# Because CBC XORs each input block with the previous ciphertext block (ivec)
++# before encrypting, XORing the counter with our tracked copy of ivec yields
++# raw AES-ECB encryption of the counter without re-expanding the key schedule.
++AesCtr: adt {
++	state:	ref AESstate;
++	lastct:	array of byte;
++	ctr:	array of byte;
++	ks:	array of byte;
++	kspos:	int;
++
++	new:	fn(key, iv: array of byte): ref AesCtr;
++	xor:	fn(a: self ref AesCtr, buf: array of byte, n: int);
++};
++
++# HmacSha256 computes HMAC-SHA2-256 with precomputed inner and outer pad states.
++HmacSha256: adt {
++	ipad:	ref DigestState;
++	opad:	ref DigestState;
++
++	new:	fn(key: array of byte): ref HmacSha256;
++	sum:	fn(h: self ref HmacSha256, seq: int, pkt: array of byte): array of byte;
++};
++
++# CryptoState holds the active cipher and MAC for one direction of a connection.
++CryptoState: adt {
++	cipher:	ref AesCtr;
++	mac:	ref HmacSha256;
++};
++
++# TxReq is a packet or key-switch request sent to a connection's writer process.
++TxReq: adt {
++	payload:	array of byte;
++	newcrypto:	ref CryptoState;
++	done:		chan of int;
++};
++
++# Buf is a growable byte buffer for encoding SSH wire data.
++Buf: adt {
++	d:	array of byte;
++	n:	int;
++
++	new:		fn(cap: int): ref Buf;
++	ensure:		fn(b: self ref Buf, extra: int);
++	putbyte:	fn(b: self ref Buf, v: int);
++	putu32:		fn(b: self ref Buf, v: int);
++	putu64:		fn(b: self ref Buf, v: big);
++	putraw:		fn(b: self ref Buf, a: array of byte);
++	putbytes:	fn(b: self ref Buf, a: array of byte);
++	putstr:		fn(b: self ref Buf, s: string);
++	putmpint:	fn(b: self ref Buf, x: ref IPint);
++	bytes:		fn(b: self ref Buf): array of byte;
++};
++
++# Reader decodes SSH wire primitives from a byte slice.
++Reader: adt {
++	d:	array of byte;
++	pos:	int;
++	err:	int;
++
++	new:		fn(d: array of byte): ref Reader;
++	getbyte:	fn(r: self ref Reader): int;
++	getu32:		fn(r: self ref Reader): int;
++	getu32big:	fn(r: self ref Reader): big;
++	getu64:		fn(r: self ref Reader): big;
++	getraw:		fn(r: self ref Reader, n: int): array of byte;
++	getbytes:	fn(r: self ref Reader): array of byte;
++	getstr:		fn(r: self ref Reader): string;
++	getmpint:	fn(r: self ref Reader): ref IPint;
++};
++
++# SshChan tracks one open SSH session channel.
++SshChan: adt {
++	localid:	int;
++	peerid:		int;
++	peermax:	int;
++	pty:		int;
++	started:	int;
++	childpid:	int;
++	envvars:	list of (string, string);
++	inch:		chan of array of byte;
++	outdata:	chan of (int, array of byte);
++	winadd:		chan of big;
++	exitdone:	chan of int;
++	closed:		chan of int;
++};
++
++# SftpHandle tracks an open file or directory handle for an SFTP session.
++SftpHandle: adt {
++	id:		string;
++	fd:		ref Sys->FD;
++	isdir:		int;
++	isappend:	int;
++	path:		string;
++};
++
++# SftpAttrs holds decoded SFTP v3 file attributes.
++SftpAttrs: adt {
++	flags:	int;
++	size:	big;
++	uid:	int;
++	gid:	int;
++	perm:	int;
++	atime:	int;
++	mtime:	int;
++};
++
++# SftpStream reads framed SFTP packets from a session's incoming channel stream.
++SftpStream: adt {
++	c:		ref SshConn;
++	sc:		ref SshChan;
++	inch:		chan of array of byte;
++	buf:		array of byte;
++	pos:		int;
++	consumed:	int;
++	eof:		int;
++
++	readexact:	fn(s: self ref SftpStream, n: int): array of byte;
++};
++
++# SshConn holds per-connection transport and channel state.
++SshConn: adt {
++	fd:		ref Sys->FD;
++	remote:		string;
++	vc:		string;
++	vs:		string;
++	sessionid:	array of byte;
++	recvseq:	int;
++	rxcrypto:	ref CryptoState;
++	txch:		chan of ref TxReq;
++	chans:		list of ref SshChan;
++	nextchanid:	int;
++};
++
++init(nil: ref Draw->Context, argv: list of string)
++{
++	sys = load Sys Sys->PATH;
++	keyring = load Keyring Keyring->PATH;
++	arg := load Arg Arg->PATH;
++	if(arg == nil) {
++		sys->fprint(stderr(), "sshd: cannot load %s: %r\n", Arg->PATH);
++		raise "fail:load arg";
++	}
++
++	addr := "tcp!*!22";
++	keyfile := "";
++	foreground := 0;
++
++	arg->init(argv);
++	arg->setusage("sshd [-vf] [-l addr] [-u user] [-p password] [-k keyfile] [-d dir]");
++	while((opt := arg->opt()) != 0) {
++		case opt {
++		'v' =>
++			verbose = 1;
++		'f' =>
++			foreground = 1;
++		'l' =>
++			addr = arg->earg();
++		'u' =>
++			wantuser = arg->earg();
++		'p' =>
++			wantpass = arg->earg();
++		'k' =>
++			keyfile = arg->earg();
++		'd' =>
++			workdir = arg->earg();
++		* =>
++			arg->usage();
++		}
++	}
++	if(arg->argv() != nil)
++		arg->usage();
++	arg = nil;
++
++	randfd = sys->open("/dev/notquiterandom", Sys->OREAD);
++	dh14p = IPint.strtoip(DH14_P_HEX, 16);
++	dh14pminus1 = dh14p.sub(IPint.inttoip(1));
++	dh14g = IPint.inttoip(2);
++
++	hostkey = loadorcreatekey(keyfile);
++	if(hostkey == nil) {
++		sys->fprint(stderr(), "sshd: failed to initialize RSA host key\n");
++		raise "fail:hostkey";
++	}
++
++	(ok, acon) := sys->announce(addr);
++	if(ok < 0) {
++		sys->fprint(stderr(), "sshd: cannot announce %s: %r\n", addr);
++		raise "fail:announce";
++	}
++	vlog(sys->sprint("listening on %s", addr));
++
++	if(foreground) {
++		serve(acon);
++	} else {
++		spawn serve(acon);
++	}
++}
++
++serve(acon: Sys->Connection)
++{
++	for(;;) {
++		(ok, lcon) := sys->listen(acon);
++		if(ok < 0) {
++			sys->fprint(stderr(), "sshd: listen error: %r\n");
++			return;
++		}
++		dfd := sys->open(lcon.dir + "/data", Sys->ORDWR);
++		if(dfd == nil) {
++			sys->fprint(stderr(), "sshd: cannot open %s/data: %r\n", lcon.dir);
++			continue;
++		}
++		remote := trimnl(readfile(lcon.dir + "/remote"));
++		if(lcon.cfd != nil)
++			sys->fprint(lcon.cfd, "keepalive");
++		lcon.cfd = nil;
++		spawn handleconn(dfd, remote);
++	}
++}
++
++handleconn(fd: ref Sys->FD, remote: string)
++{
++	sys->pctl(Sys->FORKFD, nil);
++	vlog(sys->sprint("[%s] connected", remote));
++
++	c := ref SshConn;
++	c.fd = fd;
++	c.remote = remote;
++	c.vs = SERVER_VERSION;
++	c.recvseq = 0;
++	c.nextchanid = 0;
++	c.txch = chan[16] of ref TxReq;
++
++	if(exchangeversion(c) < 0) {
++		vlog(sys->sprint("[%s] version exchange failed", remote));
++		return;
++	}
++	vlog(sys->sprint("[%s] client version: %s", remote, c.vc));
++
++	spawn txproc(c.fd, c.txch);
++
++	if(dokex(c, nil) < 0) {
++		vlog(sys->sprint("[%s] initial key exchange failed", remote));
++		c.txch <-= nil;
++		return;
++	}
++	vlog(sys->sprint("[%s] key exchange complete", remote));
++
++	if(doauth(c) < 0) {
++		vlog(sys->sprint("[%s] authentication failed", remote));
++		c.txch <-= nil;
++		return;
++	}
++	vlog(sys->sprint("[%s] authenticated", remote));
++
++	connloop(c);
++
++	# Tear down all remaining channels and stop the writer process.
++	for(l := c.chans; l != nil; l = tl l)
++		teardownchan(hd l);
++	c.chans = nil;
++	c.txch <-= nil;
++	vlog(sys->sprint("[%s] disconnected", remote));
++}
++
++# exchangeversion sends the server banner and reads the client's SSH-2.0 banner.
++exchangeversion(c: ref SshConn): int
++{
++	banner := array of byte (c.vs + "\r\n");
++	if(writeall(c.fd, banner, len banner) < 0)
++		return -1;
++
++	b := array[1] of byte;
++	for(lines := 0; lines < 32; lines++) {
++		line := array[256] of byte;
++		n := 0;
++		for(;;) {
++			r := sys->read(c.fd, b, 1);
++			if(r <= 0)
++				return -1;
++			if(b[0] == byte '\n')
++				break;
++			if(n >= len line)
++				return -1;
++			line[n++] = b[0];
++		}
++		if(n > 0 && line[n - 1] == byte '\r')
++			n--;
++		s := string line[0:n];
++		if(len s >= 4 && s[0:4] == "SSH-") {
++			if((len s >= 8 && s[0:8] == "SSH-2.0-") || (len s >= 9 && s[0:9] == "SSH-1.99-")) {
++				c.vc = s;
++				return 0;
++			}
++			return -1;
++		}
++	}
++	return -1;
++}
++
++# txproc serializes, encrypts, authenticates, and writes all outgoing packets.
++txproc(fd: ref Sys->FD, txch: chan of ref TxReq)
++{
++	seq := 0;
++	crypto: ref CryptoState = nil;
++	broken := 0;
++
++	for(;;) {
++		req := <-txch;
++		if(req == nil)
++			return;
++		if(!broken && req.payload != nil) {
++			if(writepkt(fd, seq, crypto, req.payload) < 0)
++				broken = 1;
++			seq++;
++		}
++		if(req.newcrypto != nil)
++			crypto = req.newcrypto;
++		if(req.done != nil)
++			req.done <-= !broken;
++	}
++}
++
++sendpkt(c: ref SshConn, payload: array of byte)
++{
++	c.txch <-= ref TxReq(payload, nil, nil);
++}
++
++sendnewkeys(c: ref SshConn, newcrypto: ref CryptoState): int
++{
++	done := chan of int;
++	p := array[1] of { byte SSH_MSG_NEWKEYS };
++	c.txch <-= ref TxReq(p, newcrypto, done);
++	return <-done;
++}
++
++writepkt(fd: ref Sys->FD, seq: int, crypto: ref CryptoState, payload: array of byte): int
++{
++	bsize := 8;
++	if(crypto != nil && crypto.cipher != nil)
++		bsize = 16;
++
++	# Compute padding so (4 + 1 + len(payload) + padlen) is a multiple of bsize.
++	unpadded := 5 + len payload;
++	padlen := bsize - (unpadded % bsize);
++	if(padlen < 4)
++		padlen += bsize;
++
++	pktlen := 1 + len payload + padlen;
++	pkt := array[4 + pktlen] of byte;
++	putu32(pkt, 0, pktlen);
++	pkt[4] = byte padlen;
++	pkt[5:] = payload;
++	pad := randbytes(padlen);
++	pkt[5 + len payload:] = pad;
++
++	mac: array of byte = nil;
++	if(crypto != nil && crypto.mac != nil)
++		mac = crypto.mac.sum(seq, pkt);
++
++	if(crypto != nil && crypto.cipher != nil)
++		crypto.cipher.xor(pkt, len pkt);
++
++	if(mac != nil) {
++		wire := array[len pkt + len mac] of byte;
++		wire[0:] = pkt;
++		wire[len pkt:] = mac;
++		return writeall(fd, wire, len wire);
++	}
++	return writeall(fd, pkt, len pkt);
++}
++
++# readpkt reads the next non-ignored SSH packet payload from the connection.
++readpkt(c: ref SshConn): array of byte
++{
++	for(;;) {
++		bsize := 8;
++		if(c.rxcrypto != nil && c.rxcrypto.cipher != nil)
++			bsize = 16;
++
++		first := array[bsize] of byte;
++		if(sys->readn(c.fd, first, bsize) != bsize)
++			return nil;
++
++		if(c.rxcrypto != nil && c.rxcrypto.cipher != nil)
++			c.rxcrypto.cipher.xor(first, bsize);
++
++		pktlen := getu32(first, 0);
++		if(pktlen < 12 || pktlen > MAX_PACKET_LEN || (4 + pktlen) % bsize != 0) {
++			vlog(sys->sprint("[%s] bad packet length %d", c.remote, pktlen));
++			return nil;
++		}
++
++		total := 4 + pktlen;
++		pkt := array[total] of byte;
++		pkt[0:] = first;
++		rem := total - bsize;
++		if(rem > 0) {
++			rest := array[rem] of byte;
++			if(sys->readn(c.fd, rest, rem) != rem)
++				return nil;
++			if(c.rxcrypto != nil && c.rxcrypto.cipher != nil)
++				c.rxcrypto.cipher.xor(rest, rem);
++			pkt[bsize:] = rest;
++		}
++
++		if(c.rxcrypto != nil && c.rxcrypto.mac != nil) {
++			gotmac := array[Keyring->SHA256dlen] of byte;
++			if(sys->readn(c.fd, gotmac, len gotmac) != len gotmac)
++				return nil;
++			wantmac := c.rxcrypto.mac.sum(c.recvseq, pkt);
++			if(!ctequal(gotmac, wantmac)) {
++				vlog(sys->sprint("[%s] MAC verification failed on seq %d", c.remote, c.recvseq));
++				return nil;
++			}
++		}
++		c.recvseq++;
++
++		padlen := int pkt[4];
++		if(padlen < 4 || padlen >= pktlen) {
++			vlog(sys->sprint("[%s] bad padding length %d", c.remote, padlen));
++			return nil;
++		}
++		paylen := pktlen - padlen - 1;
++		payload := array[paylen] of byte;
++		payload[0:] = pkt[5:5 + paylen];
++
++		if(paylen == 0)
++			return nil;
++
++		mtype := int payload[0];
++		case mtype {
++		SSH_MSG_IGNORE or SSH_MSG_DEBUG or SSH_MSG_UNIMPLEMENTED =>
++			continue;
++		SSH_MSG_DISCONNECT =>
++			return nil;
++		* =>
++			return payload;
++		}
++	}
++}
++
++# dokex performs diffie-hellman-group14-sha256 key exchange and activates keys.
++# If clientkex is non-nil, it is the already-received client SSH_MSG_KEXINIT.
++dokex(c: ref SshConn, clientkex: array of byte): int
++{
++	# Build and send server SSH_MSG_KEXINIT.
++	sb := Buf.new(256);
++	sb.putbyte(SSH_MSG_KEXINIT);
++	sb.putraw(randbytes(16));
++	sb.putstr("diffie-hellman-group14-sha256");
++	sb.putstr("rsa-sha2-256,rsa-sha2-512");
++	sb.putstr("aes128-ctr,aes256-ctr");
++	sb.putstr("aes128-ctr,aes256-ctr");
++	sb.putstr("hmac-sha2-256");
++	sb.putstr("hmac-sha2-256");
++	sb.putstr("none");
++	sb.putstr("none");
++	sb.putstr("");
++	sb.putstr("");
++	sb.putbyte(0);
++	sb.putu32(0);
++	is := sb.bytes();
++	sendpkt(c, is);
++
++	ic := clientkex;
++	if(ic == nil) {
++		ic = readpkt(c);
++		if(ic == nil || int ic[0] != SSH_MSG_KEXINIT)
++			return -1;
++	}
++
++	r := Reader.new(ic);
++	r.getbyte();		# message type
++	r.getraw(16);		# cookie
++	ckex := r.getstr();
++	chost := r.getstr();
++	cciphc2s := r.getstr();
++	cciphs2c := r.getstr();
++	cmacc2s := r.getstr();
++	cmacs2c := r.getstr();
++	ccompc2s := r.getstr();
++	ccomps2c := r.getstr();
++	r.getstr();		# languages c2s
++	r.getstr();		# languages s2c
++	firstfollows := r.getbyte();
++	r.getu32();		# reserved
++	if(r.err)
++		return -1;
++
++	kexalg := pickalg(ckex, "diffie-hellman-group14-sha256" :: nil);
++	hostalg := pickalg(chost, "rsa-sha2-256" :: "rsa-sha2-512" :: nil);
++	ciphc2s := pickalg(cciphc2s, "aes128-ctr" :: "aes256-ctr" :: nil);
++	ciphs2c := pickalg(cciphs2c, "aes128-ctr" :: "aes256-ctr" :: nil);
++	macc2s := pickalg(cmacc2s, "hmac-sha2-256" :: nil);
++	macs2c := pickalg(cmacs2c, "hmac-sha2-256" :: nil);
++	compc2s := pickalg(ccompc2s, "none" :: nil);
++	comps2c := pickalg(ccomps2c, "none" :: nil);
++
++	if(kexalg == nil || hostalg == nil || ciphc2s == nil || ciphs2c == nil ||
++	   macc2s == nil || macs2c == nil || compc2s == nil || comps2c == nil) {
++		vlog(sys->sprint("[%s] algorithm negotiation failed (kex=%s host=%s ciph=%s/%s mac=%s/%s)",
++			c.remote, ckex, chost, cciphc2s, cciphs2c, cmacc2s, cmacs2c));
++		return -1;
++	}
++	vlog(sys->sprint("[%s] negotiated %s %s %s/%s %s/%s",
++		c.remote, kexalg, hostalg, ciphc2s, ciphs2c, macc2s, macs2c));
++
++	# Discard a guessed KEX packet if the client's first guess did not match.
++	if(firstfollows != 0) {
++		if(firstalg(ckex) != kexalg || firstalg(chost) != hostalg) {
++			if(readpkt(c) == nil)
++				return -1;
++		}
++	}
++
++	# Read SSH_MSG_KEXDH_INIT.
++	p := readpkt(c);
++	if(p == nil || int p[0] != SSH_MSG_KEXDH_INIT)
++		return -1;
++	r = Reader.new(p);
++	r.getbyte();
++	e := r.getmpint();
++	if(r.err || e == nil)
++		return -1;
++	if(e.cmp(IPint.inttoip(1)) <= 0 || e.cmp(dh14pminus1) >= 0) {
++		vlog(sys->sprint("[%s] client DH value out of range", c.remote));
++		return -1;
++	}
++
++	# Generate 256-bit DH private exponent y and compute f = 2^y mod p and K = e^y mod p.
++	y := IPint.random(256, 256);
++	f := dh14g.expmod(y, dh14p);
++	k := e.expmod(y, dh14p);
++
++	# Build host public key blob K_S (always "ssh-rsa" per RFC 8332 Section 3).
++	ksb := Buf.new(512);
++	ksb.putstr("ssh-rsa");
++	ksb.putmpint(hostkey.pk.ek);
++	ksb.putmpint(hostkey.pk.n);
++	ks := ksb.bytes();
++
++	# Compute exchange hash H = SHA-256(V_C || V_S || I_C || I_S || K_S || e || f || K).
++	hb := Buf.new(2048);
++	hb.putstr(c.vc);
++	hb.putstr(c.vs);
++	hb.putbytes(ic);
++	hb.putbytes(is);
++	hb.putbytes(ks);
++	hb.putmpint(e);
++	hb.putmpint(f);
++	hb.putmpint(k);
++	hbytes := hb.bytes();
++	h := array[Keyring->SHA256dlen] of byte;
++	keyring->sha256(hbytes, len hbytes, h, nil);
++
++	if(c.sessionid == nil)
++		c.sessionid = h;
++
++	sig := rsasign(hostkey, hostalg, h);
++	if(sig == nil)
++		return -1;
++
++	# Send SSH_MSG_KEXDH_REPLY.
++	rb := Buf.new(1024);
++	rb.putbyte(SSH_MSG_KEXDH_REPLY);
++	rb.putbytes(ks);
++	rb.putmpint(f);
++	rb.putbytes(sig);
++	sendpkt(c, rb.bytes());
++
++	# Derive symmetric keys per RFC 4253 Section 7.2.
++	kencb := Buf.new(300);
++	kencb.putmpint(k);
++	kenc := kencb.bytes();
++
++	c2skeylen := cipherkeylen(ciphc2s);
++	s2ckeylen := cipherkeylen(ciphs2c);
++
++	ivc2s := derivekey(kenc, h, 'A', c.sessionid, 16);
++	ivs2c := derivekey(kenc, h, 'B', c.sessionid, 16);
++	keyc2s := derivekey(kenc, h, 'C', c.sessionid, c2skeylen);
++	keys2c := derivekey(kenc, h, 'D', c.sessionid, s2ckeylen);
++	mkeyc2s := derivekey(kenc, h, 'E', c.sessionid, Keyring->SHA256dlen);
++	mkeys2c := derivekey(kenc, h, 'F', c.sessionid, Keyring->SHA256dlen);
++
++	newtx := ref CryptoState(AesCtr.new(keys2c, ivs2c), HmacSha256.new(mkeys2c));
++	newrx := ref CryptoState(AesCtr.new(keyc2s, ivc2s), HmacSha256.new(mkeyc2s));
++
++	if(!sendnewkeys(c, newtx))
++		return -1;
++
++	# Receive client's SSH_MSG_NEWKEYS and switch receive cipher/MAC.
++	nk := readpkt(c);
++	if(nk == nil || int nk[0] != SSH_MSG_NEWKEYS)
++		return -1;
++	c.rxcrypto = newrx;
++	return 0;
++}
++
++# doauth handles ssh-userauth service request and password/none authentication.
++doauth(c: ref SshConn): int
++{
++	p := readpkt(c);
++	if(p == nil)
++		return -1;
++	if(int p[0] == SSH_MSG_KEXINIT) {
++		if(dokex(c, p) < 0)
++			return -1;
++		p = readpkt(c);
++		if(p == nil)
++			return -1;
++	}
++	if(int p[0] != SSH_MSG_SERVICE_REQUEST)
++		return -1;
++	r := Reader.new(p);
++	r.getbyte();
++	svc := r.getstr();
++	if(r.err || svc != "ssh-userauth")
++		return -1;
++
++	ab := Buf.new(32);
++	ab.putbyte(SSH_MSG_SERVICE_ACCEPT);
++	ab.putstr("ssh-userauth");
++	sendpkt(c, ab.bytes());
++
++	for(attempts := 0; attempts < 20; attempts++) {
++		p = readpkt(c);
++		if(p == nil)
++			return -1;
++		if(int p[0] == SSH_MSG_KEXINIT) {
++			if(dokex(c, p) < 0)
++				return -1;
++			continue;
++		}
++		if(int p[0] != SSH_MSG_USERAUTH_REQUEST)
++			return -1;
++
++		r = Reader.new(p);
++		r.getbyte();
++		user := r.getstr();
++		service := r.getstr();
++		method := r.getstr();
++		if(r.err || service != "ssh-connection")
++			return -1;
++
++		userok := (wantuser == "" || user == wantuser);
++		authed := 0;
++		case method {
++		"none" =>
++			if(userok && wantpass == "")
++				authed = 1;
++		"password" =>
++			chg := r.getbyte();
++			pass := r.getstr();
++			if(!r.err && chg == 0 && userok && ctequal(array of byte pass, array of byte wantpass))
++				authed = 1;
++		}
++
++		if(authed) {
++			vlog(sys->sprint("[%s] accepted %s auth for user %q", c.remote, method, user));
++			okpkt := array[1] of { byte SSH_MSG_USERAUTH_SUCCESS };
++			sendpkt(c, okpkt);
++			return 0;
++		}
++
++		vlog(sys->sprint("[%s] rejected %s auth for user %q", c.remote, method, user));
++		fb := Buf.new(32);
++		fb.putbyte(SSH_MSG_USERAUTH_FAILURE);
++		fb.putstr("password");
++		fb.putbyte(0);
++		sendpkt(c, fb.bytes());
++	}
++	return -1;
++}
++
++# connloop dispatches SSH connection protocol messages for an authenticated client.
++connloop(c: ref SshConn)
++{
++	for(;;) {
++		p := readpkt(c);
++		if(p == nil)
++			return;
++		mtype := int p[0];
++		case mtype {
++		SSH_MSG_KEXINIT =>
++			if(dokex(c, p) < 0)
++				return;
++
++		SSH_MSG_GLOBAL_REQUEST =>
++			r := Reader.new(p);
++			r.getbyte();
++			r.getstr();
++			wantreply := r.getbyte();
++			if(!r.err && wantreply != 0)
++				sendpkt(c, array[1] of { byte SSH_MSG_REQUEST_FAILURE });
++
++		SSH_MSG_CHANNEL_OPEN =>
++			handlechanopen(c, p);
++
++		SSH_MSG_CHANNEL_WINDOW_ADJUST =>
++			r := Reader.new(p);
++			r.getbyte();
++			id := r.getu32();
++			add := r.getu32big();
++			if(!r.err) {
++				sc := findchan(c, id);
++				if(sc != nil)
++					sc.winadd <-= add;
++			}
++
++		SSH_MSG_CHANNEL_DATA =>
++			r := Reader.new(p);
++			r.getbyte();
++			id := r.getu32();
++			data := r.getbytes();
++			if(!r.err) {
++				sc := findchan(c, id);
++				if(sc != nil && sc.started && len data > 0)
++					sc.inch <-= data;
++			}
++
++		SSH_MSG_CHANNEL_EOF =>
++			r := Reader.new(p);
++			r.getbyte();
++			id := r.getu32();
++			if(!r.err) {
++				sc := findchan(c, id);
++				if(sc != nil && sc.started && sc.inch != nil) {
++					sc.inch <-= nil;
++					sc.inch = nil;
++				}
++			}
++
++		SSH_MSG_CHANNEL_CLOSE =>
++			r := Reader.new(p);
++			r.getbyte();
++			id := r.getu32();
++			if(!r.err) {
++				sc := findchan(c, id);
++				if(sc != nil) {
++					removechan(c, id);
++					teardownchan(sc);
++				}
++			}
++
++		SSH_MSG_CHANNEL_REQUEST =>
++			handlechanreq(c, p);
++		}
++	}
++}
++
++handlechanopen(c: ref SshConn, p: array of byte)
++{
++	r := Reader.new(p);
++	r.getbyte();
++	ctype := r.getstr();
++	peerid := r.getu32();
++	peerwin := r.getu32big();
++	peermax := r.getu32();
++	if(r.err)
++		return;
++
++	if(ctype != "session") {
++		fb := Buf.new(64);
++		fb.putbyte(SSH_MSG_CHANNEL_OPEN_FAILURE);
++		fb.putu32(peerid);
++		fb.putu32(SSH_OPEN_UNKNOWN_CHANNEL_TYPE);
++		fb.putstr("unsupported channel type");
++		fb.putstr("");
++		sendpkt(c, fb.bytes());
++		return;
++	}
++
++	if(peermax <= 0 || peermax > LOCAL_MAX_PACKET)
++		peermax = LOCAL_MAX_PACKET;
++
++	sc := ref SshChan;
++	sc.localid = c.nextchanid++;
++	sc.peerid = peerid;
++	sc.peermax = peermax;
++	sc.pty = 0;
++	sc.started = 0;
++	sc.childpid = -1;
++	sc.winadd = chan of big;
++	sc.outdata = chan of (int, array of byte);
++	sc.exitdone = chan[1] of int;
++	sc.closed = chan of int;
++
++	# Record the initial peer window so chanout starts with it.
++	c.chans = sc :: c.chans;
++
++	cb := Buf.new(32);
++	cb.putbyte(SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
++	cb.putu32(sc.peerid);
++	cb.putu32(sc.localid);
++	cb.putu32(LOCAL_WINDOW_SIZE);
++	cb.putu32(LOCAL_MAX_PACKET);
++	sendpkt(c, cb.bytes());
++
++	# Spawn chanout now so early window-adjust messages are always accepted.
++	spawn chanout(c, sc, peerwin);
++}
++
++handlechanreq(c: ref SshConn, p: array of byte)
++{
++	r := Reader.new(p);
++	r.getbyte();
++	id := r.getu32();
++	rtype := r.getstr();
++	wantreply := r.getbyte();
++	if(r.err)
++		return;
++
++	sc := findchan(c, id);
++	if(sc == nil)
++		return;
++
++	case rtype {
++	"pty-req" =>
++		if(!sc.started) {
++			sc.pty = 1;
++			sendchanreply(c, sc.peerid, wantreply, 1);
++		} else {
++			sendchanreply(c, sc.peerid, wantreply, 0);
++		}
++
++	"window-change" =>
++		sendchanreply(c, sc.peerid, wantreply, 1);
++
++	"env" =>
++		name := r.getstr();
++		val := r.getstr();
++		if(!r.err && !sc.started) {
++			sc.envvars = (name, val) :: sc.envvars;
++			sendchanreply(c, sc.peerid, wantreply, 1);
++		} else {
++			sendchanreply(c, sc.peerid, wantreply, 0);
++		}
++
++	"signal" =>
++		sig := r.getstr();
++		if(!r.err && sc.childpid > 0 && (sig == "INT" || sig == "TERM" || sig == "KILL"))
++			killpgrp(sc.childpid);
++		sendchanreply(c, sc.peerid, wantreply, 1);
++
++	"exec" =>
++		cmd := r.getstr();
++		if(r.err || sc.started) {
++			sendchanreply(c, sc.peerid, wantreply, 0);
++			return;
++		}
++		vlog(sys->sprint("[%s] chan %d exec: %s", c.remote, sc.localid, cmd));
++		if(startsession(c, sc, 0, cmd) < 0) {
++			sendchanreply(c, sc.peerid, wantreply, 0);
++			return;
++		}
++		sendchanreply(c, sc.peerid, wantreply, 1);
++
++	"shell" =>
++		if(sc.started) {
++			sendchanreply(c, sc.peerid, wantreply, 0);
++			return;
++		}
++		vlog(sys->sprint("[%s] chan %d shell (pty=%d)", c.remote, sc.localid, sc.pty));
++		if(startsession(c, sc, 1, nil) < 0) {
++			sendchanreply(c, sc.peerid, wantreply, 0);
++			return;
++		}
++		sendchanreply(c, sc.peerid, wantreply, 1);
++
++	"subsystem" =>
++		subsys := r.getstr();
++		if(r.err || sc.started || subsys != "sftp") {
++			sendchanreply(c, sc.peerid, wantreply, 0);
++			return;
++		}
++		vlog(sys->sprint("[%s] chan %d subsystem: %s", c.remote, sc.localid, subsys));
++		startsftp(c, sc);
++		sendchanreply(c, sc.peerid, wantreply, 1);
++
++	* =>
++		sendchanreply(c, sc.peerid, wantreply, 0);
++	}
++}
++
++sendchanreply(c: ref SshConn, peerid, wantreply, ok: int)
++{
++	if(wantreply == 0)
++		return;
++	b := Buf.new(8);
++	if(ok)
++		b.putbyte(SSH_MSG_CHANNEL_SUCCESS);
++	else
++		b.putbyte(SSH_MSG_CHANNEL_FAILURE);
++	b.putu32(peerid);
++	sendpkt(c, b.bytes());
++}
++
++# startsession wires stdin/stdout/stderr pipes and spawns the Inferno shell.
++startsession(c: ref SshConn, sc: ref SshChan, isshell: int, cmd: string): int
++{
++	inp := array[2] of ref Sys->FD;
++	outp := array[2] of ref Sys->FD;
++	errp := array[2] of ref Sys->FD;
++	if(sys->pipe(inp) < 0 || sys->pipe(outp) < 0 || sys->pipe(errp) < 0)
++		return -1;
++
++	ready := chan of int;
++	spawn runsession(inp[1], outp[1], errp[1], isshell, cmd, sc.envvars, ready, sc.exitdone);
++	sc.childpid = <-ready;
++
++	# Release the parent's references to the child pipe ends so EOF propagates.
++	inp[1] = nil;
++	outp[1] = nil;
++	errp[1] = nil;
++
++	sc.inch = chan of array of byte;
++	sc.started = 1;
++
++	rawin := chan of array of byte;
++	spawn stdinq(sc.inch, rawin);
++	spawn stdinwriter(c, sc, inp[0], rawin);
++	spawn pipepump(outp[0], sc.outdata, 0, sc.pty);
++	spawn pipepump(errp[0], sc.outdata, 1, sc.pty);
++	return 0;
++}
++
++# runsession supervises execshell via /prog/<pid>/wait so exitdone is always
++# delivered even when a shell command invokes Limbo exit or is killed.
++runsession(inr, outw, errw: ref Sys->FD, isshell: int, cmd: string,
++	envvars: list of (string, string), ready, exitdone: chan of int)
++{
++	mypid := sys->pctl(0, nil);
++	wfd := sys->open("/prog/" + string mypid + "/wait", Sys->OREAD);
++
++	shready := chan of int;
++	retch := chan[1] of int;
++	spawn execshell(inr, outw, errw, isshell, cmd, envvars, shready, retch);
++	shpid := <-shready;
++
++	# Release the supervisor's references to the child pipe ends.
++	inr = nil;
++	outw = nil;
++	errw = nil;
++	ready <-= shpid;
++
++	wstatus := "";
++	if(wfd != nil) {
++		wbuf := array[2 * Sys->WAITLEN] of byte;
++		for(;;) {
++			n := sys->read(wfd, wbuf, len wbuf);
++			if(n <= 0)
++				break;
++			(wpid, werr) := parsewait(string wbuf[0:n]);
++			if(wpid == shpid) {
++				wstatus = werr;
++				break;
++			}
++		}
++		wfd = nil;
++	}
++
++	code := 0;
++	alt {
++	code = <-retch =>
++		;
++	* =>
++		if(wstatus != nil && wstatus != "")
++			code = 1;
++	}
++	exitdone <-= code;
++}
++
++# execshell isolates fds, namespace, environment, and pgrp before running sh.
++execshell(inr, outw, errw: ref Sys->FD, isshell: int, cmd: string,
++	envvars: list of (string, string), ready, retch: chan of int)
++{
++	pid := sys->pctl(Sys->NEWPGRP | Sys->FORKNS | Sys->FORKENV | Sys->NEWFD,
++		inr.fd :: outw.fd :: errw.fd :: nil);
++	sys->dup(inr.fd, 0);
++	sys->dup(outw.fd, 1);
++	sys->dup(errw.fd, 2);
++	inr = nil;
++	outw = nil;
++	errw = nil;
++	sys->pctl(Sys->NEWFD, 0 :: 1 :: 2 :: nil);
++	ready <-= pid;
++
++	if(workdir != "")
++		sys->chdir(workdir);
++
++	for(el := envvars; el != nil; el = tl el) {
++		(k, v) := hd el;
++		setenv(k, v);
++	}
++
++	sh := load Sh Sh->PATH;
++	code := 0;
++	if(sh == nil) {
++		sys->fprint(sys->fildes(2), "sshd: cannot load %s: %r\n", Sh->PATH);
++		code = 127;
++	} else if(isshell) {
++		{
++			sh->init(nil, "sh" :: "-i" :: nil);
++		} exception e {
++		"fail:*" =>
++			if(e != "fail:")
++				code = 1;
++		}
++	} else {
++		(parsed, perr) := sh->parse(cmd);
++		if(perr != nil) {
++			sys->fprint(sys->fildes(2), "sh: %s\n", perr);
++			code = 2;
++		} else if(parsed != nil) {
++			status := sh->system(nil, cmd);
++			if(status != nil && status != "")
++				code = 1;
++		}
++	}
++
++	retch <-= code;
++}
++
++# parsewait parses a /prog/<pid>/wait record into (pid, errstatus).
++parsewait(s: string): (int, string)
++{
++	i := 0;
++	while(i < len s && s[i] != ' ')
++		i++;
++	pid := int s[0:i];
++	j := i + 2;
++	if(j >= len s)
++		return (pid, nil);
++	i = j;
++	while(i < len s && s[i] != '"')
++		i++;
++	if(i + 2 <= len s)
++		return (pid, s[i + 2:]);
++	return (pid, nil);
++}
++
++# stdinq decouples handleconn from potentially blocking pipe writes.
++stdinq(inch, outch: chan of array of byte)
++{
++	q: list of array of byte;
++	eof := 0;
++	for(;;) {
++		if(q == nil) {
++			if(eof) {
++				outch <-= nil;
++				return;
++			}
++			d := <-inch;
++			if(d == nil)
++				eof = 1;
++			else
++				q = d :: nil;
++		} else {
++			if(eof) {
++				outch <-= hd q;
++				q = tl q;
++			} else {
++				alt {
++				d := <-inch =>
++					if(d == nil)
++						eof = 1;
++					else
++						q = appendbytes(q, d);
++				outch <-= hd q =>
++					q = tl q;
++				}
++			}
++		}
++	}
++}
++
++# stdinwriter feeds SSH channel data to the child's stdin pipe and replenishes the window.
++stdinwriter(c: ref SshConn, sc: ref SshChan, inpipe: ref Sys->FD, inch: chan of array of byte)
++{
++	consumed := 0;
++	linebuf := array[4096] of byte;
++	linelen := 0;
++	lastcr := 0;
++
++	for(;;) {
++		d := <-inch;
++		if(d == nil) {
++			inpipe = nil;
++			sc.outdata <-= (2, nil);
++			return;
++		}
++
++		consumed += len d;
++		if(consumed >= LOCAL_WINDOW_SIZE / 2) {
++			wb := Buf.new(12);
++			wb.putbyte(SSH_MSG_CHANNEL_WINDOW_ADJUST);
++			wb.putu32(sc.peerid);
++			wb.putu32(consumed);
++			sendpkt(c, wb.bytes());
++			consumed = 0;
++		}
++
++		if(inpipe == nil)
++			continue;
++
++		if(!sc.pty) {
++			if(safewrite(inpipe, d, len d) < 0)
++				inpipe = nil;
++			continue;
++		}
++
++		# Apply a minimal cooked line discipline for interactive PTY sessions.
++		for(i := 0; i < len d; i++) {
++			ch := int d[i];
++			if(ch == '\n' && lastcr) {
++				lastcr = 0;
++				continue;
++			}
++			lastcr = 0;
++			case ch {
++			'\r' or '\n' =>
++				if(ch == '\r')
++					lastcr = 1;
++				sc.outdata <-= (0, array of byte "\r\n");
++				if(linelen < len linebuf)
++					linebuf[linelen++] = byte '\n';
++				out := array[linelen] of byte;
++				out[0:] = linebuf[0:linelen];
++				linelen = 0;
++				if(safewrite(inpipe, out, len out) < 0) {
++					inpipe = nil;
++					break;
++				}
++			16r7f or 16r08 =>
++				if(linelen > 0) {
++					linelen--;
++					sc.outdata <-= (0, array of byte "\b \b");
++				}
++			16r03 =>
++				linelen = 0;
++				sc.outdata <-= (0, array of byte "^C\r\n");
++			16r04 =>
++				if(linelen == 0) {
++					inpipe = nil;
++					break;
++				}
++			* =>
++				if(linelen < len linebuf - 1)
++					linebuf[linelen++] = byte ch;
++				echo := array[1] of { byte ch };
++				sc.outdata <-= (0, echo);
++			}
++		}
++	}
++}
++
++# pipepump copies child stdout or stderr into chanout and signals nil on EOF.
++pipepump(fd: ref Sys->FD, outdata: chan of (int, array of byte), iserr, pty: int)
++{
++	buf := array[8192] of byte;
++	for(;;) {
++		n := sys->read(fd, buf, len buf);
++		if(n <= 0)
++			break;
++		chunk: array of byte;
++		if(pty) {
++			chunk = nl2crlf(buf[0:n]);
++			outdata <-= (0, chunk);
++		} else {
++			chunk = array[n] of byte;
++			chunk[0:] = buf[0:n];
++			outdata <-= (iserr, chunk);
++		}
++	}
++	outdata <-= (iserr, nil);
++}
++
++# chanout enforces peer window flow control and owns sending EOF, exit-status, and CLOSE.
++chanout(c: ref SshConn, sc: ref SshChan, peerwin: big)
++{
++	eofcount := 0;
++	stdindone := 0;
++	exited := 0;
++	exitcode := 0;
++	sentclose := 0;
++	peerclosed := 0;
++
++	for(;;) {
++		if(peerclosed) {
++			if(!sentclose) {
++				sendclose(c, sc.peerid);
++				sentclose = 1;
++			}
++			if(!sc.started || (eofcount >= 2 && stdindone))
++				return;
++			(iserr, data) := <-sc.outdata;
++			if(data == nil) {
++				if(iserr == 2)
++					stdindone = 1;
++				else
++					eofcount++;
++			}
++			continue;
++		}
++
++		if(!sentclose && eofcount >= 2 && exited) {
++			eb := Buf.new(8);
++			eb.putbyte(SSH_MSG_CHANNEL_EOF);
++			eb.putu32(sc.peerid);
++			sendpkt(c, eb.bytes());
++
++			sb := Buf.new(32);
++			sb.putbyte(SSH_MSG_CHANNEL_REQUEST);
++			sb.putu32(sc.peerid);
++			sb.putstr("exit-status");
++			sb.putbyte(0);
++			sb.putu32(exitcode);
++			sendpkt(c, sb.bytes());
++
++			sendclose(c, sc.peerid);
++			sentclose = 1;
++		}
++
++		if(sentclose) {
++			# Drain any remaining messages until handleconn closes this channel.
++			alt {
++			<-sc.closed =>
++				peerclosed = 1;
++			<-sc.winadd =>
++				;
++			(iserr, data) := <-sc.outdata =>
++				if(data == nil) {
++					if(iserr == 2)
++						stdindone = 1;
++					else
++						eofcount++;
++				}
++			<-sc.exitdone =>
++				;
++			}
++			continue;
++		}
++
++		if(peerwin <= big 0) {
++			alt {
++			<-sc.closed =>
++				peerclosed = 1;
++			add := <-sc.winadd =>
++				peerwin += add;
++			code := <-sc.exitdone =>
++				exitcode = code;
++				exited = 1;
++			}
++			continue;
++		}
++
++		alt {
++		<-sc.closed =>
++			peerclosed = 1;
++		add := <-sc.winadd =>
++			peerwin += add;
++		code := <-sc.exitdone =>
++			exitcode = code;
++			exited = 1;
++		(iserr, data) := <-sc.outdata =>
++			if(data == nil) {
++				if(iserr == 2)
++					stdindone = 1;
++				else
++					eofcount++;
++				continue;
++			}
++			off := 0;
++			while(off < len data) {
++				while(peerwin <= big 0 && !peerclosed) {
++					alt {
++					<-sc.closed =>
++						peerclosed = 1;
++					add := <-sc.winadd =>
++						peerwin += add;
++					code := <-sc.exitdone =>
++						exitcode = code;
++						exited = 1;
++					}
++				}
++				if(peerclosed)
++					break;
++				chunk := len data - off;
++				if(chunk > sc.peermax)
++					chunk = sc.peermax;
++				if(big chunk > peerwin)
++					chunk = int peerwin;
++
++				db := Buf.new(chunk + 16);
++				if(iserr) {
++					db.putbyte(SSH_MSG_CHANNEL_EXTENDED_DATA);
++					db.putu32(sc.peerid);
++					db.putu32(SSH_EXTENDED_DATA_STDERR);
++				} else {
++					db.putbyte(SSH_MSG_CHANNEL_DATA);
++					db.putu32(sc.peerid);
++				}
++				db.putbytes(data[off:off + chunk]);
++				sendpkt(c, db.bytes());
++
++				peerwin -= big chunk;
++				off += chunk;
++			}
++		}
++	}
++}
++
++sendclose(c: ref SshConn, peerid: int)
++{
++	cb := Buf.new(8);
++	cb.putbyte(SSH_MSG_CHANNEL_CLOSE);
++	cb.putu32(peerid);
++	sendpkt(c, cb.bytes());
++}
++
++teardownchan(sc: ref SshChan)
++{
++	if(sc.childpid > 0) {
++		killpgrp(sc.childpid);
++		sc.childpid = -1;
++	}
++	if(sc.inch != nil) {
++		sc.inch <-= nil;
++		sc.inch = nil;
++	}
++	if(sc.closed != nil) {
++		sc.closed <-= 1;
++		sc.closed = nil;
++	}
++}
++
++findchan(c: ref SshConn, id: int): ref SshChan
++{
++	for(l := c.chans; l != nil; l = tl l) {
++		if((hd l).localid == id)
++			return hd l;
++	}
++	return nil;
++}
++
++removechan(c: ref SshConn, id: int)
++{
++	nl: list of ref SshChan;
++	for(l := c.chans; l != nil; l = tl l) {
++		if((hd l).localid != id)
++			nl = hd l :: nl;
++	}
++	c.chans = nl;
++}
++
++# The following functions implement the in-process SFTP v3 subsystem.
++
++startsftp(c: ref SshConn, sc: ref SshChan)
++{
++	sc.inch = chan of array of byte;
++	sc.started = 1;
++	rawin := chan of array of byte;
++	spawn stdinq(sc.inch, rawin);
++	spawn sftpserver(c, sc, rawin);
++}
++
++SftpStream.readexact(s: self ref SftpStream, n: int): array of byte
++{
++	out := array[n] of byte;
++	got := 0;
++	while(got < n) {
++		if(s.buf == nil || s.pos >= len s.buf) {
++			if(s.eof)
++				return nil;
++			d := <-s.inch;
++			if(d == nil) {
++				s.eof = 1;
++				return nil;
++			}
++			s.consumed += len d;
++			if(s.consumed >= LOCAL_WINDOW_SIZE / 2) {
++				wb := Buf.new(12);
++				wb.putbyte(SSH_MSG_CHANNEL_WINDOW_ADJUST);
++				wb.putu32(s.sc.peerid);
++				wb.putu32(s.consumed);
++				sendpkt(s.c, wb.bytes());
++				s.consumed = 0;
++			}
++			s.buf = d;
++			s.pos = 0;
++		}
++		avail := len s.buf - s.pos;
++		take := n - got;
++		if(take > avail)
++			take = avail;
++		out[got:] = s.buf[s.pos:s.pos + take];
++		s.pos += take;
++		got += take;
++	}
++	return out;
++}
++
++sftpreadpkt(s: ref SftpStream): array of byte
++{
++	hdr := s.readexact(4);
++	if(hdr == nil)
++		return nil;
++	plen := getu32(hdr, 0);
++	if(plen < 1 || plen > SFTP_MAX_PACKET)
++		return nil;
++	return s.readexact(plen);
++}
++
++sftpsendpkt(sc: ref SshChan, payload: array of byte)
++{
++	frame := array[4 + len payload] of byte;
++	putu32(frame, 0, len payload);
++	frame[4:] = payload;
++	sc.outdata <-= (0, frame);
++}
++
++sftpsendstatus(sc: ref SshChan, id, code: int, msg: string)
++{
++	b := Buf.new(len msg + 24);
++	b.putbyte(SSH_FXP_STATUS);
++	b.putu32(id);
++	b.putu32(code);
++	b.putstr(msg);
++	b.putstr("");
++	sftpsendpkt(sc, b.bytes());
++}
++
++sftpserver(c: ref SshConn, sc: ref SshChan, rawin: chan of array of byte)
++{
++	stream := ref SftpStream(c, sc, rawin, nil, 0, 0, 0);
++	base := workdir;
++	if(base == "")
++		base = "/";
++	else
++		base = cleanpath(base);
++
++	handles: list of ref SftpHandle;
++	nexthid := 1;
++
++	# Expect SSH_FXP_INIT and reply with SSH_FXP_VERSION 3.
++	pkt := sftpreadpkt(stream);
++	if(pkt != nil && int pkt[0] == SSH_FXP_INIT) {
++		vb := Buf.new(8);
++		vb.putbyte(SSH_FXP_VERSION);
++		vb.putu32(3);
++		sftpsendpkt(sc, vb.bytes());
++
++		for(;;) {
++			pkt = sftpreadpkt(stream);
++			if(pkt == nil)
++				break;
++			r := Reader.new(pkt);
++			ptype := r.getbyte();
++			id := r.getu32();
++			if(r.err)
++				break;
++
++			case ptype {
++			SSH_FXP_REALPATH =>
++				raw := r.getstr();
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				p := sftppath(base, raw);
++				(ok, d) := sys->stat(p);
++				if(ok < 0)
++					d = Sys->zerodir;
++				nb := Buf.new(len p * 2 + 128);
++				nb.putbyte(SSH_FXP_NAME);
++				nb.putu32(id);
++				nb.putu32(1);
++				nb.putstr(p);
++				nb.putstr(formatlongname(p, d));
++				putattrs(nb, d);
++				sftpsendpkt(sc, nb.bytes());
++
++			SSH_FXP_STAT or SSH_FXP_LSTAT =>
++				raw := r.getstr();
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				p := sftppath(base, raw);
++				(ok, d) := sys->stat(p);
++				if(ok < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++					continue;
++				}
++				ab := Buf.new(64);
++				ab.putbyte(SSH_FXP_ATTRS);
++				ab.putu32(id);
++				putattrs(ab, d);
++				sftpsendpkt(sc, ab.bytes());
++
++			SSH_FXP_FSTAT =>
++				hid := r.getstr();
++				h := findhandle(handles, hid);
++				if(r.err || h == nil) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "invalid handle");
++					continue;
++				}
++				(ok, d) := sys->fstat(h.fd);
++				if(ok < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++					continue;
++				}
++				ab := Buf.new(64);
++				ab.putbyte(SSH_FXP_ATTRS);
++				ab.putu32(id);
++				putattrs(ab, d);
++				sftpsendpkt(sc, ab.bytes());
++
++			SSH_FXP_SETSTAT =>
++				raw := r.getstr();
++				a := parseattrs(r);
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				p := sftppath(base, raw);
++				err := applyattrs(p, nil, a);
++				if(err != nil)
++					sftpsendstatus(sc, id, err2fx(err), err);
++				else
++					sftpsendstatus(sc, id, SSH_FX_OK, "ok");
++
++			SSH_FXP_FSETSTAT =>
++				hid := r.getstr();
++				a := parseattrs(r);
++				h := findhandle(handles, hid);
++				if(r.err || h == nil) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "invalid handle");
++					continue;
++				}
++				err := applyattrs(nil, h.fd, a);
++				if(err != nil)
++					sftpsendstatus(sc, id, err2fx(err), err);
++				else
++					sftpsendstatus(sc, id, SSH_FX_OK, "ok");
++
++			SSH_FXP_OPEN =>
++				raw := r.getstr();
++				pflags := r.getu32();
++				a := parseattrs(r);
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				p := sftppath(base, raw);
++				(fd, err) := sftpopen(p, pflags, a);
++				if(fd == nil) {
++					sftpsendstatus(sc, id, err2fx(err), err);
++					continue;
++				}
++				hid := "h" + string nexthid++;
++				isapp := (pflags & SSH_FXF_APPEND) != 0;
++				handles = ref SftpHandle(hid, fd, 0, isapp, p) :: handles;
++				hb := Buf.new(32);
++				hb.putbyte(SSH_FXP_HANDLE);
++				hb.putu32(id);
++				hb.putstr(hid);
++				sftpsendpkt(sc, hb.bytes());
++
++			SSH_FXP_CLOSE =>
++				hid := r.getstr();
++				h := findhandle(handles, hid);
++				if(r.err || h == nil) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "invalid handle");
++					continue;
++				}
++				h.fd = nil;
++				handles = removehandle(handles, hid);
++				sftpsendstatus(sc, id, SSH_FX_OK, "ok");
++
++			SSH_FXP_READ =>
++				hid := r.getstr();
++				off := r.getu64();
++				reqlen := r.getu32();
++				h := findhandle(handles, hid);
++				if(r.err || h == nil || h.isdir || reqlen < 0) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "invalid handle");
++					continue;
++				}
++				if(reqlen > SFTP_MAX_READ)
++					reqlen = SFTP_MAX_READ;
++				buf := array[reqlen] of byte;
++				n := sys->pread(h.fd, buf, reqlen, off);
++				if(n < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++				} else if(n == 0) {
++					sftpsendstatus(sc, id, SSH_FX_EOF, "eof");
++				} else {
++					db := Buf.new(n + 16);
++					db.putbyte(SSH_FXP_DATA);
++					db.putu32(id);
++					db.putbytes(buf[0:n]);
++					sftpsendpkt(sc, db.bytes());
++				}
++
++			SSH_FXP_WRITE =>
++				hid := r.getstr();
++				off := r.getu64();
++				data := r.getbytes();
++				h := findhandle(handles, hid);
++				if(r.err || h == nil || h.isdir) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "invalid handle");
++					continue;
++				}
++				werr := "";
++				if(h.isappend) {
++					sys->seek(h.fd, big 0, Sys->SEEKEND);
++					if(writeall(h.fd, data, len data) < 0)
++						werr = sys->sprint("%r");
++				} else {
++					pos := 0;
++					while(pos < len data) {
++						w := sys->pwrite(h.fd, data[pos:], len data - pos, off + big pos);
++						if(w <= 0) {
++							werr = sys->sprint("%r");
++							break;
++						}
++						pos += w;
++					}
++				}
++				if(werr != "")
++					sftpsendstatus(sc, id, err2fx(werr), werr);
++				else
++					sftpsendstatus(sc, id, SSH_FX_OK, "ok");
++
++			SSH_FXP_OPENDIR =>
++				raw := r.getstr();
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				p := sftppath(base, raw);
++				(ok, d) := sys->stat(p);
++				if(ok < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++					continue;
++				}
++				if((d.mode & Sys->DMDIR) == 0) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "not a directory");
++					continue;
++				}
++				fd := sys->open(p, Sys->OREAD);
++				if(fd == nil) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++					continue;
++				}
++				hid := "h" + string nexthid++;
++				handles = ref SftpHandle(hid, fd, 1, 0, p) :: handles;
++				hb := Buf.new(32);
++				hb.putbyte(SSH_FXP_HANDLE);
++				hb.putu32(id);
++				hb.putstr(hid);
++				sftpsendpkt(sc, hb.bytes());
++
++			SSH_FXP_READDIR =>
++				hid := r.getstr();
++				h := findhandle(handles, hid);
++				if(r.err || h == nil || !h.isdir) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "invalid directory handle");
++					continue;
++				}
++				(n, dirs) := sys->dirread(h.fd);
++				if(n < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++				} else if(n == 0) {
++					sftpsendstatus(sc, id, SSH_FX_EOF, "eof");
++				} else {
++					nb := Buf.new(n * 96 + 16);
++					nb.putbyte(SSH_FXP_NAME);
++					nb.putu32(id);
++					nb.putu32(n);
++					for(i := 0; i < n; i++) {
++						nb.putstr(dirs[i].name);
++						nb.putstr(formatlongname(dirs[i].name, dirs[i]));
++						putattrs(nb, dirs[i]);
++					}
++					sftpsendpkt(sc, nb.bytes());
++				}
++
++			SSH_FXP_REMOVE =>
++				raw := r.getstr();
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				p := sftppath(base, raw);
++				(ok, d) := sys->stat(p);
++				if(ok < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++				} else if(d.mode & Sys->DMDIR) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "is a directory");
++				} else if(sys->remove(p) < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++				} else {
++					sftpsendstatus(sc, id, SSH_FX_OK, "ok");
++				}
++
++			SSH_FXP_MKDIR =>
++				raw := r.getstr();
++				a := parseattrs(r);
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				p := sftppath(base, raw);
++				perm := 8r755;
++				if((a.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0 && (a.perm & 8r777) != 0)
++					perm = a.perm & 8r777;
++				fd := sys->create(p, Sys->OREAD, Sys->DMDIR | perm);
++				if(fd == nil) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++				} else {
++					fd = nil;
++					sftpsendstatus(sc, id, SSH_FX_OK, "ok");
++				}
++
++			SSH_FXP_RMDIR =>
++				raw := r.getstr();
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				p := sftppath(base, raw);
++				(ok, d) := sys->stat(p);
++				if(ok < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++				} else if((d.mode & Sys->DMDIR) == 0) {
++					sftpsendstatus(sc, id, SSH_FX_FAILURE, "not a directory");
++				} else if(sys->remove(p) < 0) {
++					err := sys->sprint("%r");
++					sftpsendstatus(sc, id, err2fx(err), err);
++				} else {
++					sftpsendstatus(sc, id, SSH_FX_OK, "ok");
++				}
++
++			SSH_FXP_RENAME =>
++				rawold := r.getstr();
++				rawnew := r.getstr();
++				if(r.err) {
++					sftpsendstatus(sc, id, SSH_FX_BAD_MESSAGE, "bad message");
++					continue;
++				}
++				oldp := sftppath(base, rawold);
++				newp := sftppath(base, rawnew);
++				err := sftprename(oldp, newp);
++				if(err != nil)
++					sftpsendstatus(sc, id, err2fx(err), err);
++				else
++					sftpsendstatus(sc, id, SSH_FX_OK, "ok");
++
++			* =>
++				sftpsendstatus(sc, id, SSH_FX_OP_UNSUPPORTED, "unsupported operation");
++			}
++		}
++	}
++
++	# Close all open handles and drain rawin until EOF so stdinq exits cleanly.
++	for(hl := handles; hl != nil; hl = tl hl)
++		(hd hl).fd = nil;
++	handles = nil;
++	while(!stream.eof) {
++		if(<-rawin == nil)
++			stream.eof = 1;
++	}
++
++	# Signal stdout EOF, stderr EOF, stdin done, and exit status 0 to chanout.
++	sc.outdata <-= (0, nil);
++	sc.outdata <-= (1, nil);
++	sc.outdata <-= (2, nil);
++	sc.exitdone <-= 0;
++}
++
++sftpopen(p: string, pflags: int, a: ref SftpAttrs): (ref Sys->FD, string)
++{
++	omode := Sys->OREAD;
++	wantr := (pflags & SSH_FXF_READ) != 0;
++	wantw := (pflags & SSH_FXF_WRITE) != 0;
++	if(wantr && wantw)
++		omode = Sys->ORDWR;
++	else if(wantw)
++		omode = Sys->OWRITE;
++
++	perm := 8r644;
++	if((a.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0 && (a.perm & 8r777) != 0)
++		perm = a.perm & 8r777;
++
++	if(pflags & SSH_FXF_CREAT) {
++		(exists, nil) := sys->stat(p);
++		if(exists >= 0) {
++			if(pflags & SSH_FXF_EXCL)
++				return (nil, "file already exists");
++			if(pflags & SSH_FXF_TRUNC)
++				omode |= Sys->OTRUNC;
++			fd := sys->open(p, omode);
++			if(fd == nil)
++				return (nil, sys->sprint("%r"));
++			return (fd, nil);
++		}
++		fd := sys->create(p, omode, perm);
++		if(fd == nil)
++			return (nil, sys->sprint("%r"));
++		return (fd, nil);
++	}
++
++	if(pflags & SSH_FXF_TRUNC)
++		omode |= Sys->OTRUNC;
++	fd := sys->open(p, omode);
++	if(fd == nil)
++		return (nil, sys->sprint("%r"));
++	return (fd, nil);
++}
++
++# sftprename renames oldp to newp, falling back to copy-and-remove across directories.
++sftprename(oldp, newp: string): string
++{
++	(ok, d) := sys->stat(oldp);
++	if(ok < 0)
++		return sys->sprint("%r");
++	(nexists, nil) := sys->stat(newp);
++	if(nexists >= 0)
++		return "destination already exists";
++
++	if(dirname(oldp) == dirname(newp)) {
++		nd := Sys->nulldir;
++		nd.name = basename(newp);
++		if(sys->wstat(oldp, nd) < 0)
++			return sys->sprint("%r");
++		return nil;
++	}
++
++	if(d.mode & Sys->DMDIR)
++		return "cross-directory directory rename not supported";
++
++	src := sys->open(oldp, Sys->OREAD);
++	if(src == nil)
++		return sys->sprint("%r");
++	dst := sys->create(newp, Sys->OWRITE, d.mode & 8r777);
++	if(dst == nil)
++		return sys->sprint("%r");
++	buf := array[8192] of byte;
++	for(;;) {
++		n := sys->read(src, buf, len buf);
++		if(n < 0) {
++			err := sys->sprint("%r");
++			dst = nil;
++			sys->remove(newp);
++			return err;
++		}
++		if(n == 0)
++			break;
++		if(writeall(dst, buf, n) < 0) {
++			err := sys->sprint("%r");
++			dst = nil;
++			sys->remove(newp);
++			return err;
++		}
++	}
++	src = nil;
++	dst = nil;
++	if(sys->remove(oldp) < 0)
++		return sys->sprint("%r");
++	return nil;
++}
++
++applyattrs(path: string, fd: ref Sys->FD, a: ref SftpAttrs): string
++{
++	nd := Sys->nulldir;
++	changed := 0;
++	if(a.flags & SSH_FILEXFER_ATTR_SIZE) {
++		nd.length = a.size;
++		changed = 1;
++	}
++	if(a.flags & SSH_FILEXFER_ATTR_PERMISSIONS) {
++		ok: int;
++		cur: Sys->Dir;
++		if(fd != nil)
++			(ok, cur) = sys->fstat(fd);
++		else
++			(ok, cur) = sys->stat(path);
++		if(ok < 0)
++			return sys->sprint("%r");
++		nd.mode = (cur.mode & Sys->DMDIR) | (a.perm & 8r777);
++		changed = 1;
++	}
++	if(a.flags & SSH_FILEXFER_ATTR_ACMODTIME) {
++		nd.mtime = a.mtime;
++		changed = 1;
++	}
++	if(!changed)
++		return nil;
++	res: int;
++	if(fd != nil)
++		res = sys->fwstat(fd, nd);
++	else
++		res = sys->wstat(path, nd);
++	if(res < 0)
++		return sys->sprint("%r");
++	return nil;
++}
++
++parseattrs(r: ref Reader): ref SftpAttrs
++{
++	a := ref SftpAttrs(0, big 0, 0, 0, 0, 0, 0);
++	a.flags = r.getu32();
++	if(a.flags & SSH_FILEXFER_ATTR_SIZE)
++		a.size = r.getu64();
++	if(a.flags & SSH_FILEXFER_ATTR_UIDGID) {
++		a.uid = r.getu32();
++		a.gid = r.getu32();
++	}
++	if(a.flags & SSH_FILEXFER_ATTR_PERMISSIONS)
++		a.perm = r.getu32();
++	if(a.flags & SSH_FILEXFER_ATTR_ACMODTIME) {
++		a.atime = r.getu32();
++		a.mtime = r.getu32();
++	}
++	if(a.flags & SSH_FILEXFER_ATTR_EXTENDED) {
++		cnt := r.getu32();
++		for(i := 0; i < cnt && !r.err; i++) {
++			r.getstr();
++			r.getstr();
++		}
++	}
++	return a;
++}
++
++putattrs(b: ref Buf, d: Sys->Dir)
++{
++	b.putu32(SSH_FILEXFER_ATTR_SIZE | SSH_FILEXFER_ATTR_UIDGID |
++		SSH_FILEXFER_ATTR_PERMISSIONS | SSH_FILEXFER_ATTR_ACMODTIME);
++	b.putu64(d.length);
++	b.putu32(0);
++	b.putu32(0);
++	mode := d.mode & 8r777;
++	if(d.mode & Sys->DMDIR)
++		mode |= 8r040000;
++	else
++		mode |= 8r100000;
++	b.putu32(mode);
++	b.putu32(d.atime);
++	b.putu32(d.mtime);
++}
++
++formatlongname(name: string, d: Sys->Dir): string
++{
++	m := "----------";
++	if(d.mode & Sys->DMDIR)
++		m[0] = 'd';
++	bits := "rwxrwxrwx";
++	for(i := 0; i < 9; i++) {
++		if(d.mode & (1 << (8 - i)))
++			m[1 + i] = bits[i];
++	}
++	uid := d.uid;
++	if(uid == "")
++		uid = "inferno";
++	gid := d.gid;
++	if(gid == "")
++		gid = "inferno";
++	return sys->sprint("%s 1 %-8s %-8s %10bd Jan  1 00:00 %s", m, uid, gid, d.length, name);
++}
++
++findhandle(l: list of ref SftpHandle, id: string): ref SftpHandle
++{
++	for(; l != nil; l = tl l) {
++		if((hd l).id == id)
++			return hd l;
++	}
++	return nil;
++}
++
++removehandle(l: list of ref SftpHandle, id: string): list of ref SftpHandle
++{
++	nl: list of ref SftpHandle;
++	for(; l != nil; l = tl l) {
++		if((hd l).id != id)
++			nl = hd l :: nl;
++	}
++	return nl;
++}
++
++sftppath(base, raw: string): string
++{
++	if(raw == "" || raw == ".")
++		return cleanpath(base);
++	if(raw[0] == '/')
++		return cleanpath(raw);
++	return cleanpath(base + "/" + raw);
++}
++
++cleanpath(p: string): string
++{
++	(nil, parts) := sys->tokenize(p, "/");
++	stack: list of string;
++	for(; parts != nil; parts = tl parts) {
++		seg := hd parts;
++		if(seg == "" || seg == ".")
++			continue;
++		if(seg == "..") {
++			if(stack != nil)
++				stack = tl stack;
++		} else {
++			stack = seg :: stack;
++		}
++	}
++	if(stack == nil)
++		return "/";
++	rev: list of string;
++	for(; stack != nil; stack = tl stack)
++		rev = hd stack :: rev;
++	out := "";
++	for(; rev != nil; rev = tl rev)
++		out += "/" + hd rev;
++	return out;
++}
++
++dirname(p: string): string
++{
++	for(i := len p - 1; i > 0; i--) {
++		if(p[i] == '/')
++			return p[0:i];
++	}
++	return "/";
++}
++
++basename(p: string): string
++{
++	for(i := len p - 1; i >= 0; i--) {
++		if(p[i] == '/')
++			return p[i + 1:];
++	}
++	return p;
++}
++
++err2fx(err: string): int
++{
++	if(hasstr(err, "does not exist") || hasstr(err, "not found"))
++		return SSH_FX_NO_SUCH_FILE;
++	if(hasstr(err, "permission denied"))
++		return SSH_FX_PERMISSION_DENIED;
++	return SSH_FX_FAILURE;
++}
++
++hasstr(s, sub: string): int
++{
++	if(len sub == 0)
++		return 1;
++	if(len sub > len s)
++		return 0;
++	for(i := 0; i <= len s - len sub; i++) {
++		if(s[i:i + len sub] == sub)
++			return 1;
++	}
++	return 0;
++}
++
++# The following functions implement the SSH cryptographic primitives.
++
++AesCtr.new(key, iv: array of byte): ref AesCtr
++{
++	a := ref AesCtr;
++	a.state = keyring->aessetup(key, nil);
++	a.lastct = array[Keyring->AESbsize] of { * => byte 0 };
++	a.ctr = array[Keyring->AESbsize] of byte;
++	a.ctr[0:] = iv[0:Keyring->AESbsize];
++	a.ks = array[Keyring->AESbsize] of byte;
++	a.kspos = Keyring->AESbsize;
++	return a;
++}
++
++AesCtr.xor(a: self ref AesCtr, buf: array of byte, n: int)
++{
++	for(i := 0; i < n; i++) {
++		if(a.kspos == Keyring->AESbsize) {
++			for(j := 0; j < Keyring->AESbsize; j++)
++				a.ks[j] = a.ctr[j] ^ a.lastct[j];
++			keyring->aescbc(a.state, a.ks, Keyring->AESbsize, Keyring->Encrypt);
++			a.lastct[0:] = a.ks;
++			for(j = Keyring->AESbsize - 1; j >= 0; j--) {
++				v := (int a.ctr[j] + 1) & 16rff;
++				a.ctr[j] = byte v;
++				if(v != 0)
++					break;
++			}
++			a.kspos = 0;
++		}
++		buf[i] ^= a.ks[a.kspos++];
++	}
++}
++
++HmacSha256.new(key: array of byte): ref HmacSha256
++{
++	k := key;
++	if(len k > 64) {
++		hashed := array[Keyring->SHA256dlen] of byte;
++		keyring->sha256(k, len k, hashed, nil);
++		k = hashed;
++	}
++	ip := array[64] of { * => byte 16r36 };
++	op := array[64] of { * => byte 16r5c };
++	for(i := 0; i < len k; i++) {
++		ip[i] ^= k[i];
++		op[i] ^= k[i];
++	}
++	h := ref HmacSha256;
++	h.ipad = keyring->sha256(ip, 64, nil, nil);
++	h.opad = keyring->sha256(op, 64, nil, nil);
++	return h;
++}
++
++HmacSha256.sum(h: self ref HmacSha256, seq: int, pkt: array of byte): array of byte
++{
++	seqb := array[4] of byte;
++	putu32(seqb, 0, seq);
++	inner := array[Keyring->SHA256dlen] of byte;
++	ds := h.ipad.copy();
++	ds = keyring->sha256(seqb, 4, nil, ds);
++	keyring->sha256(pkt, len pkt, inner, ds);
++
++	out := array[Keyring->SHA256dlen] of byte;
++	ds = h.opad.copy();
++	keyring->sha256(inner, len inner, out, ds);
++	return out;
++}
++
++# derivekey implements SSH key derivation (RFC 4253 Section 7.2) with SHA-256.
++derivekey(kenc, h: array of byte, letter: int, sessionid: array of byte, need: int): array of byte
++{
++	out := array[need] of byte;
++	got := 0;
++
++	lb := array[1] of { byte letter };
++	k1 := array[Keyring->SHA256dlen] of byte;
++	ds := keyring->sha256(kenc, len kenc, nil, nil);
++	ds = keyring->sha256(h, len h, nil, ds);
++	ds = keyring->sha256(lb, 1, nil, ds);
++	keyring->sha256(sessionid, len sessionid, k1, ds);
++
++	n := len k1;
++	if(n > need)
++		n = need;
++	out[0:] = k1[0:n];
++	got = n;
++
++	while(got < need) {
++		kn := array[Keyring->SHA256dlen] of byte;
++		ds = keyring->sha256(kenc, len kenc, nil, nil);
++		ds = keyring->sha256(h, len h, nil, ds);
++		keyring->sha256(out[0:got], got, kn, ds);
++		take := len kn;
++		if(got + take > need)
++			take = need - got;
++		out[got:] = kn[0:take];
++		got += take;
++	}
++	return out;
++}
++
++# rsasign produces an RFC 8332 rsa-sha2-256 or rsa-sha2-512 SSH signature blob.
++rsasign(sk: ref RSAsk, alg: string, data: array of byte): array of byte
++{
++	prefix: array of byte;
++	digest: array of byte;
++
++	case alg {
++	"rsa-sha2-256" =>
++		# RFC 8017 Section 9.2 DER DigestInfo prefix for SHA-256.
++		prefix = array[] of {
++			byte 16r30, byte 16r31, byte 16r30, byte 16r0d,
++			byte 16r06, byte 16r09, byte 16r60, byte 16r86,
++			byte 16r48, byte 16r01, byte 16r65, byte 16r03,
++			byte 16r04, byte 16r02, byte 16r01, byte 16r05,
++			byte 16r00, byte 16r04, byte 16r20,
++		};
++		digest = array[Keyring->SHA256dlen] of byte;
++		keyring->sha256(data, len data, digest, nil);
++	"rsa-sha2-512" =>
++		# RFC 8017 Section 9.2 DER DigestInfo prefix for SHA-512.
++		prefix = array[] of {
++			byte 16r30, byte 16r51, byte 16r30, byte 16r0d,
++			byte 16r06, byte 16r09, byte 16r60, byte 16r86,
++			byte 16r48, byte 16r01, byte 16r65, byte 16r03,
++			byte 16r04, byte 16r02, byte 16r03, byte 16r05,
++			byte 16r00, byte 16r04, byte 16r40,
++		};
++		digest = array[Keyring->SHA512dlen] of byte;
++		keyring->sha512(data, len data, digest, nil);
++	* =>
++		return nil;
++	}
++
++	k := (sk.pk.n.bits() + 7) / 8;
++	tlen := len prefix + len digest;
++	if(k < tlen + 11)
++		return nil;
++
++	em := array[k] of { * => byte 16rff };
++	em[0] = byte 16r00;
++	em[1] = byte 16r01;
++	em[k - tlen - 1] = byte 16r00;
++	em[k - tlen:] = prefix;
++	em[k - len digest:] = digest;
++
++	m := IPint.bebytestoip(em);
++	sigint := sk.decrypt(m);
++	raw := sigint.iptobebytes();
++
++	sigbytes := array[k] of { * => byte 0 };
++	if(len raw > k)
++		return nil;
++	sigbytes[k - len raw:] = raw;
++
++	sb := Buf.new(k + 32);
++	sb.putstr(alg);
++	sb.putbytes(sigbytes);
++	return sb.bytes();
++}
++
++# loadorcreatekey loads an RSA key from keyfile or generates a 2048-bit key.
++loadorcreatekey(keyfile: string): ref RSAsk
++{
++	if(keyfile != "") {
++		data := readfile(keyfile);
++		if(data != nil) {
++			(n, lines) := sys->tokenize(data, " \t\r\n");
++			if(n == 5) {
++				vn := IPint.strtoip(hd lines, 16); lines = tl lines;
++				ve := IPint.strtoip(hd lines, 16); lines = tl lines;
++				vd := IPint.strtoip(hd lines, 16); lines = tl lines;
++				vp := IPint.strtoip(hd lines, 16); lines = tl lines;
++				vq := IPint.strtoip(hd lines, 16);
++				if(vn != nil && ve != nil && vd != nil && vp != nil && vq != nil) {
++					sk := RSAsk.fill(vn, ve, vd, vp, vq);
++					if(sk == nil) {
++						# Recompute d mod (p-1)*(q-1) for keys generated with lcm(p-1, q-1).
++						one := IPint.inttoip(1);
++						phi := vp.sub(one).mul(vq.sub(one));
++						vd2 := ve.invert(phi);
++						if(vd2 != nil)
++							sk = RSAsk.fill(vn, ve, vd2, vp, vq);
++					}
++					if(sk != nil) {
++						vlog(sys->sprint("loaded %d-bit RSA host key from %s", sk.pk.n.bits(), keyfile));
++						return sk;
++					}
++				}
++			}
++		}
++	}
++
++	vlog("generating 2048-bit RSA host key...");
++	sk := RSAsk.gen(2048, 17, 0);
++	if(sk == nil)
++		return nil;
++	vlog(sys->sprint("generated %d-bit RSA host key", sk.pk.n.bits()));
++
++	if(keyfile != "") {
++		fd := sys->create(keyfile, Sys->OWRITE, 8r600);
++		if(fd == nil) {
++			sys->fprint(stderr(), "sshd: warning: cannot save host key to %s: %r\n", keyfile);
++		} else {
++			sys->fprint(fd, "%s\n%s\n%s\n%s\n%s\n",
++				sk.pk.n.iptostr(16),
++				sk.pk.ek.iptostr(16),
++				sk.dk.iptostr(16),
++				sk.p.iptostr(16),
++				sk.q.iptostr(16));
++		}
++	}
++	return sk;
++}
++
++# The following methods implement SSH wire buffer encoding and decoding.
++
++Buf.new(cap: int): ref Buf
++{
++	if(cap < 16)
++		cap = 16;
++	return ref Buf(array[cap] of byte, 0);
++}
++
++Buf.ensure(b: self ref Buf, extra: int)
++{
++	need := b.n + extra;
++	if(need <= len b.d)
++		return;
++	ncap := len b.d * 2;
++	while(ncap < need)
++		ncap *= 2;
++	nd := array[ncap] of byte;
++	nd[0:] = b.d[0:b.n];
++	b.d = nd;
++}
++
++Buf.putbyte(b: self ref Buf, v: int)
++{
++	b.ensure(1);
++	b.d[b.n++] = byte v;
++}
++
++Buf.putu32(b: self ref Buf, v: int)
++{
++	b.ensure(4);
++	putu32(b.d, b.n, v);
++	b.n += 4;
++}
++
++Buf.putu64(b: self ref Buf, v: big)
++{
++	b.putu32(int ((v >> 32) & big 16rffffffff));
++	b.putu32(int (v & big 16rffffffff));
++}
++
++Buf.putraw(b: self ref Buf, a: array of byte)
++{
++	if(len a == 0)
++		return;
++	b.ensure(len a);
++	b.d[b.n:] = a;
++	b.n += len a;
++}
++
++Buf.putbytes(b: self ref Buf, a: array of byte)
++{
++	b.putu32(len a);
++	b.putraw(a);
++}
++
++Buf.putstr(b: self ref Buf, s: string)
++{
++	b.putbytes(array of byte s);
++}
++
++Buf.putmpint(b: self ref Buf, x: ref IPint)
++{
++	raw := x.iptobebytes();
++	i := 0;
++	while(i < len raw && raw[i] == byte 0)
++		i++;
++	if(i == len raw) {
++		b.putu32(0);
++		return;
++	}
++	mag := raw[i:];
++	if(int mag[0] & 16r80) {
++		b.putu32(len mag + 1);
++		b.putbyte(0);
++		b.putraw(mag);
++	} else {
++		b.putbytes(mag);
++	}
++}
++
++Buf.bytes(b: self ref Buf): array of byte
++{
++	out := array[b.n] of byte;
++	out[0:] = b.d[0:b.n];
++	return out;
++}
++
++Reader.new(d: array of byte): ref Reader
++{
++	return ref Reader(d, 0, 0);
++}
++
++Reader.getbyte(r: self ref Reader): int
++{
++	if(r.err || r.pos >= len r.d) {
++		r.err = 1;
++		return 0;
++	}
++	return int r.d[r.pos++];
++}
++
++Reader.getu32(r: self ref Reader): int
++{
++	if(r.err || r.pos + 4 > len r.d) {
++		r.err = 1;
++		return 0;
++	}
++	v := getu32(r.d, r.pos);
++	r.pos += 4;
++	return v;
++}
++
++Reader.getu32big(r: self ref Reader): big
++{
++	if(r.err || r.pos + 4 > len r.d) {
++		r.err = 1;
++		return big 0;
++	}
++	v := (big r.d[r.pos] << 24) |
++		(big r.d[r.pos + 1] << 16) |
++		(big r.d[r.pos + 2] << 8) |
++		big r.d[r.pos + 3];
++	r.pos += 4;
++	return v;
++}
++
++Reader.getu64(r: self ref Reader): big
++{
++	hi := r.getu32big();
++	lo := r.getu32big();
++	return (hi << 32) | lo;
++}
++
++Reader.getraw(r: self ref Reader, n: int): array of byte
++{
++	if(r.err || n < 0 || r.pos + n > len r.d) {
++		r.err = 1;
++		return nil;
++	}
++	out := array[n] of byte;
++	out[0:] = r.d[r.pos:r.pos + n];
++	r.pos += n;
++	return out;
++}
++
++Reader.getbytes(r: self ref Reader): array of byte
++{
++	n := r.getu32();
++	if(r.err || n < 0 || n > MAX_PACKET_LEN) {
++		r.err = 1;
++		return nil;
++	}
++	return r.getraw(n);
++}
++
++Reader.getstr(r: self ref Reader): string
++{
++	b := r.getbytes();
++	if(r.err)
++		return nil;
++	return string b;
++}
++
++Reader.getmpint(r: self ref Reader): ref IPint
++{
++	b := r.getbytes();
++	if(r.err)
++		return nil;
++	if(len b == 0)
++		return IPint.inttoip(0);
++	if(int b[0] & 16r80) {
++		r.err = 1;
++		return nil;
++	}
++	return IPint.bebytestoip(b);
++}
++
++# The following functions provide general utility helpers.
++
++putu32(b: array of byte, o, v: int)
++{
++	b[o] = byte ((v >> 24) & 16rff);
++	b[o + 1] = byte ((v >> 16) & 16rff);
++	b[o + 2] = byte ((v >> 8) & 16rff);
++	b[o + 3] = byte (v & 16rff);
++}
++
++getu32(b: array of byte, o: int): int
++{
++	return (int b[o] << 24) |
++		(int b[o + 1] << 16) |
++		(int b[o + 2] << 8) |
++		int b[o + 3];
++}
++
++cipherkeylen(alg: string): int
++{
++	if(alg == "aes256-ctr")
++		return 32;
++	return 16;
++}
++
++# pickalg chooses the first client algorithm supported by the server list.
++pickalg(clientlist: string, serveralgs: list of string): string
++{
++	(nil, calgs) := sys->tokenize(clientlist, ",");
++	for(; calgs != nil; calgs = tl calgs) {
++		ca := hd calgs;
++		for(sl := serveralgs; sl != nil; sl = tl sl) {
++			if(ca == hd sl)
++				return ca;
++		}
++	}
++	return nil;
++}
++
++firstalg(namelist: string): string
++{
++	(nil, algs) := sys->tokenize(namelist, ",");
++	if(algs == nil)
++		return nil;
++	return hd algs;
++}
++
++ctequal(a, b: array of byte): int
++{
++	if(len a != len b)
++		return 0;
++	diff := 0;
++	for(i := 0; i < len a; i++)
++		diff |= int (a[i] ^ b[i]);
++	return diff == 0;
++}
++
++randbytes(n: int): array of byte
++{
++	buf := array[n] of byte;
++	if(randfd != nil && sys->readn(randfd, buf, n) == n)
++		return buf;
++	# Fall back to Keyring's accelerated random generator if /dev/notquiterandom failed.
++	r := IPint.random(n * 8, n * 8).iptobebytes();
++	for(i := 0; i < n && i < len r; i++)
++		buf[i] = r[i];
++	return buf;
++}
++
++writeall(fd: ref Sys->FD, buf: array of byte, n: int): int
++{
++	off := 0;
++	while(off < n) {
++		w := sys->write(fd, buf[off:n], n - off);
++		if(w <= 0)
++			return -1;
++		off += w;
++	}
++	return n;
++}
++
++safewrite(fd: ref Sys->FD, buf: array of byte, n: int): int
++{
++	{
++		return writeall(fd, buf, n);
++	} exception {
++	"*" =>
++		return -1;
++	}
++}
++
++nl2crlf(src: array of byte): array of byte
++{
++	extra := 0;
++	for(i := 0; i < len src; i++) {
++		if(src[i] == byte '\n')
++			extra++;
++	}
++	if(extra == 0) {
++		out := array[len src] of byte;
++		out[0:] = src;
++		return out;
++	}
++	out := array[len src + extra] of byte;
++	j := 0;
++	for(i = 0; i < len src; i++) {
++		if(src[i] == byte '\n')
++			out[j++] = byte '\r';
++		out[j++] = src[i];
++	}
++	return out;
++}
++
++appendbytes(l: list of array of byte, x: array of byte): list of array of byte
++{
++	if(l == nil)
++		return x :: nil;
++	return hd l :: appendbytes(tl l, x);
++}
++
++killpgrp(pid: int)
++{
++	fd := sys->open("/prog/" + string pid + "/ctl", Sys->OWRITE);
++	if(fd != nil)
++		sys->fprint(fd, "killgrp");
++}
++
++setenv(name, val: string)
++{
++	if(name == nil || name == "")
++		return;
++	for(i := 0; i < len name; i++) {
++		if(name[i] == '/')
++			return;
++	}
++	fd := sys->create("/env/" + name, Sys->OWRITE, 8r666);
++	if(fd != nil) {
++		b := array of byte val;
++		sys->write(fd, b, len b);
++	}
++}
++
++readfile(f: string): string
++{
++	fd := sys->open(f, Sys->OREAD);
++	if(fd == nil)
++		return nil;
++	buf := array[8192] of byte;
++	n := sys->read(fd, buf, len buf);
++	if(n <= 0)
++		return nil;
++	return string buf[0:n];
++}
++
++trimnl(s: string): string
++{
++	n := len s;
++	while(n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r'))
++		n--;
++	return s[0:n];
++}
++
++stderr(): ref Sys->FD
++{
++	return sys->fildes(2);
++}
++
++vlog(msg: string)
++{
++	if(verbose)
++		sys->fprint(stderr(), "sshd: %s\n", msg);
++}
+diff --git a/os/init/ostopiainit.b b/os/init/ostopiainit.b
+new file mode 100644
+index 00000000..9fe2a8ef
+--- /dev/null
++++ b/os/init/ostopiainit.b
+@@ -0,0 +1,218 @@
++implement Init;
++
++# This init module boots native Inferno for OStopia VMs.
++# It mounts the VirtIO-blk kfs root disk, configures networking via DHCP,
++# starts the Limbo SSH/SFTP server, and optionally launches wm/wm when
++# ostopiagui=1 is present in /env.
++
++include "sys.m";
++	sys: Sys;
++include "draw.m";
++
++Init: module
++{
++	init:	fn();
++};
++
++Command: module
++{
++	init:	fn(ctxt: ref Draw->Context, argv: list of string);
++};
++
++init()
++{
++	sys = load Sys Sys->PATH;
++	sys->pctl(Sys->NEWPGRP | Sys->FORKNS | Sys->FORKENV, nil);
++
++	binddevs();
++	setsysname("inferno");
++
++	# Open /dev/cons on fds 0, 1, 2 early so pipes always get fds >= 3.
++	cons := sys->open("/dev/cons", Sys->ORDWR);
++	if(cons != nil) {
++		sys->dup(cons.fd, 0);
++		sys->dup(cons.fd, 1);
++		sys->dup(cons.fd, 2);
++		cons = nil;
++	}
++
++	sys->print("inferno: mounting kfs root from #S/sd00/data...\n");
++	if(mountkfs("#S/sd00/data", "/n/kfs") >= 0) {
++		if(sys->bind("/n/kfs", "/", Sys->MREPL | Sys->MCREATE) < 0)
++			sys->print("inferno: bind /n/kfs /: %r\n");
++		else
++			binddevs();
++	} else {
++		sys->print("inferno: warning: kfs mount failed, staying on kernel root\n");
++	}
++
++	sys->print("inferno: configuring network via DHCP...\n");
++	if(setupnet() < 0)
++		sys->print("inferno: warning: network setup failed\n");
++
++	# Start connection and DNS servers if available on kfs.
++	if(exists("/dis/ndb/cs.dis"))
++		runcmd("/dis/ndb/cs.dis", "cs" :: nil);
++	if(exists("/dis/ndb/dns.dis"))
++		runcmd("/dis/ndb/dns.dis", "dns" :: nil);
++
++	# Start SSH-2 + SFTP v3 server.
++	homedir := "/usr/inferno";
++	if(!exists(homedir))
++		homedir = "/";
++	sys->print("inferno: starting sshd on :22...\n");
++	spawn bgcmd("/dis/sshd.dis",
++		"sshd" :: "-v" :: "-u" :: "inferno" :: "-p" :: "admin" ::
++		"-k" :: "/keydb/ssh_host_rsa" :: "-d" :: homedir :: nil);
++
++	# Launch graphical desktop only when requested by OStopia (--gui / --vnc).
++	if(trim(readfile("#e/ostopiagui")) == "1") {
++		sys->print("inferno: ostopiagui=1, launching wm/wm...\n");
++		spawn bgcmd("/dis/wm/wm.dis", "wm/wm" :: nil);
++	}
++
++	# Run an interactive shell on the console.
++	for(;;) {
++		runcmd("/dis/sh.dis", "sh" :: nil);
++		sys->sleep(1000);
++	}
++}
++
++binddevs()
++{
++	sys->bind("#c", "/dev", Sys->MREPL);
++	sys->bind("#e", "/env", Sys->MREPL | Sys->MCREATE);
++	sys->bind("#s", "/chan", Sys->MREPL | Sys->MCREATE);
++	sys->bind("#p", "/prog", Sys->MREPL);
++	sys->bind("#d", "/fd", Sys->MREPL);
++	sys->bind("#S", "/dev", Sys->MAFTER);
++	sys->bind("#l", "/net", Sys->MREPL);
++	sys->bind("#I", "/net", Sys->MAFTER);
++	sys->bind("#i", "/dev", Sys->MAFTER);
++	sys->bind("#v", "/dev", Sys->MAFTER);
++	sys->bind("#m", "/dev", Sys->MAFTER);
++	sys->bind("#t", "/dev", Sys->MAFTER);
++}
++
++setsysname(name: string)
++{
++	fd := sys->open("/dev/sysname", Sys->OWRITE);
++	if(fd != nil) {
++		b := array of byte name;
++		sys->write(fd, b, len b);
++	}
++}
++
++mountkfs(dev, mnt: string): int
++{
++	(ok, nil) := sys->stat(dev);
++	if(ok < 0) {
++		sys->print("inferno: %s not found: %r\n", dev);
++		return -1;
++	}
++	p := array[2] of ref Sys->FD;
++	if(sys->pipe(p) < 0) {
++		sys->print("inferno: pipe failed: %r\n");
++		return -1;
++	}
++	ready := chan of int;
++	spawn runkfs(p[1], dev, ready);
++	<-ready;
++	p[1] = nil;
++
++	if(sys->mount(p[0], nil, mnt, Sys->MREPL | Sys->MCREATE, "") < 0) {
++		sys->print("inferno: mount kfs on %s failed: %r\n", mnt);
++		return -1;
++	}
++	sys->print("inferno: mounted kfs on %s\n", mnt);
++	return 0;
++}
++
++runkfs(fd: ref Sys->FD, dev: string, ready: chan of int)
++{
++	sys->pctl(Sys->FORKNS | Sys->NEWFD, fd.fd :: 1 :: 2 :: nil);
++	sys->dup(fd.fd, 0);
++	fd = nil;
++	sys->pctl(Sys->NEWFD, 0 :: 1 :: 2 :: nil);
++	ready <-= 1;
++
++	kfs := load Command "/dis/disk/kfs.dis";
++	if(kfs == nil) {
++		sys->print("inferno: cannot load /dis/disk/kfs.dis: %r\n");
++		return;
++	}
++	kfs->init(nil, "kfs" :: "-c" :: "-n" :: "main" :: dev :: nil);
++}
++
++setupnet(): int
++{
++	cfd := sys->open("/net/ipifc/clone", Sys->ORDWR);
++	if(cfd == nil) {
++		sys->print("inferno: open /net/ipifc/clone: %r\n");
++		return -1;
++	}
++	buf := array[32] of byte;
++	n := sys->read(cfd, buf, len buf);
++	if(n <= 0) {
++		sys->print("inferno: read /net/ipifc/clone: %r\n");
++		return -1;
++	}
++	ifc := "/net/ipifc/" + trim(string buf[0:n]);
++	cfg := array of byte "bind ether /net/ether0";
++	if(sys->write(cfd, cfg, len cfg) < 0) {
++		sys->print("inferno: bind ether0 failed: %r\n");
++		return -1;
++	}
++	cfd = nil;
++
++	# Run DHCP client to obtain IP, mask, gateway, and DNS.
++	runcmd("/dis/ip/dhcp.dis", "dhcp" :: "-p" :: "-r" :: ifc :: nil);
++	return 0;
++}
++
++runcmd(path: string, argv: list of string)
++{
++	mod := load Command path;
++	if(mod == nil) {
++		sys->print("inferno: cannot load %s: %r\n", path);
++		return;
++	}
++	{
++		mod->init(nil, argv);
++	} exception e {
++	"fail:*" =>
++		sys->print("inferno: %s failed: %s\n", path, e);
++	}
++}
++
++bgcmd(path: string, argv: list of string)
++{
++	sys->pctl(Sys->NEWPGRP | Sys->FORKFD | Sys->FORKENV | Sys->FORKNS, nil);
++	runcmd(path, argv);
++}
++
++exists(path: string): int
++{
++	(ok, nil) := sys->stat(path);
++	return ok >= 0;
++}
++
++readfile(path: string): string
++{
++	fd := sys->open(path, Sys->OREAD);
++	if(fd == nil)
++		return nil;
++	buf := array[1024] of byte;
++	n := sys->read(fd, buf, len buf);
++	if(n <= 0)
++		return nil;
++	return string buf[0:n];
++}
++
++trim(s: string): string
++{
++	n := len s;
++	while(n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ' || s[n - 1] == '\t'))
++		n--;
++	return s[0:n];
++}
+diff --git a/os/pc/ethervirtio10.c b/os/pc/ethervirtio10.c
+new file mode 100644
+index 00000000..40fec9dd
+--- /dev/null
++++ b/os/pc/ethervirtio10.c
+@@ -0,0 +1,619 @@
++/*
++ * VirtIO 1.0 PCI network device driver (PCI 1AF4:1041 and transitional 1AF4:1000).
++ * Supports both legacy INTx and MSI-X interrupts.
++ * Uses pre-allocated DMA RX buffers so poolalloc/iallocb is never invoked while
++ * holding an interrupt lock.
++ */
++#include "u.h"
++#include "../port/lib.h"
++#include "mem.h"
++#include "dat.h"
++#include "fns.h"
++#include "io.h"
++#include "../port/error.h"
++#include "../port/netif.h"
++#include "etherif.h"
++
++enum {
++	PciVidVirtio	= 0x1AF4,
++	PciDidNetTrans	= 0x1000,
++	PciDidNetMod	= 0x1041,
++
++	CapCommonCfg	= 1,
++	CapNotifyCfg	= 2,
++	CapIsrCfg	= 3,
++	CapDeviceCfg	= 4,
++
++	StatusAck	= 1,
++	StatusDriver	= 2,
++	StatusDriverOk	= 4,
++	StatusFeatOk	= 8,
++
++	NetFeatMac	= 1<<5,
++
++	DescNext	= 1,
++	DescWrite	= 2,
++
++	NetHdrSize	= 12,
++	RxBufSize	= ETHERMAXTU + 32,
++	RxStride	= 2048,
++	MaxQSize	= 128,
++	RxBatch		= 16,
++};
++
++typedef struct VioCommonCfg VioCommonCfg;
++struct VioCommonCfg {
++	ulong	devfeatsel;
++	ulong	devfeat;
++	ulong	drvfeatsel;
++	ulong	drvfeat;
++	ushort	msixconfig;
++	ushort	nqueues;
++	uchar	status;
++	uchar	cfggen;
++
++	ushort	queuesel;
++	ushort	queuesize;
++	ushort	queuemsixvect;
++	ushort	queueenable;
++	ushort	queuenotifyoff;
++	ulong	queuedesclo;
++	ulong	queuedeschi;
++	ulong	queueavaillo;
++	ulong	queueavailhi;
++	ulong	queueusedlo;
++	ulong	queueusedhi;
++};
++
++typedef struct VioDesc VioDesc;
++struct VioDesc {
++	ulong	addrlo;
++	ulong	addrhi;
++	ulong	len;
++	ushort	flags;
++	ushort	next;
++};
++
++typedef struct VioAvail VioAvail;
++struct VioAvail {
++	ushort	flags;
++	ushort	idx;
++	ushort	ring[1];
++};
++
++typedef struct VioUsedElem VioUsedElem;
++struct VioUsedElem {
++	ulong	id;
++	ulong	len;
++};
++
++typedef struct VioUsed VioUsed;
++struct VioUsed {
++	ushort	flags;
++	ushort	idx;
++	VioUsedElem	ring[1];
++};
++
++typedef struct NetQ NetQ;
++struct NetQ {
++	int	qidx;
++	int	qsize;
++	ushort	notifyoff;
++	VioDesc	*desc;
++	VioAvail	*avail;
++	VioUsed	*used;
++	ushort	lastused;
++	Block	**blks;
++	uchar	*hdrs;
++	uchar	*rxbufs;
++	int	nfree;
++	int	freehead;
++};
++
++typedef struct Ctlr Ctlr;
++struct Ctlr {
++	Pcidev	*pci;
++	VioCommonCfg	*cfg;
++	uchar	*notify;
++	ulong	notifymult;
++	uchar	*isr;
++	uchar	*devcfg;
++
++	int	msix;
++	int	claimed;
++	int	attached;
++	Lock	rxlock;
++	Lock	txlock;
++
++	NetQ	rxq;
++	NetQ	txq;
++
++	Ctlr	*next;
++};
++
++static Ctlr *ctlrhead;
++static Ctlr *ctlrtail;
++
++/*
++ * netmsix returns the MSI-X table entry count when MSI-X is enabled on p,
++ * or 0 if MSI-X is not active.
++ */
++static int
++netmsix(Pcidev *p)
++{
++	int cap, ctl;
++
++	if((cap = pcicap(p, PciCapMSIX)) == -1)
++		return 0;
++	ctl = pcicfgr16(p, cap+2);
++	if((ctl & 0x8000) == 0)
++		return 0;
++	return (ctl & 0x7FF) + 1;
++}
++
++static void*
++netmapcap(Pcidev *p, int capoff)
++{
++	int bir;
++	ulong off, len, pa;
++
++	bir = pcicfgr8(p, capoff + 4);
++	off = pcicfgr32(p, capoff + 8);
++	len = pcicfgr32(p, capoff + 12);
++	if(bir < 0 || bir >= nelem(p->mem))
++		return nil;
++	if(p->mem[bir].bar & 1)
++		return nil;
++	pa = p->mem[bir].bar & ~0xF;
++	if(pa == 0 || len == 0)
++		return nil;
++	return pcivmap(pa + off, len);
++}
++
++static int
++netfindcaps(Ctlr *ctlr)
++{
++	Pcidev *p;
++	int ptr, seen, id, ctype;
++
++	p = ctlr->pci;
++	if((pcicfgr16(p, PciPSR) & (1<<4)) == 0)
++		return -1;
++	pcisetmem(p);
++
++	ptr = pcicfgr8(p, PciCapList) & ~3;
++	for(seen = 0; ptr != 0 && seen < 48; seen++){
++		id = pcicfgr8(p, ptr);
++		if(id == PciCapVND){
++			ctype = pcicfgr8(p, ptr + 3);
++			switch(ctype){
++			case CapCommonCfg:
++				if(ctlr->cfg == nil)
++					ctlr->cfg = netmapcap(p, ptr);
++				break;
++			case CapNotifyCfg:
++				if(ctlr->notify == nil){
++					ctlr->notify = netmapcap(p, ptr);
++					ctlr->notifymult = pcicfgr32(p, ptr + 16);
++				}
++				break;
++			case CapIsrCfg:
++				if(ctlr->isr == nil)
++					ctlr->isr = netmapcap(p, ptr);
++				break;
++			case CapDeviceCfg:
++				if(ctlr->devcfg == nil)
++					ctlr->devcfg = netmapcap(p, ptr);
++				break;
++			}
++		}
++		ptr = pcicfgr8(p, ptr + 1) & ~3;
++	}
++	if(ctlr->cfg == nil || ctlr->notify == nil || ctlr->isr == nil || ctlr->devcfg == nil)
++		return -1;
++	return 0;
++}
++
++static int
++netinitq(Ctlr *ctlr, NetQ *q, int qidx, int isrx)
++{
++	int n;
++	ulong dsz, asz, usz, tot;
++	uchar *base;
++
++	if(qidx >= ctlr->cfg->nqueues)
++		return -1;
++	ctlr->cfg->queuesel = qidx;
++	n = ctlr->cfg->queuesize;
++	if(n == 0 || (n & (n - 1)) != 0)
++		return -1;
++	if(n > MaxQSize)
++		n = MaxQSize;
++	ctlr->cfg->queuesize = n;
++
++	q->qidx = qidx;
++	q->qsize = n;
++
++	dsz = PGROUND(n * sizeof(VioDesc));
++	asz = PGROUND(sizeof(ushort) * (3 + n));
++	usz = PGROUND(sizeof(ushort) * 3 + n * sizeof(VioUsedElem));
++	tot = dsz + asz + usz;
++
++	base = xspanalloc(tot, BY2PG, 0);
++	if(base == nil)
++		return -1;
++	memset(base, 0, tot);
++
++	q->desc = (VioDesc*)base;
++	q->avail = (VioAvail*)(base + dsz);
++	q->used = (VioUsed*)(base + dsz + asz);
++	q->lastused = 0;
++
++	if(isrx){
++		q->rxbufs = xspanalloc(n * RxStride, BY2PG, 0);
++		if(q->rxbufs == nil)
++			return -1;
++		memset(q->rxbufs, 0, n * RxStride);
++	} else {
++		q->blks = malloc(n * sizeof(Block*));
++		q->hdrs = xspanalloc(PGROUND(n * 16), BY2PG, 0);
++		if(q->blks == nil || q->hdrs == nil)
++			return -1;
++		memset(q->hdrs, 0, PGROUND(n * 16));
++	}
++
++	ctlr->cfg->queuedesclo = PADDR(q->desc);
++	ctlr->cfg->queuedeschi = 0;
++	ctlr->cfg->queueavaillo = PADDR(q->avail);
++	ctlr->cfg->queueavailhi = 0;
++	ctlr->cfg->queueusedlo = PADDR(q->used);
++	ctlr->cfg->queueusedhi = 0;
++	q->notifyoff = ctlr->cfg->queuenotifyoff;
++	return 0;
++}
++
++static void
++netring(Ctlr *ctlr, NetQ *q)
++{
++	ushort *notify;
++
++	coherence();
++	notify = (ushort*)(ctlr->notify + q->notifyoff * ctlr->notifymult);
++	*notify = q->qidx;
++	coherence();
++}
++
++/*
++ * netpostrx posts pre-allocated DMA slot into rxq->avail.
++ * Caller must hold ctlr->rxlock.
++ */
++static void
++netpostrx(Ctlr *ctlr, int slot)
++{
++	NetQ *q;
++	uchar *buf;
++	ushort aidx;
++
++	q = &ctlr->rxq;
++	buf = q->rxbufs + slot * RxStride;
++	q->desc[slot].addrlo = PADDR(buf);
++	q->desc[slot].addrhi = 0;
++	q->desc[slot].len = NetHdrSize + RxBufSize;
++	q->desc[slot].flags = DescWrite;
++	q->desc[slot].next = 0;
++
++	aidx = q->avail->idx;
++	q->avail->ring[aidx & (q->qsize - 1)] = slot;
++	coherence();
++	q->avail->idx = aidx + 1;
++}
++
++static void
++netreclaimtx(Ctlr *ctlr)
++{
++	NetQ *q;
++	ushort uidx;
++	int slot;
++
++	q = &ctlr->txq;
++	coherence();
++	uidx = q->used->idx;
++	while(q->lastused != uidx){
++		slot = q->used->ring[q->lastused & (q->qsize - 1)].id;
++		q->lastused++;
++		if(slot >= 0 && slot < q->qsize && q->blks[slot] != nil){
++			freeb(q->blks[slot]);
++			q->blks[slot] = nil;
++		}
++		q->nfree++;
++	}
++}
++
++static void
++transmit(Ether *edev)
++{
++	Ctlr *ctlr;
++	NetQ *q;
++	Block *b;
++	int d0, d1, posted;
++	ushort aidx;
++
++	ctlr = edev->ctlr;
++	q = &ctlr->txq;
++	ilock(&ctlr->txlock);
++	netreclaimtx(ctlr);
++
++	posted = 0;
++	while(q->nfree > 0){
++		b = qget(edev->oq);
++		if(b == nil)
++			break;
++		/* Use pairs of descriptors (2*i for net header, 2*i+1 for frame data). */
++		d0 = q->freehead;
++		d1 = d0 + 1;
++		q->freehead = (q->freehead + 2) & (q->qsize - 1);
++		q->nfree--;
++
++		memset(q->hdrs + d0 * 16, 0, NetHdrSize);
++		q->blks[d0] = b;
++
++		q->desc[d0].addrlo = PADDR(q->hdrs + d0 * 16);
++		q->desc[d0].addrhi = 0;
++		q->desc[d0].len = NetHdrSize;
++		q->desc[d0].flags = DescNext;
++		q->desc[d0].next = d1;
++
++		q->desc[d1].addrlo = PADDR(b->rp);
++		q->desc[d1].addrhi = 0;
++		q->desc[d1].len = BLEN(b);
++		q->desc[d1].flags = 0;
++		q->desc[d1].next = 0;
++
++		aidx = q->avail->idx;
++		q->avail->ring[aidx & (q->qsize - 1)] = d0;
++		coherence();
++		q->avail->idx = aidx + 1;
++		posted = 1;
++	}
++	if(posted)
++		netring(ctlr, q);
++	iunlock(&ctlr->txlock);
++}
++
++static void
++interrupt(Ureg*, void *arg)
++{
++	Ether *edev;
++	Ctlr *ctlr;
++	NetQ *q;
++	Block *b;
++	ushort uidx;
++	int i, n, paylen;
++	int slots[RxBatch];
++	int lens[RxBatch];
++
++	edev = arg;
++	ctlr = edev->ctlr;
++	if(!ctlr->msix && ((*ctlr->isr & 1) == 0))
++		return;
++
++	/* Drain received frames in batches, releasing rxlock before iallocb/etheriq. */
++	q = &ctlr->rxq;
++	for(;;){
++		ilock(&ctlr->rxlock);
++		coherence();
++		uidx = q->used->idx;
++		n = 0;
++		while(q->lastused != uidx && n < RxBatch){
++			slots[n] = q->used->ring[q->lastused & (q->qsize - 1)].id;
++			lens[n] = q->used->ring[q->lastused & (q->qsize - 1)].len;
++			q->lastused++;
++			n++;
++		}
++		iunlock(&ctlr->rxlock);
++
++		if(n == 0)
++			break;
++
++		for(i = 0; i < n; i++){
++			if(slots[i] < 0 || slots[i] >= q->qsize)
++				continue;
++			paylen = lens[i] - NetHdrSize;
++			if(paylen > 0 && paylen <= RxBufSize){
++				b = iallocb(paylen);
++				if(b != nil){
++					memmove(b->wp, q->rxbufs + slots[i] * RxStride + NetHdrSize, paylen);
++					b->wp += paylen;
++					etheriq(edev, b, 1);
++				}
++			}
++		}
++
++		ilock(&ctlr->rxlock);
++		for(i = 0; i < n; i++){
++			if(slots[i] >= 0 && slots[i] < q->qsize)
++				netpostrx(ctlr, slots[i]);
++		}
++		netring(ctlr, q);
++		iunlock(&ctlr->rxlock);
++	}
++
++	/* Reclaim completed TX descriptors and transmit queued packets. */
++	transmit(edev);
++}
++
++static void
++attach(Ether *edev)
++{
++	Ctlr *ctlr;
++	int i, msix, rxvec, txvec;
++
++	ctlr = edev->ctlr;
++	/* Query MSI-X state before ilock because pcicfgr16 uses a sleeping lock. */
++	msix = netmsix(ctlr->pci);
++
++	ilock(&ctlr->rxlock);
++	if(ctlr->attached){
++		iunlock(&ctlr->rxlock);
++		return;
++	}
++	ctlr->attached = 1;
++	ctlr->msix = (msix > 0);
++	rxvec = (msix > 1) ? 1 : 0;
++	txvec = (msix > 2) ? 2 : 0;
++
++	if(ctlr->msix)
++		ctlr->cfg->msixconfig = 0;
++
++	/* Enable RX (queue 0) and TX (queue 1) with per-queue MSI-X entries q+1. */
++	ctlr->cfg->queuesel = 0;
++	if(ctlr->msix)
++		ctlr->cfg->queuemsixvect = rxvec;
++	ctlr->cfg->queueenable = 1;
++
++	ctlr->cfg->queuesel = 1;
++	if(ctlr->msix)
++		ctlr->cfg->queuemsixvect = txvec;
++	ctlr->cfg->queueenable = 1;
++
++	coherence();
++	ctlr->cfg->status |= StatusDriverOk;
++	coherence();
++
++	/* Post RX descriptors after queue_enable and DRIVER_OK per VirtIO 1.0 Section 3.1.1. */
++	for(i = 0; i < ctlr->rxq.qsize; i++)
++		netpostrx(ctlr, i);
++	netring(ctlr, &ctlr->rxq);
++	iunlock(&ctlr->rxlock);
++}
++
++static void
++shutdown(Ether *edev)
++{
++	Ctlr *ctlr = edev->ctlr;
++	ctlr->cfg->status = 0;
++	coherence();
++}
++
++static void
++promiscuous(void*, int)
++{
++}
++
++static void
++multicast(void*, uchar*, int)
++{
++}
++
++static void
++netpci(void)
++{
++	Pcidev *p;
++	Ctlr *ctlr;
++
++	for(p = nil; (p = pcimatch(p, PciVidVirtio, 0)) != nil; ){
++		if(p->did != PciDidNetMod && p->did != PciDidNetTrans)
++			continue;
++		ctlr = malloc(sizeof(Ctlr));
++		if(ctlr == nil)
++			continue;
++		ctlr->pci = p;
++		if(netfindcaps(ctlr) < 0){
++			free(ctlr);
++			continue;
++		}
++		if(ctlrhead != nil)
++			ctlrtail->next = ctlr;
++		else
++			ctlrhead = ctlr;
++		ctlrtail = ctlr;
++	}
++}
++
++static int
++reset(Ether *edev)
++{
++	Ctlr *ctlr;
++	ulong featlo;
++	int i;
++
++	if(ctlrhead == nil)
++		netpci();
++
++	for(ctlr = ctlrhead; ctlr != nil; ctlr = ctlr->next){
++		if(ctlr->claimed)
++			continue;
++		if(edev->port == 0 || edev->port == (ulong)ctlr->pci->tbdf)
++			break;
++	}
++	if(ctlr == nil)
++		return -1;
++
++	/* Claim this controller so subsequent probes skip it. */
++	ctlr->claimed = 1;
++	edev->ctlr = ctlr;
++	edev->port = ctlr->pci->tbdf;
++	edev->irq = ctlr->pci->intl;
++	edev->tbdf = ctlr->pci->tbdf;
++	edev->mbps = 1000;
++
++	ctlr->cfg->status = 0;
++	coherence();
++	ctlr->cfg->status = StatusAck | StatusDriver;
++	coherence();
++
++	ctlr->cfg->devfeatsel = 1;
++	coherence();
++	if((ctlr->cfg->devfeat & 1) == 0)
++		return -1;
++	ctlr->cfg->devfeatsel = 0;
++	coherence();
++	featlo = ctlr->cfg->devfeat & NetFeatMac;
++
++	ctlr->cfg->drvfeatsel = 0;
++	ctlr->cfg->drvfeat = featlo;
++	ctlr->cfg->drvfeatsel = 1;
++	ctlr->cfg->drvfeat = 1;
++	coherence();
++	ctlr->cfg->status |= StatusFeatOk;
++	coherence();
++	if((ctlr->cfg->status & StatusFeatOk) == 0)
++		return -1;
++
++	if(netinitq(ctlr, &ctlr->rxq, 0, 1) < 0 || netinitq(ctlr, &ctlr->txq, 1, 0) < 0){
++		ctlr->cfg->status = 0;
++		return -1;
++	}
++	/* TX uses pairs of descriptors per packet. */
++	ctlr->txq.nfree = ctlr->txq.qsize / 2;
++	ctlr->txq.freehead = 0;
++
++	if(featlo & NetFeatMac){
++		for(i = 0; i < Eaddrlen; i++)
++			edev->ea[i] = ctlr->devcfg[i];
++	} else {
++		edev->ea[0] = 0x52;
++		edev->ea[1] = 0x54;
++		edev->ea[2] = 0x00;
++		edev->ea[3] = 0x12;
++		edev->ea[4] = 0x34;
++		edev->ea[5] = 0x56;
++	}
++
++	edev->attach = attach;
++	edev->transmit = transmit;
++	edev->interrupt = interrupt;
++	edev->shutdown = shutdown;
++	edev->promiscuous = promiscuous;
++	edev->multicast = multicast;
++	edev->arg = edev;
++
++	pcisetbme(ctlr->pci);
++	return 0;
++}
++
++void
++ethervirtio10link(void)
++{
++	addethercard("virtio10", reset);
++}
+diff --git a/os/pc/ostopia b/os/pc/ostopia
+new file mode 100644
+index 00000000..7816ad56
+--- /dev/null
++++ b/os/pc/ostopia
+@@ -0,0 +1,143 @@
++dev
++	root
++	cons
++	arch
++	env
++	mnt
++	pipe
++	prog
++	rtc
++	srv
++	dup
++	ssl
++	cap
++
++	draw	screen vga vgax cga
++	pointer
++	vga
++
++	sd
++
++	ip	bootp ip ipv6 ipaux iproute arp netlog ptclbsum386 iprouter plan9 nullmedium pktmedium
++	ether	netif netaux ethermedium
++
++	uart
++
++ip
++	tcp
++	udp
++	ipifc
++	icmp
++	icmp6
++	ipmux
++
++lib
++	interp
++	keyring
++	sec
++	mp
++	draw
++	memlayer
++	memdraw
++	tk
++	math
++	kern
++
++link
++	ethervirtio10	pci
++	ps2mouse
++	ethermedium
++
++misc
++	archmp	mp apic
++	vgabochs	+cur pci
++	cga
++	sdvirtio10	pci sdscsi
++	uarti8250
++
++mod
++	sys
++	draw
++	tk
++	keyring
++	crypt
++	ipints
++	math
++
++init
++	ostopiainit
++
++code
++	int kernel_pool_pcnt = 10;
++	int main_pool_pcnt = 40;
++	int heap_pool_pcnt = 20;
++	int image_pool_pcnt = 30;
++	int cflag = 1;
++	int swcursor = 0;
++	int consoleprint = 1;
++
++port
++	alarm
++	alloc
++	allocb
++	chan
++	dev
++	dial
++	dis
++	discall
++	exception
++	exportfs
++	inferno
++	latin1
++	nocache
++	nodynld
++	parse
++	pgrp
++	print
++	proc
++	qio
++	qlock
++	random
++	sysfile
++	taslock
++	xalloc
++
++root
++	/chan	/
++	/dev	/
++	/dis
++	/env	/
++	/fd	/
++	/keydb	/
++	/n
++	/n/kfs	/
++	/n/remote	/
++	/net	/
++	/nvfs	/
++	/prog	/
++	/tmp	/
++	/dis/disk
++	/dis/ip
++	/dis/lib
++	/osinit.dis
++	/dis/sh.dis
++	/dis/bind.dis
++	/dis/mount.dis
++	/dis/cat.dis
++	/dis/echo.dis
++	/dis/ls.dis
++	/dis/pwd.dis
++	/dis/ps.dis
++	/dis/sshd.dis
++	/dis/disk/kfs.dis
++	/dis/disk/kfscmd.dis
++	/dis/ip/dhcp.dis
++	/dis/lib/arg.dis
++	/dis/lib/bufio.dis
++	/dis/lib/daytime.dis
++	/dis/lib/dhcpclient.dis
++	/dis/lib/dial.dis
++	/dis/lib/ip.dis
++	/dis/lib/string.dis
++	/dis/lib/styx.dis
++	/dis/lib/workdir.dis
+diff --git a/os/pc/sdvirtio10.c b/os/pc/sdvirtio10.c
+new file mode 100644
+index 00000000..5a5ceef9
+--- /dev/null
++++ b/os/pc/sdvirtio10.c
+@@ -0,0 +1,547 @@
++/*
++ * VirtIO 1.0 PCI block device driver (PCI 1AF4:1042 and transitional 1AF4:1001).
++ * Supports both legacy INTx and MSI-X interrupts.
++ */
++#include "u.h"
++#include "../port/lib.h"
++#include "mem.h"
++#include "dat.h"
++#include "fns.h"
++#include "io.h"
++#include "../port/error.h"
++#include "../port/sd.h"
++
++enum {
++	PciVidVirtio	= 0x1AF4,
++	PciDidBlkTrans	= 0x1001,
++	PciDidBlkMod	= 0x1042,
++
++	CapCommonCfg	= 1,
++	CapNotifyCfg	= 2,
++	CapIsrCfg	= 3,
++	CapDeviceCfg	= 4,
++
++	StatusAck	= 1,
++	StatusDriver	= 2,
++	StatusDriverOk	= 4,
++	StatusFeatOk	= 8,
++
++	DescNext	= 1,
++	DescWrite	= 2,
++
++	BlkTypeIn	= 0,
++	BlkTypeOut	= 1,
++
++	MaxQueueSize	= 128,
++	MaxBioBytes	= 65536,
++};
++
++typedef struct VioCommonCfg VioCommonCfg;
++struct VioCommonCfg {
++	ulong	devfeatsel;
++	ulong	devfeat;
++	ulong	drvfeatsel;
++	ulong	drvfeat;
++	ushort	msixconfig;
++	ushort	nqueues;
++	uchar	status;
++	uchar	cfggen;
++
++	ushort	queuesel;
++	ushort	queuesize;
++	ushort	queuemsixvect;
++	ushort	queueenable;
++	ushort	queuenotifyoff;
++	ulong	queuedesclo;
++	ulong	queuedeschi;
++	ulong	queueavaillo;
++	ulong	queueavailhi;
++	ulong	queueusedlo;
++	ulong	queueusedhi;
++};
++
++typedef struct VioDesc VioDesc;
++struct VioDesc {
++	ulong	addrlo;
++	ulong	addrhi;
++	ulong	len;
++	ushort	flags;
++	ushort	next;
++};
++
++typedef struct VioAvail VioAvail;
++struct VioAvail {
++	ushort	flags;
++	ushort	idx;
++	ushort	ring[1];
++};
++
++typedef struct VioUsedElem VioUsedElem;
++struct VioUsedElem {
++	ulong	id;
++	ulong	len;
++};
++
++typedef struct VioUsed VioUsed;
++struct VioUsed {
++	ushort	flags;
++	ushort	idx;
++	VioUsedElem	ring[1];
++};
++
++typedef struct VioBlkReq VioBlkReq;
++struct VioBlkReq {
++	ulong	type;
++	ulong	reserved;
++	ulong	sectorlo;
++	ulong	sectorhi;
++};
++
++typedef struct VioBlk VioBlk;
++struct VioBlk {
++	Pcidev	*pci;
++	VioCommonCfg	*cfg;
++	uchar	*notify;
++	ulong	notifymult;
++	uchar	*isr;
++	uchar	*devcfg;
++
++	int	msix;
++	int	qsize;
++	ushort	qnotifyoff;
++	VioDesc	*desc;
++	VioAvail	*avail;
++	VioUsed	*used;
++	ushort	lastused;
++
++	VioBlkReq	*req;
++	uchar	*status;
++
++	QLock	iolock;
++	Rendez	rend;
++	int	done;
++
++	uvlong	sectors;
++	ulong	secsize;
++
++	VioBlk	*next;
++};
++
++SDifc sdvirtio10ifc;
++
++/*
++ * viomsix returns the MSI-X table entry count when MSI-X is enabled on p,
++ * or 0 if MSI-X is not active.
++ */
++static int
++viomsix(Pcidev *p)
++{
++	int cap, ctl;
++
++	if((cap = pcicap(p, PciCapMSIX)) == -1)
++		return 0;
++	ctl = pcicfgr16(p, cap+2);
++	if((ctl & 0x8000) == 0)
++		return 0;
++	return (ctl & 0x7FF) + 1;
++}
++
++static void*
++viomapcap(Pcidev *p, int capoff, ulong *lenout)
++{
++	int bir;
++	ulong off, len, pa;
++
++	bir = pcicfgr8(p, capoff + 4);
++	off = pcicfgr32(p, capoff + 8);
++	len = pcicfgr32(p, capoff + 12);
++	if(bir < 0 || bir >= nelem(p->mem))
++		return nil;
++	if(p->mem[bir].bar & 1)
++		return nil;
++	pa = p->mem[bir].bar & ~0xF;
++	if(pa == 0 || len == 0)
++		return nil;
++	if(lenout != nil)
++		*lenout = len;
++	return pcivmap(pa + off, len);
++}
++
++static int
++viofindcaps(VioBlk *vd)
++{
++	Pcidev *p;
++	int ptr, seen, id, ctype;
++
++	p = vd->pci;
++	if((pcicfgr16(p, PciPSR) & (1<<4)) == 0)
++		return -1;
++	pcisetmem(p);
++
++	ptr = pcicfgr8(p, PciCapList) & ~3;
++	for(seen = 0; ptr != 0 && seen < 48; seen++){
++		id = pcicfgr8(p, ptr);
++		if(id == PciCapVND){
++			ctype = pcicfgr8(p, ptr + 3);
++			switch(ctype){
++			case CapCommonCfg:
++				if(vd->cfg == nil)
++					vd->cfg = viomapcap(p, ptr, nil);
++				break;
++			case CapNotifyCfg:
++				if(vd->notify == nil){
++					vd->notify = viomapcap(p, ptr, nil);
++					vd->notifymult = pcicfgr32(p, ptr + 16);
++				}
++				break;
++			case CapIsrCfg:
++				if(vd->isr == nil)
++					vd->isr = viomapcap(p, ptr, nil);
++				break;
++			case CapDeviceCfg:
++				if(vd->devcfg == nil)
++					vd->devcfg = viomapcap(p, ptr, nil);
++				break;
++			}
++		}
++		ptr = pcicfgr8(p, ptr + 1) & ~3;
++	}
++	if(vd->cfg == nil || vd->notify == nil || vd->isr == nil || vd->devcfg == nil)
++		return -1;
++	return 0;
++}
++
++static int
++vioallocq(VioBlk *vd)
++{
++	int n;
++	ulong dsz, asz, usz, tot;
++	uchar *base;
++
++	if(vd->cfg->nqueues < 1)
++		return -1;
++	vd->cfg->queuesel = 0;
++	n = vd->cfg->queuesize;
++	if(n == 0 || (n & (n - 1)) != 0)
++		return -1;
++	if(n > MaxQueueSize)
++		n = MaxQueueSize;
++	vd->cfg->queuesize = n;
++	vd->qsize = n;
++
++	dsz = PGROUND(n * sizeof(VioDesc));
++	asz = PGROUND(sizeof(ushort) * (3 + n));
++	usz = PGROUND(sizeof(ushort) * 3 + n * sizeof(VioUsedElem));
++	tot = dsz + asz + usz;
++
++	base = xspanalloc(tot, BY2PG, 0);
++	if(base == nil)
++		return -1;
++	memset(base, 0, tot);
++
++	vd->desc = (VioDesc*)base;
++	vd->avail = (VioAvail*)(base + dsz);
++	vd->used = (VioUsed*)(base + dsz + asz);
++	vd->lastused = 0;
++
++	vd->cfg->queuedesclo = PADDR(vd->desc);
++	vd->cfg->queuedeschi = 0;
++	vd->cfg->queueavaillo = PADDR(vd->avail);
++	vd->cfg->queueavailhi = 0;
++	vd->cfg->queueusedlo = PADDR(vd->used);
++	vd->cfg->queueusedhi = 0;
++	vd->qnotifyoff = vd->cfg->queuenotifyoff;
++
++	vd->req = xspanalloc(BY2PG, BY2PG, 0);
++	if(vd->req == nil)
++		return -1;
++	vd->status = (uchar*)vd->req + 64;
++	return 0;
++}
++
++static void
++viointerrupt(Ureg*, void *arg)
++{
++	VioBlk *vd;
++
++	vd = arg;
++	if(!vd->msix && ((*vd->isr & 1) == 0))
++		return;
++	coherence();
++	if(vd->used->idx != vd->lastused){
++		vd->lastused = vd->used->idx;
++		vd->done = 1;
++		wakeup(&vd->rend);
++	}
++}
++
++static int
++viodone(void *arg)
++{
++	VioBlk *vd = arg;
++	return vd->done || (vd->used->idx != vd->lastused);
++}
++
++static SDev*
++viopnp(void)
++{
++	Pcidev *p;
++	VioBlk *vd;
++	SDev *sdev, *head, *tail;
++	int idno;
++	ulong caplo, caphi;
++
++	head = tail = nil;
++	idno = '0';
++	for(p = nil; (p = pcimatch(p, PciVidVirtio, 0)) != nil; ){
++		if(p->did != PciDidBlkMod && p->did != PciDidBlkTrans)
++			continue;
++
++		vd = malloc(sizeof(VioBlk));
++		if(vd == nil)
++			continue;
++		vd->pci = p;
++		if(viofindcaps(vd) < 0){
++			free(vd);
++			continue;
++		}
++
++		/* Reset and negotiate VirtIO 1.0 (VIRTIO_F_VERSION_1). */
++		vd->cfg->status = 0;
++		coherence();
++		vd->cfg->status = StatusAck | StatusDriver;
++		coherence();
++
++		vd->cfg->devfeatsel = 1;
++		coherence();
++		if((vd->cfg->devfeat & 1) == 0){
++			free(vd);
++			continue;
++		}
++		vd->cfg->drvfeatsel = 0;
++		vd->cfg->drvfeat = 0;
++		vd->cfg->drvfeatsel = 1;
++		vd->cfg->drvfeat = 1;
++		coherence();
++		vd->cfg->status |= StatusFeatOk;
++		coherence();
++		if((vd->cfg->status & StatusFeatOk) == 0){
++			free(vd);
++			continue;
++		}
++
++		if(vioallocq(vd) < 0){
++			vd->cfg->status = 0;
++			free(vd);
++			continue;
++		}
++
++		caplo = *(ulong*)(vd->devcfg + 0);
++		caphi = *(ulong*)(vd->devcfg + 4);
++		vd->sectors = ((uvlong)caphi << 32) | caplo;
++		vd->secsize = 512;
++		print("sdvirtio10: found %T sectors=%llud\n", p->tbdf, vd->sectors);
++
++		sdev = malloc(sizeof(SDev));
++		if(sdev == nil){
++			free(vd);
++			continue;
++		}
++		sdev->ifc = &sdvirtio10ifc;
++		sdev->ctlr = vd;
++		sdev->idno = idno++;
++		sdev->nunit = 1;
++
++		if(head == nil)
++			head = sdev;
++		else
++			tail->next = sdev;
++		tail = sdev;
++	}
++	return head;
++}
++
++static SDev*
++vioid(SDev *sdev)
++{
++	return scsiid(sdev, &sdvirtio10ifc);
++}
++
++static int
++vioenable(SDev *sdev)
++{
++	VioBlk *vd;
++	char name[32];
++	int nmsix;
++
++	vd = sdev->ctlr;
++	pcisetbme(vd->pci);
++	snprint(name, sizeof(name), "%s (%s)", sdev->name, sdev->ifc->name);
++	intrenable(vd->pci->intl, viointerrupt, vd, vd->pci->tbdf, name);
++	nmsix = viomsix(vd->pci);
++	vd->msix = (nmsix > 0);
++	coherence();
++
++	if(vd->msix)
++		vd->cfg->msixconfig = 0;
++	vd->cfg->queuesel = 0;
++	if(vd->msix)
++		vd->cfg->queuemsixvect = (nmsix > 1) ? 1 : 0;
++	vd->cfg->queueenable = 1;
++	coherence();
++	vd->cfg->status |= StatusDriverOk;
++	coherence();
++	print("sdvirtio10: enabled %s msix=%d irq=%d\n", name, vd->msix, vd->pci->intl);
++	return 1;
++}
++
++static int
++viodisable(SDev *sdev)
++{
++	VioBlk *vd = sdev->ctlr;
++	vd->cfg->status = 0;
++	coherence();
++	return 1;
++}
++
++static int
++vioverify(SDunit *unit)
++{
++	if(unit->subno != 0)
++		return 0;
++	memset(unit->inquiry, 0, sizeof(unit->inquiry));
++	unit->inquiry[0] = 0x00;	/* direct-access block device */
++	return 1;
++}
++
++static int
++vioonline(SDunit *unit)
++{
++	VioBlk *vd = unit->dev->ctlr;
++	int changed;
++
++	changed = (unit->sectors == 0);
++	unit->sectors = (ulong)vd->sectors;
++	unit->secsize = vd->secsize;
++	return changed ? 2 : 1;
++}
++
++static long
++viobio1(VioBlk *vd, int write, void *data, long nb, long bno)
++{
++	ushort aidx;
++	ushort *notify;
++
++	vd->req->type = write ? BlkTypeOut : BlkTypeIn;
++	vd->req->reserved = 0;
++	vd->req->sectorlo = (ulong)bno;
++	vd->req->sectorhi = 0;
++	*vd->status = 0xFF;
++
++	vd->desc[0].addrlo = PADDR(vd->req);
++	vd->desc[0].addrhi = 0;
++	vd->desc[0].len = sizeof(VioBlkReq);
++	vd->desc[0].flags = DescNext;
++	vd->desc[0].next = 1;
++
++	vd->desc[1].addrlo = PADDR(data);
++	vd->desc[1].addrhi = 0;
++	vd->desc[1].len = nb * vd->secsize;
++	vd->desc[1].flags = DescNext | (write ? 0 : DescWrite);
++	vd->desc[1].next = 2;
++
++	vd->desc[2].addrlo = PADDR(vd->status);
++	vd->desc[2].addrhi = 0;
++	vd->desc[2].len = 1;
++	vd->desc[2].flags = DescWrite;
++	vd->desc[2].next = 0;
++
++	vd->done = 0;
++	aidx = vd->avail->idx;
++	vd->avail->ring[aidx & (vd->qsize - 1)] = 0;
++	coherence();
++	vd->avail->idx = aidx + 1;
++	coherence();
++
++	notify = (ushort*)(vd->notify + vd->qnotifyoff * vd->notifymult);
++	*notify = 0;
++	coherence();
++
++	while(!viodone(vd))
++		tsleep(&vd->rend, viodone, vd, 100);
++	vd->lastused = vd->used->idx;
++
++	if(*vd->status != 0){
++		print("sdvirtio10: io err status=%d\n", *vd->status);
++		return -1;
++	}
++	return nb * vd->secsize;
++}
++
++static long
++viobio(SDunit *unit, int lun, int write, void *data, long nb, long bno)
++{
++	VioBlk *vd;
++	uchar *p;
++	long total, chunk, n, maxsec;
++
++	USED(lun);
++	vd = unit->dev->ctlr;
++	maxsec = MaxBioBytes / vd->secsize;
++	p = data;
++	total = 0;
++
++	qlock(&vd->iolock);
++	if(waserror()){
++		qunlock(&vd->iolock);
++		nexterror();
++	}
++	while(nb > 0){
++		chunk = nb;
++		if(chunk > maxsec)
++			chunk = maxsec;
++		n = viobio1(vd, write, p, chunk, bno);
++		if(n < 0)
++			error(Eio);
++		total += n;
++		p += n;
++		bno += chunk;
++		nb -= chunk;
++	}
++	qunlock(&vd->iolock);
++	poperror();
++	return total;
++}
++
++static int
++viorio(SDreq *r)
++{
++	r->status = SDcheck;
++	return SDcheck;
++}
++
++static int
++viorctl(SDunit *unit, char *p, int l)
++{
++	VioBlk *vd = unit->dev->ctlr;
++	return snprint(p, l, "inquiry virtio-blk\ngeometry %llud %lud\n",
++		vd->sectors, vd->secsize);
++}
++
++SDifc sdvirtio10ifc = {
++	"virtio10",
++	viopnp,
++	nil,
++	vioid,
++	vioenable,
++	viodisable,
++	vioverify,
++	vioonline,
++	viorio,
++	viorctl,
++	nil,
++	viobio,
++	nil,
++	nil,
++	nil,
++};
+diff --git a/os/pc/vgabochs.c b/os/pc/vgabochs.c
+new file mode 100644
+index 00000000..7e24af0a
+--- /dev/null
++++ b/os/pc/vgabochs.c
+@@ -0,0 +1,345 @@
++/*
++ * Bochs VBE DISPI VGA driver (PCI 1234:1111, ports 0x01CE/0x01CF, BAR0 LFB).
++ * Works on both QEMU (-device VGA) and thv-kvm (--display) without real-mode
++ * VESA BIOS calls, using a RAM shadow framebuffer and a flicker-free 32-bit
++ * software cursor overlaid during flush.
++ */
++#include "u.h"
++#include "../port/lib.h"
++#include "mem.h"
++#include "dat.h"
++#include "fns.h"
++#include "io.h"
++#include "../port/error.h"
++
++#define	Image	IMAGE
++#include <draw.h>
++#include <memdraw.h>
++#include <cursor.h>
++#include "screen.h"
++
++enum {
++	PciVidBochs	= 0x1234,
++	PciDidBochs	= 0x1111,
++
++	DispiIndexPort	= 0x01CE,
++	DispiDataPort	= 0x01CF,
++
++	DispiId		= 0,
++	DispiXres	= 1,
++	DispiYres	= 2,
++	DispiBpp	= 3,
++	DispiEnable	= 4,
++	DispiBank	= 5,
++	DispiVirtW	= 6,
++	DispiVirtH	= 7,
++	DispiXoff	= 8,
++	DispiYoff	= 9,
++
++	DispiDisabled	= 0x00,
++	DispiEnabled	= 0x01,
++	DispiLfbEnabled	= 0x40,
++};
++
++static int bochsw = 1280;
++static int bochsh = 800;
++static ulong bochspa;
++static int bochssize;
++static ulong *bochsfb;
++static Lock bochslock;
++
++static struct {
++	int	enabled;
++	int	x;
++	int	y;
++	Cursor	c;
++} bcur;
++
++static void
++dispiwr(int idx, ushort val)
++{
++	outs(DispiIndexPort, idx);
++	outs(DispiDataPort, val);
++}
++
++static ushort
++dispird(int idx)
++{
++	outs(DispiIndexPort, idx);
++	return ins(DispiDataPort);
++}
++
++static void
++parsevgasize(void)
++{
++	char *s, *p;
++	int w, h;
++
++	s = getconf("vgasize");
++	if(s == nil)
++		return;
++	w = strtol(s, &p, 10);
++	if(*p != 'x' && *p != 'X')
++		return;
++	h = strtol(p + 1, &p, 10);
++	if(w >= 640 && w <= 2048 && h >= 480 && h <= 2048){
++		bochsw = w;
++		bochsh = h;
++	}
++}
++
++/*
++ * bochsblit copies rectangle r from the RAM shadow buffer into BAR0 LFB.
++ * Caller must hold bochslock.
++ */
++static void
++bochsblit(VGAscr *scr, Rectangle r)
++{
++	ulong *src, *dst;
++	int y, w, nbytes;
++
++	if(bochsfb == nil || scr->gscreen == nil || scr->gscreendata == nil)
++		return;
++	if(rectclip(&r, scr->gscreen->r) == 0)
++		return;
++	w = scr->gscreen->r.max.x;
++	nbytes = Dx(r) * 4;
++	src = (ulong*)scr->gscreendata->bdata + r.min.y * w + r.min.x;
++	dst = bochsfb + r.min.y * w + r.min.x;
++	for(y = r.min.y; y < r.max.y; y++){
++		memmove(dst, src, nbytes);
++		src += w;
++		dst += w;
++	}
++}
++
++/*
++ * bcurpaint overlays the 16x16 cursor directly onto BAR0 LFB.
++ * Caller must hold bochslock.
++ */
++static void
++bcurpaint(VGAscr *scr)
++{
++	int row, col, sx, sy, w, h;
++	uchar clr, set, bit;
++
++	if(!bcur.enabled || bochsfb == nil || scr->gscreen == nil)
++		return;
++	w = scr->gscreen->r.max.x;
++	h = scr->gscreen->r.max.y;
++	for(row = 0; row < CURSHGT; row++){
++		sy = bcur.y + row;
++		if(sy < 0 || sy >= h)
++			continue;
++		for(col = 0; col < CURSWID; col++){
++			sx = bcur.x + col;
++			if(sx < 0 || sx >= w)
++				continue;
++			bit = 0x80 >> (col & 7);
++			clr = bcur.c.clr[row * 2 + (col >> 3)] & bit;
++			set = bcur.c.set[row * 2 + (col >> 3)] & bit;
++			if(set)
++				bochsfb[sy * w + sx] = 0x00000000;
++			else if(clr)
++				bochsfb[sy * w + sx] = 0x00FFFFFF;
++		}
++	}
++}
++
++static void
++bochsflush(VGAscr *scr, Rectangle r)
++{
++	Rectangle cr;
++
++	ilock(&bochslock);
++	bochsblit(scr, r);
++	if(bcur.enabled){
++		cr = Rect(bcur.x, bcur.y, bcur.x + CURSWID, bcur.y + CURSHGT);
++		if(rectXrect(r, cr))
++			bcurpaint(scr);
++	}
++	iunlock(&bochslock);
++}
++
++static ulong
++bochslinear(VGAscr *scr, int *size, int *align)
++{
++	Pcidev *p;
++	ulong pa;
++	int sz;
++	void *va;
++
++	USED(scr, align);
++	p = pcimatch(nil, PciVidBochs, PciDidBochs);
++	if(p == nil)
++		return 0;
++	pa = p->mem[0].bar & ~0xF;
++	sz = p->mem[0].size;
++	if(pa == 0 || sz <= 0)
++		return 0;
++	pcisetmem(p);
++	if(*size == 0 || *size > sz)
++		*size = sz;
++	va = pcivmap(pa, *size);
++	if(va == nil)
++		return 0;
++	bochsfb = (ulong*)va;
++	return pa;
++}
++
++static void
++bochsenable(VGAscr *scr)
++{
++	int size, align;
++	ulong pa;
++	ushort id;
++
++	if(bochsfb != nil)
++		return;
++	id = dispird(DispiId);
++	if((id & 0xFFF0) != 0xB0C0)
++		return;
++
++	parsevgasize();
++	size = bochsw * bochsh * 4;
++	align = 0;
++	pa = bochslinear(scr, &size, &align);
++	if(pa == 0 || bochsfb == nil)
++		return;
++
++	dispiwr(DispiEnable, DispiDisabled);
++	dispiwr(DispiXres, bochsw);
++	dispiwr(DispiYres, bochsh);
++	dispiwr(DispiBpp, 32);
++	dispiwr(DispiVirtW, bochsw);
++	dispiwr(DispiVirtH, bochsh);
++	dispiwr(DispiXoff, 0);
++	dispiwr(DispiYoff, 0);
++	dispiwr(DispiEnable, DispiEnabled | DispiLfbEnabled);
++
++	bochspa = pa;
++	bochssize = size;
++}
++
++static void
++bcurload(VGAscr *scr, Cursor *curs)
++{
++	Rectangle oldr;
++	Point pt;
++
++	ilock(&bochslock);
++	oldr = Rect(bcur.x, bcur.y, bcur.x + CURSWID, bcur.y + CURSHGT);
++	bochsblit(scr, oldr);
++	bcur.c = *curs;
++	pt = mousexy();
++	bcur.x = pt.x + bcur.c.offset.x;
++	bcur.y = pt.y + bcur.c.offset.y;
++	bcurpaint(scr);
++	iunlock(&bochslock);
++}
++
++static int
++bcurmove(VGAscr *scr, Point pt)
++{
++	Rectangle oldr;
++	int nx, ny;
++
++	ilock(&bochslock);
++	nx = pt.x + bcur.c.offset.x;
++	ny = pt.y + bcur.c.offset.y;
++	if(nx != bcur.x || ny != bcur.y){
++		oldr = Rect(bcur.x, bcur.y, bcur.x + CURSWID, bcur.y + CURSHGT);
++		bochsblit(scr, oldr);
++		bcur.x = nx;
++		bcur.y = ny;
++		bcurpaint(scr);
++	}
++	iunlock(&bochslock);
++	return 0;
++}
++
++static void
++bcurenable(VGAscr *scr)
++{
++	Point pt;
++
++	ilock(&bochslock);
++	bcur.c = arrow;
++	pt = mousexy();
++	bcur.x = pt.x + bcur.c.offset.x;
++	bcur.y = pt.y + bcur.c.offset.y;
++	bcur.enabled = 1;
++	bcurpaint(scr);
++	iunlock(&bochslock);
++}
++
++static void
++bcurdisable(VGAscr *scr)
++{
++	Rectangle oldr;
++
++	ilock(&bochslock);
++	if(bcur.enabled){
++		oldr = Rect(bcur.x, bcur.y, bcur.x + CURSWID, bcur.y + CURSHGT);
++		bcur.enabled = 0;
++		bochsblit(scr, oldr);
++	}
++	iunlock(&bochslock);
++}
++
++extern VGAdev vgabochsdev;
++extern VGAcur vgabochscur;
++
++/*
++ * bochsautoinit initializes the Bochs VBE framebuffer at boot when ostopiagui=1
++ * is set in plan9.ini or on the Multiboot1 kernel command line.
++ */
++static void
++bochsautoinit(VGAscr *scr)
++{
++	char *gui;
++
++	gui = getconf("ostopiagui");
++	if(gui == nil || strcmp(gui, "1") != 0)
++		return;
++	scr->dev = &vgabochsdev;
++	bochsenable(scr);
++	if(bochsfb == nil){
++		scr->dev = nil;
++		return;
++	}
++	/* Keep scr->aperture == 0 across screensize so it allocates a RAM shadow buffer. */
++	scr->aperture = 0;
++	if(screensize(bochsw, bochsh, 32, XRGB32) == 0){
++		scr->aperture = bochspa;
++		scr->apsize = bochssize;
++		scr->useflush = 1;
++		scr->cur = &vgabochscur;
++		memset(scr->gscreendata->bdata, 0, bochsw * bochsh * 4);
++		bochsflush(scr, scr->gscreen->r);
++		bcurenable(scr);
++		print("vgabochs: %dx%dx32 LFB at 0x%lux\n", bochsw, bochsh, bochspa);
++	}
++}
++
++VGAdev vgabochsdev = {
++	"bochs",
++	bochsenable,
++	nil,
++	nil,
++	bochslinear,
++	bochsautoinit,
++	nil,
++	nil,
++	nil,
++	bochsflush,
++};
++
++VGAcur vgabochscur = {
++	"bochshwgc",
++	bcurenable,
++	bcurdisable,
++	bcurload,
++	bcurmove,
++	0,
++};
