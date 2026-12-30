@@ -43,6 +43,10 @@ const (
 	amd64ISOName        = "reactos-bootcd-0.4.17-dev-1613-g765e898-x64-msvc-win-dbg.iso"
 	amd64ISO7zURL       = "https://iso.reactos.org/bootcd/" + amd64ISO7zName
 	amd64ISO7zSHA256    = "d0c3ba5b0fa386c66ac0ca555827cbdd53f7e0af68eb4961b348953b926739f0"
+	// unattendFreeldrAMD64 omits /DEBUG /DEBUGPORT=COM1 because the stock MSVC
+	// x64 BootCD builds ntoskrnl with _WINKD_=1, which blocks on every DPRINT
+	// waiting for WinDbg ACKs when COM1 debugging is enabled.
+	unattendFreeldrAMD64 = "[FREELOADER]\r\nDefaultOS=Setup\r\nTimeOut=0\r\n\r\n[Display]\r\nTitleText=ReactOS Boot Media\r\nMinimalUI=Yes\r\n\r\n[Operating Systems]\r\nSetup=\"Setup\"\r\n\r\n[Setup]\r\nBootType=ReactOSSetup\r\nOptions=/NOGUIBOOT /SIFOPTIONSOVERRIDE\r\n"
 	// amd64CISSHDRef is the prebuilt windows/amd64 cisshd.exe cross-compiled with
 	// portago (https://github.com/go4org/portago) and mirrored to ghcr.io.
 	amd64CISSHDRef    = "ghcr.io/tailscale/ostopia/upstream-mirrors:reactos-cisshd-amd64-v1"
@@ -173,13 +177,14 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		return fmt.Errorf("cisshd.exe not found at %s: %w", cisshdPath, err)
 	}
 
-	// Remaster the BootCD ISO with unattended setup, our patched registry.inf
-	// (CriticalDeviceDatabase + MSISupported for viostor and netkvm), and our
-	// non-blocking kdcom.dll. Keep stock MSVC ntoskrnl.exe and hal.dll intact
-	// during Stage 1 so they stay ABI-matched (Stage 1 runs with -cpu Haswell
-	// so stock ntoskrnl never sees AVX-512 XSTATE bits).
+	// Remaster the BootCD ISO with unattended setup and our patched
+	// registry.inf (CriticalDeviceDatabase + MSISupported for viostor and
+	// netkvm). Keep all stock MSVC Stage 1 binaries (ntoskrnl.exe, hal.dll,
+	// kdcom.dll, i8042prt.sys) untouched so they stay 100% ABI-matched; our
+	// matched GCC-built kernel, HAL, and drivers are injected together after
+	// Stage 1 completes.
 	freeldrPath := filepath.Join(tmpDir, "freeldr.ini")
-	if err := os.WriteFile(freeldrPath, []byte(unattendFreeldr), 0o644); err != nil {
+	if err := os.WriteFile(freeldrPath, []byte(unattendFreeldrAMD64), 0o644); err != nil {
 		return err
 	}
 	unattendPath := filepath.Join(tmpDir, "unattend.inf")
@@ -195,7 +200,6 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		"-update", freeldrPath, "/freeldr.ini",
 		"-update", unattendPath, "/amd64/unattend.inf",
 		"-update", filepath.Join(patchedDir, "registry.inf"), "/amd64/registry.inf",
-		"-update", filepath.Join(patchedDir, "kdcom.dll"), "/amd64/system32/kdcom.dll",
 	); err != nil {
 		return fmt.Errorf("remastering unattended ISO: %w", err)
 	}
@@ -210,14 +214,14 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 
 	// Stage 1 runs stock text-mode unattended setup under SeaBIOS+IDE to format
 	// FAT32, populate ReactOS amd64 files, and build the initial SYSTEM hive.
-	// Use -cpu Haswell (no AVX-512) and -smp 1 (matching the stock APIC UP HAL)
-	// so Stage 1 behaves identically on Intel and AMD KVM hosts.
+	// Use vendor-neutral -cpu qemu64 (no AVX-512, works on both Intel and AMD
+	// KVM hosts) and -smp 1 (matching ReactOS's APIC UP HAL).
 	tc.Logf("Stage 1: running unattended text-mode ReactOS amd64 setup...")
 	s1Log := filepath.Join(tmpDir, "stage1.log")
 	s1Args := []string{
 		"-name", "reactos-amd64-stage1",
 		"-machine", machine,
-		"-cpu", "Haswell-noTSX",
+		"-cpu", "qemu64",
 		"-smp", "1",
 		"-m", "1024",
 		"-nodefaults",
