@@ -200,6 +200,8 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		"-update", freeldrPath, "/freeldr.ini",
 		"-update", unattendPath, "/amd64/unattend.inf",
 		"-update", filepath.Join(patchedDir, "registry.inf"), "/amd64/registry.inf",
+		"-update", filepath.Join(patchedDir, "i8042prt.sys"), "/amd64/system32/drivers/i8042prt.sys",
+		"-update", filepath.Join(patchedDir, "i8042prt.sys"), "/reactos/system32/drivers/i8042prt.sys",
 	); err != nil {
 		return fmt.Errorf("remastering unattended ISO: %w", err)
 	}
@@ -214,13 +216,15 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 
 	// Stage 1 runs stock text-mode unattended setup under SeaBIOS+IDE to format
 	// FAT32, populate ReactOS amd64 files, and build the initial SYSTEM hive.
-	// Use vendor-neutral -cpu qemu64 (no AVX-512, works on both Intel and AMD
-	// KVM hosts) and -smp 1 (matching ReactOS's APIC UP HAL).
+	// Use deterministic TCG (-machine type=pc,accel=tcg -cpu qemu64 -smp 1) so
+	// stock ReactOS amd64 textmode setup behaves identically across Intel VMX
+	// and AMD SVM KVM hosts (AMD EPYC GitHub Actions runners stalled in Stage 1
+	// under KVM).
 	tc.Logf("Stage 1: running unattended text-mode ReactOS amd64 setup...")
 	s1Log := filepath.Join(tmpDir, "stage1.log")
 	s1Args := []string{
 		"-name", "reactos-amd64-stage1",
-		"-machine", machine,
+		"-machine", "type=pc,accel=tcg",
 		"-cpu", "qemu64",
 		"-smp", "1",
 		"-m", "1024",
@@ -233,7 +237,7 @@ func buildReactOSAMD64(ctx context.Context, tc *buildy.TargetContext, cfg ostopi
 		"-serial", "file:" + s1Log,
 		"-display", "none",
 	}
-	if err := runBoundedQEMU(ctx, bin, s1Args, s1Log, 5*time.Minute, tc); err != nil {
+	if err := runBoundedQEMU(ctx, bin, s1Args, s1Log, 8*time.Minute, tc); err != nil {
 		return fmt.Errorf("Stage 1 setup: %w", err)
 	}
 
