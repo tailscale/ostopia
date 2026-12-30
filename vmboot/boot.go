@@ -363,6 +363,22 @@ func StartGuestBDUnix(sockPath string, src guestbd.BaseImageSource) (cleanup fun
 	}, nil
 }
 
+// StartGuestBDTCP starts an in-process guestbd NBD server on an ephemeral
+// loopback TCP port backed by src (with a shared writable snapshot) and returns
+// its "127.0.0.1:<port>" address and cleanup function.
+func StartGuestBDTCP(src guestbd.BaseImageSource) (addr string, cleanup func(), err error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, fmt.Errorf("listening NBD TCP socket: %w", err)
+	}
+	srv := guestbd.NewServer(src, guestbd.WithSharedSnapshot())
+	go func() { _ = srv.Serve(ln) }()
+	return ln.Addr().String(), func() {
+		srv.Close()
+		ln.Close()
+	}, nil
+}
+
 // FormatQEMUEarlyExit formats a QEMU exit error with actionable host hints.
 func FormatQEMUEarlyExit(qerr error, stderr string) error {
 	msg := strings.TrimSpace(stderr)

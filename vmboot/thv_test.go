@@ -1,7 +1,7 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-//go:build linux
+//go:build linux || windows
 
 package vmboot
 
@@ -67,6 +67,64 @@ func TestBuildTHVArgsGUI(t *testing.T) {
 	}
 	if got := argValue(ubGUI, "--display"); got != "socket=/tmp/yp.sock,width=1280,height=800" {
 		t.Errorf("default --display = %q, want 1280x800", got)
+	}
+}
+
+func TestBuildTHVArgsWindowsWHPX(t *testing.T) {
+	thvDir := t.TempDir()
+	fwDir := filepath.Join(thvDir, "firmware")
+	if err := os.MkdirAll(fwDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fwDir, "CLOUDHV.fd"), []byte("fw"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	thvBin := filepath.Join(thvDir, "thv.exe")
+
+	// Ubuntu 24.04 amd64 on Windows WHPX must omit pci=off, pass TCP NBD + TCP
+	// net link, and format explicit gui=on and vnc= display specs cleanly.
+	ubSpec := image.Spec{OS: "linux", Distro: "ubuntu", Version: "24.04", Arch: "amd64"}
+	ubProf, ok := ProfileFor(ubSpec)
+	if !ok {
+		t.Fatalf("ProfileFor(%s) not found", ubSpec)
+	}
+	ubImg := &image.Image{Disk: "disk.qcow2", Kernel: "vmlinux"}
+
+	headless := buildTHVArgsForOS("windows", ubSpec, ubImg, ubProf, Options{THVBin: thvBin}, false, BootDirectKernel, "nbd://127.0.0.1:10809", "tcp:127.0.0.1:12345", "ser.log", "")
+	if got := argValue(headless, "--platform"); strings.Contains(got, "pci=off") {
+		t.Errorf("Windows WHPX ubuntu --platform kept pci=off: %q", got)
+	}
+	if got := argValue(headless, "--disk"); got != "path=nbd://127.0.0.1:10809" {
+		t.Errorf("Windows WHPX --disk = %q, want path=nbd://127.0.0.1:10809", got)
+	}
+	if got := argValue(headless, "--net"); got != "tap=tcp:127.0.0.1:12345,mac=02:76:7a:00:00:02" {
+		t.Errorf("Windows WHPX --net = %q", got)
+	}
+
+	gui := buildTHVArgsForOS("windows", ubSpec, ubImg, ubProf, Options{THVBin: thvBin, GUI: true}, false, BootDirectKernel, "nbd://127.0.0.1:10809", "tcp:127.0.0.1:12345", "ser.log", "gui=on")
+	if got := argValue(gui, "--display"); got != "gui=on,width=1280,height=800" {
+		t.Errorf("Windows WHPX GUI --display = %q, want gui=on,width=1280,height=800", got)
+	}
+
+	vnc := buildTHVArgsForOS("windows", ubSpec, ubImg, ubProf, Options{THVBin: thvBin, VNC: "127.0.0.1:5901"}, false, BootDirectKernel, "nbd://127.0.0.1:10809", "tcp:127.0.0.1:12345", "ser.log", "vnc=127.0.0.1:5901")
+	if got := argValue(vnc, "--display"); got != "vnc=127.0.0.1:5901,width=1280,height=800" {
+		t.Errorf("Windows WHPX VNC --display = %q, want vnc=127.0.0.1:5901,width=1280,height=800", got)
+	}
+
+	// FreeBSD 15.2 amd64 on Windows WHPX must boot via UEFI (CLOUDHV.fd) found
+	// in filepath.Dir(THVBin)/firmware instead of BootPVH.
+	fbSpec := image.Spec{OS: "freebsd", Version: "15.2", Arch: "amd64"}
+	fbProf, ok := ProfileFor(fbSpec)
+	if !ok {
+		t.Fatalf("ProfileFor(%s) not found", fbSpec)
+	}
+	fbImg := &image.Image{Disk: "disk.qcow2", Kernel: "kernel"}
+	fbArgs := buildTHVArgsForOS("windows", fbSpec, fbImg, fbProf, Options{THVBin: thvBin}, false, fbProf.THVKVMBoot, "nbd://127.0.0.1:10809", "tcp:127.0.0.1:12345", "ser.log", "")
+	if got := argValue(fbArgs, "--firmware"); got != filepath.Join(fwDir, "CLOUDHV.fd") {
+		t.Errorf("Windows WHPX FreeBSD --firmware = %q, want %q (args: %v)", got, filepath.Join(fwDir, "CLOUDHV.fd"), fbArgs)
+	}
+	if slices.Contains(fbArgs, "--kernel") {
+		t.Errorf("Windows WHPX FreeBSD unexpectedly passed --kernel: %v", fbArgs)
 	}
 }
 

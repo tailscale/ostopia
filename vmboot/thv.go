@@ -1,30 +1,34 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-//go:build linux
+//go:build linux || windows
 
 package vmboot
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/tb/guestbd"
 	"github.com/tailscale/tb/guestnet"
+	"golang.org/x/crypto/ssh"
 )
 
 // BuildTHVArgs constructs the thv command-line arguments for booting img on
-// either thv-kvm (nitro == false) or thv-nitro (nitro == true).
+// either thv-kvm / Windows WHPX (nitro == false) or thv-nitro (nitro == true).
+//
+// nbdSock may be either a bare Unix socket path (prefixed with "nbd+unix://")
+// or an explicit NBD URI such as "nbd://127.0.0.1:10809". displaySock may be
+// either a bare Unix deskipc socket path (prefixed with "socket=") or an
+// explicit thv --display mode fragment such as "vnc=127.0.0.1:5901" or "gui=on".
 func BuildTHVArgs(
 	spec image.Spec,
 	img *image.Image,
@@ -34,7 +38,27 @@ func BuildTHVArgs(
 	bootMode BootMode,
 	nbdSock, tapName, serialLog, displaySock string,
 ) []string {
-	wantGUI := !nitro && (opts.GUI || displaySock != "")
+	return buildTHVArgsForOS(runtime.GOOS, spec, img, prof, opts, nitro, bootMode, nbdSock, tapName, serialLog, displaySock)
+}
+
+func buildTHVArgsForOS(
+	hostOS string,
+	spec image.Spec,
+	img *image.Image,
+	prof Profile,
+	opts Options,
+	nitro bool,
+	bootMode BootMode,
+	nbdSock, tapName, serialLog, displaySock string,
+) []string {
+	isWindows := hostOS == "windows"
+	if isWindows && !nitro && spec.OS == "freebsd" && spec.Arch == "amd64" && bootMode == BootPVH {
+		// FreeBSD's xen_start32 PVH stub hangs early under Hyper-V WHPX, while
+		// UEFI (CLOUDHV.fd) boots cleanly.
+		bootMode = BootUEFI
+	}
+
+	wantGUI := !nitro && (opts.GUI || opts.VNC != "" || displaySock != "")
 	var args []string
 	if nitro {
 		nitroOpt := ""
@@ -66,10 +90,11 @@ func BuildTHVArgs(
 	if !nitro {
 		args = append(args, "--guest-reset-action=exit-vmm")
 		var platformParts []string
-		// GUI mode requires PCI for bochs-display and virtio-input, so omit
-		// pci=off when starting a graphical session, while preserving other
-		// platform flags such as virtio_transitional=on.
-		if prof.THVPlatform != "" && spec.Arch == "amd64" && (!wantGUI || prof.THVPlatform != "pci=off") {
+		// GUI mode requires PCI for bochs-display and virtio-input, and Windows
+		// WHPX hangs on x86_64 virtio-mmio (pci=off), so omit pci=off in both
+		// cases while preserving flags such as virtio_transitional=on.
+		omitPCIOff := wantGUI || isWindows
+		if prof.THVPlatform != "" && spec.Arch == "amd64" && (!omitPCIOff || prof.THVPlatform != "pci=off") {
 			platformParts = append(platformParts, prof.THVPlatform)
 		}
 		if wantGUI {
@@ -87,11 +112,18 @@ func BuildTHVArgs(
 			if h <= 0 {
 				h = 800
 			}
-			args = append(args, "--display", fmt.Sprintf("socket=%s,width=%d,height=%d", displaySock, w, h))
+			dispSpec := displaySock
+			if !strings.Contains(dispSpec, "=") {
+				dispSpec = "socket=" + dispSpec
+			}
+			args = append(args, "--display", fmt.Sprintf("%s,width=%d,height=%d", dispSpec, w, h))
 		}
 	}
 
 	diskArg := "path=nbd+unix://" + nbdSock
+	if strings.HasPrefix(nbdSock, "nbd://") || strings.HasPrefix(nbdSock, "nbd+unix://") {
+		diskArg = "path=" + nbdSock
+	}
 	diskBus := prof.THVDiskBus
 	if diskBus == "" {
 		diskBus = prof.DiskBus
@@ -144,7 +176,7 @@ func BuildTHVArgs(
 			args = append(args, "--cmdline", cmdline)
 		}
 	case BootBIOS:
-		fw := FindFirmware(opts.FirmwareDir, "bios-256k.bin")
+		fw := findFirmwareForTHV(opts.FirmwareDir, opts.THVBin, "bios-256k.bin")
 		if fw == "" {
 			return nil
 		}
@@ -158,7 +190,7 @@ func BuildTHVArgs(
 			if spec.Arch == "arm64" {
 				fwName = "CLOUDHV_EFI.fd"
 			}
-			fw := FindFirmware(opts.FirmwareDir, fwName)
+			fw := findFirmwareForTHV(opts.FirmwareDir, opts.THVBin, fwName)
 			if fw == "" {
 				return nil
 			}
@@ -170,9 +202,20 @@ func BuildTHVArgs(
 
 // FindFirmware searches dir and common host directories for firmware file name.
 func FindFirmware(dir, name string) string {
-	candidates := []string{}
+	return findFirmwareForTHV(dir, "", name)
+}
+
+func findFirmwareForTHV(dir, thvBin, name string) string {
+	var candidates []string
 	if dir != "" {
 		candidates = append(candidates, filepath.Join(dir, name))
+	}
+	if thvBin != "" {
+		thvDir := filepath.Dir(thvBin)
+		candidates = append(candidates,
+			filepath.Join(thvDir, name),
+			filepath.Join(thvDir, "firmware", name),
+		)
 	}
 	home := UserHome()
 	candidates = append(candidates,
@@ -192,33 +235,6 @@ func FindFirmware(dir, name string) string {
 		}
 	}
 	return ""
-}
-
-// CreateEphemeralTAP creates a temporary TAP interface owned by the current
-// user and returns its name along with a cleanup callback that deletes it.
-func CreateEphemeralTAP(ctx context.Context) (name string, cleanup func(), err error) {
-	var rb [4]byte
-	_, _ = rand.Read(rb[:])
-	name = "ost" + hex.EncodeToString(rb[:])[:8]
-
-	uid := strconv.Itoa(os.Getuid())
-	run := func(args ...string) error {
-		if out, err := exec.CommandContext(ctx, "sudo", args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("sudo %v: %w (%s)", args, err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
-	if err := run("ip", "tuntap", "add", "dev", name, "mode", "tap", "user", uid, "vnet_hdr"); err != nil {
-		return "", nil, err
-	}
-	if err := run("ip", "link", "set", name, "up"); err != nil {
-		_ = exec.Command("sudo", "ip", "link", "del", name).Run()
-		return "", nil, err
-	}
-	cleanup = func() {
-		_ = exec.Command("sudo", "ip", "link", "del", name).Run()
-	}
-	return name, cleanup, nil
 }
 
 func bootTHV(
@@ -249,55 +265,22 @@ func bootTHV(
 	if diskSrc == nil {
 		diskSrc = guestbd.FileSource(img.Disk)
 	}
-	nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
-	cleanupBD, err := StartGuestBDUnix(nbdSock, diskSrc)
+	nbdURI, tapSpec, gn, transportCleanups, err := startTHVTransport(bootCtx, tmpDir, diskSrc, logf)
+	cleanups = append(cleanups, transportCleanups...)
 	if err != nil {
 		runCleanups()
 		return nil, err
 	}
-	cleanups = append(cleanups, cleanupBD)
 
-	tapName, cleanupTAP, err := CreateEphemeralTAP(bootCtx)
-	if err != nil {
-		runCleanups()
-		return nil, fmt.Errorf("creating TAP for guestnet: %w", err)
-	}
-	cleanups = append(cleanups, cleanupTAP)
-
-	if os.Getenv(guestnet.BestEffortIsolationEnv) == "" {
-		_ = os.Setenv(guestnet.BestEffortIsolationEnv, "true")
-	}
-	tapLink, err := guestnet.NewTAPLink(tapName)
-	if err != nil {
-		runCleanups()
-		return nil, fmt.Errorf("opening guestnet TAPLink on %s: %w", tapName, err)
-	}
-	gn, err := guestnet.New(guestnet.Config{
-		Link: tapLink,
-		Logf: func(format string, args ...any) {
-			logf("guestnet: "+format, args...)
-		},
-	})
-	if err != nil {
-		tapLink.Close()
-		runCleanups()
-		return nil, fmt.Errorf("starting guestnet: %w", err)
-	}
-	cleanups = append(cleanups, func() { _ = gn.Close() })
-
-	wantGUI := opts.GUI || opts.DisplaySocket != ""
+	wantGUI := opts.GUI || opts.VNC != "" || opts.DisplaySocket != ""
 	if nitro && wantGUI {
 		runCleanups()
 		return nil, fmt.Errorf("thv-nitro does not support --gui; use --backend=thv-kvm or --backend=qemu")
 	}
-	displaySock := ""
-	if wantGUI || (!nitro && spec.OS == "android") {
-		// Android requires a display device (/dev/dri/card0) for SurfaceFlinger
-		// even when booting headless, matching QEMU's always-on virtio-vga.
-		displaySock = opts.DisplaySocket
-		if displaySock == "" {
-			displaySock = filepath.Join(tmpDir, "thv-display.sock")
-		}
+	displaySpec, displaySock, vncReadyAddr, err := resolveTHVDisplay(tmpDir, spec, opts, nitro)
+	if err != nil {
+		runCleanups()
+		return nil, err
 	}
 
 	serialLog := filepath.Join(tmpDir, "serial.log")
@@ -305,7 +288,7 @@ func bootTHV(
 	if nitro {
 		bootMode = prof.THVNitro
 	}
-	args := BuildTHVArgs(spec, img, prof, opts, nitro, bootMode, nbdSock, tapName, serialLog, displaySock)
+	args := BuildTHVArgs(spec, img, prof, opts, nitro, bootMode, nbdURI, tapSpec, serialLog, displaySpec)
 	if args == nil {
 		runCleanups()
 		return nil, fmt.Errorf("missing required firmware or kernel for %s (%s)", spec.ID(), bootMode)
@@ -328,6 +311,10 @@ func bootTHV(
 	if hooks != nil && hooks.OnSerialLog != nil {
 		hooks.OnSerialLog(serialLog)
 	}
+	if vncReadyAddr != "" && hooks != nil && hooks.OnVNCReady != nil {
+		hooks.OnVNCReady(vncReadyAddr)
+	}
+
 	exited := make(chan error, 1)
 	dialCtx, cancelDial := context.WithCancel(bootCtx)
 	defer cancelDial()
@@ -336,9 +323,17 @@ func bootTHV(
 		cancelDial()
 	}()
 
-	sc, bootDur, err := DialSSHReady(dialCtx, start, func(dctx context.Context) (net.Conn, error) {
-		return gn.DialGuest(dctx, 22)
-	}, prof, logf)
+	var (
+		sc      *ssh.Client
+		bootDur time.Duration
+	)
+	if prof.NoSSH {
+		bootDur, err = WaitForSerialReady(dialCtx, start, serialLog, prof.SerialReady)
+	} else {
+		sc, bootDur, err = DialSSHReady(dialCtx, start, func(dctx context.Context) (net.Conn, error) {
+			return gn.DialGuest(dctx, 22)
+		}, prof, logf)
+	}
 	if err != nil {
 		_ = cmd.Process.Kill()
 		<-exited
@@ -346,21 +341,24 @@ func bootTHV(
 		return nil, err
 	}
 
-	// Expose a localhost TCP forwarder to guest :22 so standard ssh/scp/mote
-	// work on thv-kvm and thv-nitro identically to QEMU.
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", wantSSHPort))
-	if err != nil {
-		_ = sc.Close()
-		_ = cmd.Process.Kill()
-		<-exited
-		runCleanups()
-		return nil, fmt.Errorf("listening local SSH forwarder: %w", err)
+	sshPort := 0
+	if !prof.NoSSH {
+		// Expose a localhost TCP forwarder to guest :22 so standard ssh/scp/mote
+		// work on thv-kvm, Windows WHPX, and thv-nitro identically to QEMU.
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", wantSSHPort))
+		if err != nil {
+			_ = sc.Close()
+			_ = cmd.Process.Kill()
+			<-exited
+			runCleanups()
+			return nil, fmt.Errorf("listening local SSH forwarder: %w", err)
+		}
+		sshPort = ln.Addr().(*net.TCPAddr).Port
+		cleanups = append(cleanups, func() { _ = ln.Close() })
+		go serveTCPForward(ln, func(dctx context.Context) (net.Conn, error) {
+			return gn.DialGuest(dctx, 22)
+		})
 	}
-	sshPort := ln.Addr().(*net.TCPAddr).Port
-	cleanups = append(cleanups, func() { _ = ln.Close() })
-	go serveTCPForward(ln, func(dctx context.Context) (net.Conn, error) {
-		return gn.DialGuest(dctx, 22)
-	})
 
 	be := BackendTHVKVM
 	if nitro {
@@ -375,11 +373,16 @@ func bootTHV(
 		SSHClient:     sc,
 		DisplaySocket: displaySock,
 		closeFn: func() error {
-			GracefulPoweroff(sc, prof.PoweroffCmd)
-			_ = sc.Close()
-			select {
-			case <-exited:
-			case <-time.After(10 * time.Second):
+			if sc != nil {
+				GracefulPoweroff(sc, prof.PoweroffCmd)
+				_ = sc.Close()
+				select {
+				case <-exited:
+				case <-time.After(10 * time.Second):
+					_ = cmd.Process.Kill()
+					<-exited
+				}
+			} else {
 				_ = cmd.Process.Kill()
 				<-exited
 			}

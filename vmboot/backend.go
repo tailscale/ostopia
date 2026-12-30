@@ -47,6 +47,8 @@ func ParseBackend(s string) (Backend, error) {
 	switch b {
 	case BackendQEMU, BackendFirecracker, BackendTHVKVM, BackendTHVNitro, BackendMantsana:
 		return b, nil
+	case "thv", "thv-whpx":
+		return BackendTHVKVM, nil
 	default:
 		return "", fmt.Errorf("unknown backend %q (want qemu, firecracker, thv-kvm, thv-nitro, or mantsana)", s)
 	}
@@ -121,10 +123,23 @@ func (o Options) Normalized() Options {
 	}
 	if o.THVBin == "" {
 		home := UserHome()
-		o.THVBin = FindBin("thv",
-			filepath.Join(home, "thv-bin", "thv"),
-			filepath.Join(home, "src", "thv", "target", "release", "thv"),
-		)
+		if runtime.GOOS == "windows" {
+			var cands []string
+			if exe, err := os.Executable(); err == nil {
+				cands = append(cands, filepath.Join(filepath.Dir(exe), "thv.exe"))
+			}
+			cands = append(cands,
+				filepath.Join(home, "thv-bin", "thv.exe"),
+				filepath.Join(home, "src", "thv", "target", "x86_64-pc-windows-gnu", "release", "thv.exe"),
+				`C:\thvtest\thv.exe`,
+			)
+			o.THVBin = FindBin("thv.exe", cands...)
+		} else {
+			o.THVBin = FindBin("thv",
+				filepath.Join(home, "thv-bin", "thv"),
+				filepath.Join(home, "src", "thv", "target", "release", "thv"),
+			)
+		}
 	}
 	if o.FirecrackerBin == "" {
 		o.FirecrackerBin = FindBin("firecracker", "/usr/local/bin/firecracker")
@@ -142,6 +157,13 @@ func (o Options) Normalized() Options {
 func DetectBackends(opts Options) []Backend {
 	opts = opts.Normalized()
 	var out []Backend
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && opts.THVBin != "" {
+		if FileExists(opts.THVBin) {
+			out = append(out, BackendTHVKVM)
+		} else if _, err := exec.LookPath(opts.THVBin); err == nil {
+			out = append(out, BackendTHVKVM)
+		}
+	}
 	if _, err := exec.LookPath(opts.QEMUBin); err == nil {
 		out = append(out, BackendQEMU)
 	} else if _, err := exec.LookPath(qemu.ResolveBin(qemu.ARM64Binary)); err == nil {
@@ -154,7 +176,7 @@ func DetectBackends(opts Options) []Backend {
 			out = append(out, BackendFirecracker)
 		}
 	}
-	if opts.THVBin != "" {
+	if runtime.GOOS == "linux" && opts.THVBin != "" {
 		if _, err := exec.LookPath(opts.THVBin); err == nil {
 			if hasKVM {
 				out = append(out, BackendTHVKVM)
@@ -177,6 +199,15 @@ func HostPrereqSkip(spec image.Spec, be Backend, opts Options) string {
 	case BackendTHVKVM:
 		if spec.Arch != runtime.GOARCH && !(spec.Arch == "386" && runtime.GOARCH == "amd64") {
 			return fmt.Sprintf("host arch %s cannot KVM-run %s", runtime.GOARCH, spec.Arch)
+		}
+		if runtime.GOOS == "windows" {
+			if runtime.GOARCH != "amd64" {
+				return fmt.Sprintf("thv WHPX requires windows/amd64, not windows/%s", runtime.GOARCH)
+			}
+			if opts.THVBin == "" {
+				return "thv.exe binary not found"
+			}
+			return ""
 		}
 		if !FileExists("/dev/kvm") {
 			return "/dev/kvm not available"

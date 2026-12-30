@@ -23,7 +23,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -75,10 +74,11 @@ func EnsureBins(ctx context.Context, bins []string, logf func(string, ...any)) e
 		return fmt.Errorf("opening %s: %w", lockPath, err)
 	}
 	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	unlock, err := flockExclusive(lockFile)
+	if err != nil {
 		return fmt.Errorf("locking %s: %w", lockPath, err)
 	}
-	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	defer unlock()
 
 	// Re-check after acquiring the lock in case a sibling target installed them.
 	missing = missingBins(bins)
@@ -502,7 +502,7 @@ func prepareInstallPrefix(ctx context.Context, prefix string) error {
 		return err
 	}
 	if st, err := os.Stat(prefix); err == nil {
-		if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) == uid {
+		if isOwnedByUID(st, uid) {
 			return nil
 		}
 	}

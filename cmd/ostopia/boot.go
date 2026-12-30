@@ -181,12 +181,14 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		passHint = "empty password"
 	}
 	fmt.Fprintf(os.Stderr, "==> %s ready on %s in %v%s\n", vm.Spec.ID(), vm.Backend, vm.BootToSSH.Round(10*time.Millisecond), readySuffix)
-	fmt.Fprintf(os.Stderr, "    SSH: ssh -p %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null %s@127.0.0.1 (%s)\n",
-		vm.SSHPort, vm.Profile.SSHUser, passHint)
+	if !vm.Profile.NoSSH {
+		fmt.Fprintf(os.Stderr, "    SSH: ssh -p %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null %s@127.0.0.1 (%s)\n",
+			vm.SSHPort, vm.Profile.SSHUser, passHint)
+	}
 	if vm.DisplaySocket != "" {
 		fmt.Fprintf(os.Stderr, "    Display: unix://%s (yardparty deskipc)\n", vm.DisplaySocket)
 	}
-	if *vnc != "" && vm.Backend == vmboot.BackendQEMU {
+	if *vnc != "" {
 		fmt.Fprintf(os.Stderr, "    VNC: %s\n", *vnc)
 	}
 

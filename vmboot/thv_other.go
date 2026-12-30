@@ -1,7 +1,7 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-//go:build !linux
+//go:build !linux && !windows
 
 package vmboot
 
@@ -14,5 +14,5 @@ import (
 )
 
 func bootTHV(context.Context, image.Spec, *image.Image, guestbd.BaseImageSource, int, *BootHooks, Profile, Options, bool, func(string, ...any)) (*RunningVM, error) {
-	return nil, errors.New("thv backend is only supported on Linux")
+	return nil, errors.New("thv backend is only supported on Linux and Windows")
 }

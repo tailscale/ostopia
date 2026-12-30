@@ -49,6 +49,8 @@ func runWeb(reg *ostopia.Registry, args []string) error {
 		remoteOnly  = fs.Bool("remote", false, "boot directly from GHCR even if a local build exists under --output-root")
 		timeout     = fs.Duration("timeout", 10*time.Minute, "boot-to-SSH timeout per VM")
 		qemuBin     = fs.String("qemu-bin", "", "override qemu-system-* binary path")
+		thvBin      = fs.String("thv-bin", "", "override thv binary path")
+		firmwareDir = fs.String("firmware-dir", "", "directory containing VMM firmware blobs")
 		ociCacheDir = fs.String("oci-cache", "", "local cache directory for lazy OCI disk blocks (default ~/.cache/ostopia-oci)")
 		username    = fs.String("username", "", "optional OCI registry username (for private repos)")
 		password    = fs.String("password", "", "optional OCI registry password/token (for private repos)")
@@ -72,6 +74,8 @@ func runWeb(reg *ostopia.Registry, args []string) error {
 		remoteOnly:  *remoteOnly,
 		timeout:     *timeout,
 		qemuBin:     *qemuBin,
+		thvBin:      *thvBin,
+		firmwareDir: *firmwareDir,
 		ociCacheDir: *ociCacheDir,
 		ociClient:   ociClientFromFlags(*username, *password, false),
 		vms:         make(map[string]*webVM),
@@ -175,7 +179,8 @@ type webVM struct {
 	createdAt  int64
 
 	vncSockDir string
-	vncSock    string
+	vncNetwork string // "unix" or "tcp"
+	vncAddr    string
 
 	bootCtx    context.Context
 	cancelBoot context.CancelFunc
@@ -209,6 +214,8 @@ type webServer struct {
 	remoteOnly  bool
 	timeout     time.Duration
 	qemuBin     string
+	thvBin      string
+	firmwareDir string
 	ociCacheDir string
 	ociClient   *oci.Client
 
@@ -252,6 +259,9 @@ func (s *webServer) handleCatalog(w http.ResponseWriter, r *http.Request) {
 }
 
 func isArchEmulatedOnHost(arch string) bool {
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && (arch == "amd64" || arch == "386") {
+		return false
+	}
 	_, machine, _ := qemu.BootDefaultsForArch(arch)
 	return strings.Contains(machine, "accel=tcg")
 }
@@ -537,14 +547,25 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 	}
 
 	enableGUI := wantGUI && hasDisplay
-	var vncSockDir, vncSock string
+	var vncSockDir, vncNetwork, vncAddr string
 	if enableGUI {
-		dir, err := shortWebTempDir("ostopia-web-vnc-")
-		if err != nil {
-			return nil, fmt.Errorf("creating VNC socket dir: %w", err)
+		if runtime.GOOS == "windows" {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				return nil, fmt.Errorf("allocating VNC TCP port: %w", err)
+			}
+			vncNetwork = "tcp"
+			vncAddr = ln.Addr().String()
+			_ = ln.Close()
+		} else {
+			dir, err := shortWebTempDir("ostopia-web-vnc-")
+			if err != nil {
+				return nil, fmt.Errorf("creating VNC socket dir: %w", err)
+			}
+			vncSockDir = dir
+			vncNetwork = "unix"
+			vncAddr = filepath.Join(dir, "vnc.sock")
 		}
-		vncSockDir = dir
-		vncSock = filepath.Join(dir, "vnc.sock")
 	}
 
 	id := fmt.Sprintf("vm-%d", s.nextID.Add(1))
@@ -560,7 +581,8 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 		hasSerial:  hasSerial,
 		createdAt:  time.Now().UnixMilli(),
 		vncSockDir: vncSockDir,
-		vncSock:    vncSock,
+		vncNetwork: vncNetwork,
+		vncAddr:    vncAddr,
 		vncPass:    vncPass,
 		bootCtx:    bootCtx,
 		cancelBoot: cancelBoot,
@@ -712,21 +734,32 @@ func (s *webServer) runVMLifecycle(vm *webVM, target vmboot.BootTarget, spec ima
 		},
 	}
 
-	backends := []vmboot.Backend{vmboot.BackendQEMU}
-	if spec.OS == "macos" {
+	var backends []vmboot.Backend
+	switch {
+	case spec.OS == "macos":
 		backends = []vmboot.Backend{vmboot.BackendMantsana}
+	case runtime.GOOS == "windows":
+		backends = []vmboot.Backend{vmboot.BackendTHVKVM, vmboot.BackendQEMU}
+	default:
+		backends = []vmboot.Backend{vmboot.BackendQEMU, vmboot.BackendTHVKVM}
 	}
 	opts := vmboot.Options{
 		Backends:    backends,
 		Timeout:     s.timeout,
 		QEMUBin:     s.qemuBin,
+		THVBin:      s.thvBin,
+		FirmwareDir: s.firmwareDir,
 		OCICacheDir: s.ociCacheDir,
 		OCIClient:   s.ociClient,
 		GUI:         vm.gui,
 		LogWriter:   io.Discard,
 	}
-	if vm.vncSock != "" {
-		opts.VNC = "unix:" + vm.vncSock
+	if vm.vncAddr != "" {
+		if vm.vncNetwork == "unix" {
+			opts.VNC = "unix:" + vm.vncAddr
+		} else {
+			opts.VNC = vm.vncAddr
+		}
 	}
 
 	rvm, err := vmboot.Boot(vm.bootCtx, target, opts)
@@ -1016,7 +1049,7 @@ func (s *webServer) serveVMEvents(w http.ResponseWriter, r *http.Request, vm *we
 }
 
 func (s *webServer) serveVMVNC(w http.ResponseWriter, r *http.Request, vm *webVM) {
-	if !vm.gui || vm.vncSock == "" {
+	if !vm.gui || vm.vncAddr == "" {
 		http.Error(w, "VNC is not enabled for this VM", http.StatusBadRequest)
 		return
 	}
@@ -1033,17 +1066,17 @@ func (s *webServer) serveVMVNC(w http.ResponseWriter, r *http.Request, vm *webVM
 			defer ws.Close()
 			ws.PayloadType = websocket.BinaryFrame
 
-			// Wait briefly for QEMU to bind its VNC Unix socket.
+			// Wait briefly for the VMM to bind its VNC listener.
 			var vncConn net.Conn
 			deadline := time.Now().Add(20 * time.Second)
 			for {
-				c, err := net.DialTimeout("unix", vm.vncSock, time.Second)
+				c, err := net.DialTimeout(vm.vncNetwork, vm.vncAddr, time.Second)
 				if err == nil {
 					vncConn = c
 					break
 				}
 				if time.Now().After(deadline) || vm.bootCtx.Err() != nil {
-					log.Printf("web vnc %s: dial %s failed: %v", vm.id, vm.vncSock, err)
+					log.Printf("web vnc %s: dial %s://%s failed: %v", vm.id, vm.vncNetwork, vm.vncAddr, err)
 					return
 				}
 				select {
