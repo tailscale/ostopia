@@ -16,6 +16,7 @@ import (
 	"github.com/tailscale/ostopia/guests/chimera"
 	"github.com/tailscale/ostopia/guests/cloudinit"
 	"github.com/tailscale/ostopia/guests/dragonfly"
+	"github.com/tailscale/ostopia/guests/flatcar"
 	"github.com/tailscale/ostopia/guests/freedos"
 	"github.com/tailscale/ostopia/guests/fuchsia"
 	"github.com/tailscale/ostopia/guests/guix"
@@ -100,6 +101,8 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(void.NewMuslARM64())
 	r.Register(chimera.New())
 	r.Register(chimera.NewARM64())
+	r.Register(flatcar.New())
+	r.Register(flatcar.NewARM64())
 	r.Register(openwrt.New())
 	r.Register(openwrt.NewARM64())
 	r.Register(plan9.New())

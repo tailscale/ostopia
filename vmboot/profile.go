@@ -534,6 +534,8 @@ func linuxProfile(spec image.Spec) Profile {
 		poweroff = "sudo halt"
 	case "amazonlinux":
 		user = "ec2-user"
+	case "flatcar":
+		user = "core"
 	case "openwrt":
 		user = "root"
 		poweroff = "poweroff"
@@ -561,9 +563,9 @@ func linuxProfile(spec image.Spec) Profile {
 	smokeCmds := []string{"uname -a", "df -h /"}
 	nitroOK := false
 	nitroErr := "unverified on Nitro Sandboxes"
-	if (spec.Distro == "rocky" && spec.Version != "8") || spec.Distro == "opensuse" {
-		// Rocky Linux 9/10 and openSUSE Leap 16.1/Tumbleweed Minimal-VM Cloud
-		// images are GPT UEFI images on both amd64 and arm64.
+	if (spec.Distro == "rocky" && spec.Version != "8") || spec.Distro == "opensuse" || spec.Distro == "flatcar" {
+		// Rocky Linux 9/10, openSUSE Leap 16.1/Tumbleweed, and Flatcar
+		// Container Linux images are GPT UEFI images on both amd64 and arm64.
 		qemuBoot = BootUEFI
 	}
 	if spec.Distro == "rocky" && spec.Version == "8" && spec.Arch == "arm64" {

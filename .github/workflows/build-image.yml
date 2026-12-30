@@ -32,6 +32,8 @@ on:
           - linux-debian-desktop-14-arm64
           - linux-fedora-45-amd64
           - linux-fedora-45-arm64
+          - linux-flatcar-rolling-amd64
+          - linux-flatcar-rolling-arm64
           - linux-guix-1.5.0-amd64
           - linux-guix-1.5.0-arm64
           - linux-rocky-8-amd64
