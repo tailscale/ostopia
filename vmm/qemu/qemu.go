@@ -242,6 +242,10 @@ func FindRISCV64Firmware() (code, vars string) {
 	type pair struct{ code, vars string }
 	candidates := []pair{
 		{
+			filepath.Join(InstallDir, "share", "qemu", "edk2-riscv64-code.fd"),
+			filepath.Join(InstallDir, "share", "qemu", "edk2-riscv64-vars.fd"),
+		},
+		{
 			filepath.Join(InstallDir, "share", "qemu", "edk2-riscv-code.fd"),
 			filepath.Join(InstallDir, "share", "qemu", "edk2-riscv-vars.fd"),
 		},
@@ -251,16 +255,25 @@ func FindRISCV64Firmware() (code, vars string) {
 			binPath = realBin
 		}
 		share := filepath.Join(filepath.Dir(binPath), "..", "share", "qemu")
-		candidates = append(candidates, pair{
-			filepath.Join(share, "edk2-riscv-code.fd"),
-			filepath.Join(share, "edk2-riscv-vars.fd"),
-		})
+		candidates = append(candidates,
+			pair{
+				filepath.Join(share, "edk2-riscv64-code.fd"),
+				filepath.Join(share, "edk2-riscv64-vars.fd"),
+			},
+			pair{
+				filepath.Join(share, "edk2-riscv-code.fd"),
+				filepath.Join(share, "edk2-riscv-vars.fd"),
+			},
+		)
 	}
 	candidates = append(candidates,
+		pair{"/opt/homebrew/share/qemu/edk2-riscv64-code.fd", "/opt/homebrew/share/qemu/edk2-riscv64-vars.fd"},
 		pair{"/opt/homebrew/share/qemu/edk2-riscv-code.fd", "/opt/homebrew/share/qemu/edk2-riscv-vars.fd"},
+		pair{"/usr/local/share/qemu/edk2-riscv64-code.fd", "/usr/local/share/qemu/edk2-riscv64-vars.fd"},
 		pair{"/usr/local/share/qemu/edk2-riscv-code.fd", "/usr/local/share/qemu/edk2-riscv-vars.fd"},
 		pair{"/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd", "/usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd"},
 		pair{"/usr/share/edk2/riscv/RISCV_VIRT_CODE.fd", "/usr/share/edk2/riscv/RISCV_VIRT_VARS.fd"},
+		pair{"/usr/share/qemu/edk2-riscv64-code.fd", "/usr/share/qemu/edk2-riscv64-vars.fd"},
 		pair{"/usr/share/qemu/edk2-riscv-code.fd", "/usr/share/qemu/edk2-riscv-vars.fd"},
 	)
 	for _, c := range candidates {
