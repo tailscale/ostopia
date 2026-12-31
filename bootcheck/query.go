@@ -193,15 +193,25 @@ func ExpectedKeys(spec image.Spec, prof vmboot.Profile, recorded []Record, q Que
 			hostOS := "linux"
 			if customHostOS {
 				for _, hos := range q.HostOSes {
-					a := accel
-					if hos == "darwin" {
-						a = "hvf"
-					} else if hos == "windows" {
-						a = "whpx"
-					}
 					ha := hostArch
 					if len(q.HostArches) == 1 {
 						ha = q.HostArches[0]
+					} else if hos == "darwin" {
+						ha = "arm64"
+					} else if hos == "windows" {
+						ha = "amd64"
+					}
+					a := "tcg"
+					native := spec.Arch == ha || (spec.Arch == "386" && ha == "amd64")
+					if native {
+						switch hos {
+						case "darwin":
+							a = "hvf"
+						case "windows":
+							a = "whpx"
+						default:
+							a = "kvm"
+						}
 					}
 					add(Key{VMM: "qemu", Accel: a, HostOS: hos, HostArch: ha, GUI: false})
 					if prof.Desktop {

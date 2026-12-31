@@ -35,6 +35,7 @@ type serveRow struct {
 	BootExtents  string
 	QEMU         serveCell
 	QEMUGUI      serveCell
+	QEMUDarwin   serveCell // macOS HVF (arm64) or TCG (x86/other)
 	THVKVM       serveCell
 	THVKVMGUI    serveCell
 	THVNitro     serveCell
@@ -56,6 +57,7 @@ type servePageData struct {
 	ArchFilter   string
 	OnlyNeedsVal bool
 	ShowDeskOS   bool
+	ShowDarwinQ  bool
 
 	TotalImages  int
 	CellsPass    int
@@ -199,6 +201,7 @@ func buildServePageData(
 			BootExtents:  "-",
 			QEMU:         na,
 			QEMUGUI:      na,
+			QEMUDarwin:   na,
 			THVKVM:       na,
 			THVKVMGUI:    na,
 			THVNitro:     na,
@@ -249,6 +252,9 @@ func buildServePageData(
 				}
 			case e.Key.VMM == "qemu" && e.Key.GUI && e.Key.HostOS == "linux":
 				row.QEMUGUI = mergeServeCell(row.QEMUGUI, sc)
+			case e.Key.VMM == "qemu" && !e.Key.GUI && e.Key.HostOS == "darwin":
+				pd.ShowDarwinQ = true
+				row.QEMUDarwin = mergeServeCell(row.QEMUDarwin, sc)
 			case e.Key.VMM == "thv" && e.Key.Accel == "kvm" && !e.Key.GUI:
 				row.THVKVM = mergeServeCell(row.THVKVM, sc)
 				if e.State == bootcheck.StatePass {
@@ -522,6 +528,7 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
       <th>Boot Extents</th>
       <th class="vcell">QEMU</th>
       <th class="vcell">QEMU GUI</th>
+      {{if .ShowDarwinQ}}<th class="vcell">QEMU macOS</th>{{end}}
       <th class="vcell">thv KVM</th>
       <th class="vcell">thv KVM GUI</th>
       {{if .ShowDeskOS}}<th class="vcell">thv Win/Mac</th>{{end}}
@@ -539,6 +546,7 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
       <td class="num">{{.BootExtents}}</td>
       <td class="vcell"><span class="badge b-{{.QEMU.State}}" title="{{.QEMU.Detail}}">{{.QEMU.Label}}</span></td>
       <td class="vcell"><span class="badge b-{{.QEMUGUI.State}}" title="{{.QEMUGUI.Detail}}">{{.QEMUGUI.Label}}</span></td>
+      {{if $.ShowDarwinQ}}<td class="vcell"><span class="badge b-{{.QEMUDarwin.State}}" title="{{.QEMUDarwin.Detail}}">{{.QEMUDarwin.Label}}</span></td>{{end}}
       <td class="vcell"><span class="badge b-{{.THVKVM.State}}" title="{{.THVKVM.Detail}}">{{.THVKVM.Label}}</span></td>
       <td class="vcell"><span class="badge b-{{.THVKVMGUI.State}}" title="{{.THVKVMGUI.Detail}}">{{.THVKVMGUI.Label}}</span></td>
       {{if $.ShowDeskOS}}<td class="vcell"><span class="badge b-{{.THVDesktopOS.State}}" title="{{.THVDesktopOS.Detail}}">{{.THVDesktopOS.Label}}</span></td>{{end}}
