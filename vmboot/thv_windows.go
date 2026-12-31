@@ -9,27 +9,30 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/tb/guestbd"
 	"github.com/tailscale/tb/guestnet"
 )
 
-func startTHVTransport(
+// StartTHVTransport starts the host-side NBD and guestnet transports for thv.exe
+// on Windows (loopback TCP NBD and TCP-framed Ethernet link).
+func StartTHVTransport(
 	_ context.Context,
 	_ string,
 	diskSrc guestbd.BaseImageSource,
 	logf func(string, ...any),
-) (nbdURI, tapSpec string, gn *guestnet.Net, cleanups []func(), err error) {
+) (nbdURI, tapSpec string, gn *guestnet.Net, extraFiles []*os.File, cleanups []func(), err error) {
 	nbdAddr, cleanupBD, err := StartGuestBDTCP(diskSrc)
 	if err != nil {
-		return "", "", nil, nil, err
+		return "", "", nil, nil, nil, err
 	}
 	cleanups = append(cleanups, cleanupBD)
 
 	link, err := newTCPFrameLink()
 	if err != nil {
-		return "", "", nil, cleanups, err
+		return "", "", nil, nil, cleanups, err
 	}
 	gn, err = guestnet.New(guestnet.Config{
 		Link: link,
@@ -39,13 +42,14 @@ func startTHVTransport(
 	})
 	if err != nil {
 		_ = link.Close()
-		return "", "", nil, cleanups, fmt.Errorf("starting guestnet: %w", err)
+		return "", "", nil, nil, cleanups, fmt.Errorf("starting guestnet: %w", err)
 	}
 	cleanups = append(cleanups, func() { _ = gn.Close() })
-	return "nbd://" + nbdAddr, "tcp:" + link.Addr(), gn, cleanups, nil
+	return "nbd://" + nbdAddr, "tcp:" + link.Addr(), gn, nil, cleanups, nil
 }
 
-func resolveTHVDisplay(_ string, spec image.Spec, opts Options, nitro bool) (displaySpec, displaySocket, vncReadyAddr string, err error) {
+// ResolveTHVDisplay returns the --display spec and socket/VNC paths for thv.exe on Windows.
+func ResolveTHVDisplay(_ string, spec image.Spec, opts Options, nitro bool) (displaySpec, displaySocket, vncReadyAddr string, err error) {
 	if nitro {
 		return "", "", "", nil
 	}

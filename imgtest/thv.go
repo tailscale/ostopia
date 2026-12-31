@@ -1,7 +1,7 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-//go:build linux
+//go:build linux || windows || darwin
 
 package imgtest
 
@@ -18,7 +18,6 @@ import (
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/vmboot"
 	"github.com/tailscale/tb/guestbd"
-	"github.com/tailscale/tb/guestnet"
 )
 
 func runTHV(ctx context.Context, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof vmboot.Profile, opts Options, nitro bool, res *Result, logf func(string, ...any)) error {
@@ -28,9 +27,6 @@ func runTHV(ctx context.Context, img *image.Image, imgDir string, diskSrc guestb
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// Start in-process guestbd NBD server backed by either a lazy OCI disk or
-	// the local read-only disk.qcow2.
-	nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
 	var beRec *bootExtentRecorder
 	bdSrc := diskSrc
 	if bdSrc == nil {
@@ -40,52 +36,24 @@ func runTHV(ctx context.Context, img *image.Image, imgDir string, diskSrc guestb
 			bdSrc = beRec.Source()
 		}
 	}
-	cleanupBD, err := vmboot.StartGuestBDUnix(nbdSock, bdSrc)
+
+	nbdURI, tapSpec, gn, extraFiles, transportCleanups, err := vmboot.StartTHVTransport(ctx, tmpDir, bdSrc, logf)
+	defer func() {
+		for i := len(transportCleanups) - 1; i >= 0; i-- {
+			transportCleanups[i]()
+		}
+	}()
 	if err != nil {
 		return err
 	}
-	defer cleanupBD()
-
-	// Create an ephemeral TAP device for guestnet.
-	tapName, cleanupTAP, err := vmboot.CreateEphemeralTAP(ctx)
-	if err != nil {
-		return fmt.Errorf("creating TAP for guestnet: %w", err)
-	}
-	defer cleanupTAP()
-
-	// Allow best-effort isolation in dev/test environments whose kernel lacks
-	// clsact/matchall tc filters.
-	if os.Getenv(guestnet.BestEffortIsolationEnv) == "" {
-		_ = os.Setenv(guestnet.BestEffortIsolationEnv, "true")
-	}
-	tapLink, err := guestnet.NewTAPLink(tapName)
-	if err != nil {
-		return fmt.Errorf("opening guestnet TAPLink on %s: %w", tapName, err)
-	}
-	gn, err := guestnet.New(guestnet.Config{
-		Link: tapLink,
-		Logf: func(format string, args ...any) {
-			logf("guestnet: "+format, args...)
-		},
-	})
-	if err != nil {
-		tapLink.Close()
-		return fmt.Errorf("starting guestnet: %w", err)
-	}
-	defer gn.Close()
 
 	wantGUI := opts.GUI || opts.DisplaySocket != ""
 	if nitro && wantGUI {
 		return fmt.Errorf("thv-nitro does not support --gui; use --backend=thv-kvm or --backend=qemu")
 	}
-	displaySock := ""
-	if wantGUI || (!nitro && res.Spec.OS == "android") {
-		// Android requires a display device (/dev/dri/card0) for SurfaceFlinger
-		// even when booting headless, matching QEMU's always-on virtio-vga.
-		displaySock = opts.DisplaySocket
-		if displaySock == "" {
-			displaySock = filepath.Join(tmpDir, "thv-display.sock")
-		}
+	displaySpec, _, _, err := vmboot.ResolveTHVDisplay(tmpDir, res.Spec, opts.Options, nitro)
+	if err != nil {
+		return err
 	}
 
 	serialLog := filepath.Join(tmpDir, "serial.log")
@@ -94,13 +62,16 @@ func runTHV(ctx context.Context, img *image.Image, imgDir string, diskSrc guestb
 		bootMode = prof.THVNitro
 	}
 
-	args := vmboot.BuildTHVArgs(res.Spec, img, prof, opts.Options, nitro, bootMode, nbdSock, tapName, serialLog, displaySock)
+	args := vmboot.BuildTHVArgs(res.Spec, img, prof, opts.Options, nitro, bootMode, nbdURI, tapSpec, serialLog, displaySpec)
 	if args == nil {
 		return fmt.Errorf("missing required firmware or kernel for %s (%s)", res.ImageID, bootMode)
 	}
 	logf("running: %s %s", opts.THVBin, strings.Join(args, " "))
 
 	cmd := exec.CommandContext(ctx, opts.THVBin, args...)
+	if len(extraFiles) > 0 {
+		cmd.ExtraFiles = extraFiles
+	}
 	var vmmLog *os.File
 	vmmLogPath := filepath.Join(tmpDir, "thv.log")
 	if f, err := os.Create(vmmLogPath); err == nil {

@@ -1,7 +1,7 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package vmboot
 
@@ -265,7 +265,7 @@ func bootTHV(
 	if diskSrc == nil {
 		diskSrc = guestbd.FileSource(img.Disk)
 	}
-	nbdURI, tapSpec, gn, transportCleanups, err := startTHVTransport(bootCtx, tmpDir, diskSrc, logf)
+	nbdURI, tapSpec, gn, extraFiles, transportCleanups, err := StartTHVTransport(bootCtx, tmpDir, diskSrc, logf)
 	cleanups = append(cleanups, transportCleanups...)
 	if err != nil {
 		runCleanups()
@@ -277,7 +277,7 @@ func bootTHV(
 		runCleanups()
 		return nil, fmt.Errorf("thv-nitro does not support --gui; use --backend=thv-kvm or --backend=qemu")
 	}
-	displaySpec, displaySock, vncReadyAddr, err := resolveTHVDisplay(tmpDir, spec, opts, nitro)
+	displaySpec, displaySock, vncReadyAddr, err := ResolveTHVDisplay(tmpDir, spec, opts, nitro)
 	if err != nil {
 		runCleanups()
 		return nil, err
@@ -296,6 +296,9 @@ func bootTHV(
 	logf("running: %s %s", opts.THVBin, strings.Join(args, " "))
 
 	cmd := exec.Command(opts.THVBin, args...)
+	if len(extraFiles) > 0 {
+		cmd.ExtraFiles = extraFiles
+	}
 	vmmLogPath := filepath.Join(tmpDir, "thv.log")
 	if f, err := os.Create(vmmLogPath); err == nil {
 		cmd.Stdout = f

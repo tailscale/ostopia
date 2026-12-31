@@ -187,6 +187,13 @@ func DetectBackends(opts Options) []Backend {
 		}
 	}
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		if opts.THVBin != "" {
+			if FileExists(opts.THVBin) {
+				out = append(out, BackendTHVKVM)
+			} else if _, err := exec.LookPath(opts.THVBin); err == nil {
+				out = append(out, BackendTHVKVM)
+			}
+		}
 		out = append(out, BackendMantsana)
 	}
 	return out
@@ -206,6 +213,15 @@ func HostPrereqSkip(spec image.Spec, be Backend, opts Options) string {
 			}
 			if opts.THVBin == "" {
 				return "thv.exe binary not found"
+			}
+			return ""
+		}
+		if runtime.GOOS == "darwin" {
+			if runtime.GOARCH != "arm64" {
+				return fmt.Sprintf("thv HVF requires darwin/arm64, not darwin/%s", runtime.GOARCH)
+			}
+			if opts.THVBin == "" {
+				return "thv binary not found"
 			}
 			return ""
 		}

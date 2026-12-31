@@ -48,22 +48,24 @@ func CreateEphemeralTAP(ctx context.Context) (name string, cleanup func(), err e
 	return name, cleanup, nil
 }
 
-func startTHVTransport(
+// StartTHVTransport starts the host-side NBD and guestnet transports for thv on
+// Linux (Unix socket NBD and ephemeral TAP device).
+func StartTHVTransport(
 	ctx context.Context,
 	tmpDir string,
 	diskSrc guestbd.BaseImageSource,
 	logf func(string, ...any),
-) (nbdURI, tapSpec string, gn *guestnet.Net, cleanups []func(), err error) {
+) (nbdURI, tapSpec string, gn *guestnet.Net, extraFiles []*os.File, cleanups []func(), err error) {
 	nbdSock := filepath.Join(tmpDir, "hd0-nbd.sock")
 	cleanupBD, err := StartGuestBDUnix(nbdSock, diskSrc)
 	if err != nil {
-		return "", "", nil, nil, err
+		return "", "", nil, nil, nil, err
 	}
 	cleanups = append(cleanups, cleanupBD)
 
 	tapName, cleanupTAP, err := CreateEphemeralTAP(ctx)
 	if err != nil {
-		return "", "", nil, cleanups, fmt.Errorf("creating TAP for guestnet: %w", err)
+		return "", "", nil, nil, cleanups, fmt.Errorf("creating TAP for guestnet: %w", err)
 	}
 	cleanups = append(cleanups, cleanupTAP)
 
@@ -72,7 +74,7 @@ func startTHVTransport(
 	}
 	tapLink, err := guestnet.NewTAPLink(tapName)
 	if err != nil {
-		return "", "", nil, cleanups, fmt.Errorf("opening guestnet TAPLink on %s: %w", tapName, err)
+		return "", "", nil, nil, cleanups, fmt.Errorf("opening guestnet TAPLink on %s: %w", tapName, err)
 	}
 	gn, err = guestnet.New(guestnet.Config{
 		Link: tapLink,
@@ -82,13 +84,14 @@ func startTHVTransport(
 	})
 	if err != nil {
 		tapLink.Close()
-		return "", "", nil, cleanups, fmt.Errorf("starting guestnet: %w", err)
+		return "", "", nil, nil, cleanups, fmt.Errorf("starting guestnet: %w", err)
 	}
 	cleanups = append(cleanups, func() { _ = gn.Close() })
-	return nbdSock, tapName, gn, cleanups, nil
+	return nbdSock, tapName, gn, nil, cleanups, nil
 }
 
-func resolveTHVDisplay(tmpDir string, spec image.Spec, opts Options, nitro bool) (displaySpec, displaySocket, vncReadyAddr string, err error) {
+// ResolveTHVDisplay returns the --display spec and socket/VNC paths for thv on Linux.
+func ResolveTHVDisplay(tmpDir string, spec image.Spec, opts Options, nitro bool) (displaySpec, displaySocket, vncReadyAddr string, err error) {
 	if nitro {
 		return "", "", "", nil
 	}
