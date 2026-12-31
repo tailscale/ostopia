@@ -31,15 +31,17 @@ type serveRow struct {
 	OS           string
 	Desc         string
 	Public       bool
-	DiskSize     string
-	BootExtents  string
+	DiskSize       string
+	BootExtents    string
+	BootExtentsSub string
 	QEMU         serveCell
 	QEMUGUI      serveCell
 	QEMUDarwin   serveCell // macOS HVF (arm64) or TCG (x86/other)
 	THVKVM       serveCell
 	THVKVMGUI    serveCell
+	THVWin       serveCell // Windows WHPX
+	THVMac       serveCell // macOS HVF
 	THVNitro     serveCell
-	THVDesktopOS serveCell // Windows WHPX / macOS HVF if recorded
 	Other        serveCell // firecracker / mantsana if supported or recorded
 	LatestVMM    string
 	LatestHost   string
@@ -56,7 +58,8 @@ type servePageData struct {
 	OSFilter     string
 	ArchFilter   string
 	OnlyNeedsVal bool
-	ShowDeskOS   bool
+	ShowTHVWin   bool
+	ShowTHVMac   bool
 	ShowDarwinQ  bool
 
 	TotalImages  int
@@ -199,14 +202,15 @@ func buildServePageData(
 			Public:       bootcheck.IsPublicGHCR(spec),
 			DiskSize:     "-",
 			BootExtents:  "-",
-			QEMU:         na,
-			QEMUGUI:      na,
-			QEMUDarwin:   na,
-			THVKVM:       na,
-			THVKVMGUI:    na,
-			THVNitro:     na,
-			THVDesktopOS: na,
-			Other:        na,
+			QEMU:        na,
+			QEMUGUI:     na,
+			QEMUDarwin:  na,
+			THVKVM:      na,
+			THVKVMGUI:   na,
+			THVWin:      na,
+			THVMac:      na,
+			THVNitro:    na,
+			Other:       na,
 		}
 
 		var diskBytes, extBytes, extArchBytes int64
@@ -267,9 +271,12 @@ func buildServePageData(
 				if e.State == bootcheck.StatePass {
 					pd.THVNitroPass++
 				}
-			case e.Key.VMM == "thv" && (e.Key.Accel == "whpx" || e.Key.Accel == "hvf"):
-				pd.ShowDeskOS = true
-				row.THVDesktopOS = mergeServeCell(row.THVDesktopOS, sc)
+			case e.Key.VMM == "thv" && e.Key.Accel == "whpx":
+				pd.ShowTHVWin = true
+				row.THVWin = mergeServeCell(row.THVWin, sc)
+			case e.Key.VMM == "thv" && e.Key.Accel == "hvf":
+				pd.ShowTHVMac = true
+				row.THVMac = mergeServeCell(row.THVMac, sc)
 			case e.Key.VMM == "firecracker" || e.Key.VMM == "mantsana":
 				row.Other = mergeServeCell(row.Other, sc)
 			}
@@ -283,7 +290,8 @@ func buildServePageData(
 			row.DiskSize = bootcheck.FormatBytes(diskBytes)
 		}
 		if extBytes > 0 && extArchBytes > 0 {
-			row.BootExtents = fmt.Sprintf("%s (%s zst)", bootcheck.FormatBytes(extBytes), bootcheck.FormatBytes(extArchBytes))
+			row.BootExtents = bootcheck.FormatBytes(extBytes)
+			row.BootExtentsSub = "(" + bootcheck.FormatBytes(extArchBytes) + " zst)"
 		} else if extBytes > 0 {
 			row.BootExtents = bootcheck.FormatBytes(extBytes)
 		} else if extArchBytes > 0 {
@@ -300,7 +308,10 @@ func buildServePageData(
 		if onlyNeedsVal && !needsVal {
 			continue
 		}
-		if row.QEMU.State == "fail" || row.THVKVM.State == "fail" || row.THVNitro.State == "fail" {
+		if row.QEMU.State == "fail" || row.QEMUGUI.State == "fail" || row.QEMUDarwin.State == "fail" ||
+			row.THVKVM.State == "fail" || row.THVKVMGUI.State == "fail" ||
+			row.THVWin.State == "fail" || row.THVMac.State == "fail" ||
+			row.THVNitro.State == "fail" || row.Other.State == "fail" {
 			row.RowClass = "row-fail"
 		}
 		pd.Rows = append(pd.Rows, row)
@@ -474,8 +485,10 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
   }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; }
   .desc { color: #777; font-size: 0.78rem; }
+  th.vcell { text-align: center; line-height: 1.25; }
   td.vcell { text-align: center; white-space: nowrap; min-width: 72px; }
-  td.num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.79rem; white-space: nowrap; }
+  td.num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.79rem; white-space: nowrap; line-height: 1.3; }
+  .ext-sub { color: #777; font-size: 0.74rem; }
   .badge {
     display: inline-block;
     padding: 2px 7px;
@@ -525,14 +538,15 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
       <th>Image</th>
       <th>Arch</th>
       <th>Disk</th>
-      <th>Boot Extents</th>
-      <th class="vcell">QEMU</th>
-      <th class="vcell">QEMU GUI</th>
-      {{if .ShowDarwinQ}}<th class="vcell">QEMU macOS</th>{{end}}
-      <th class="vcell">thv KVM</th>
-      <th class="vcell">thv KVM GUI</th>
-      {{if .ShowDeskOS}}<th class="vcell">thv Win/Mac</th>{{end}}
-      <th class="vcell">thv Nitro</th>
+      <th>Boot<br>Extents</th>
+      <th class="vcell">QEMU<br>Linux</th>
+      <th class="vcell">QEMU<br>Linux GUI</th>
+      {{if .ShowDarwinQ}}<th class="vcell">QEMU<br>macOS</th>{{end}}
+      <th class="vcell">thv<br>Linux</th>
+      <th class="vcell">thv<br>Linux GUI</th>
+      {{if .ShowTHVWin}}<th class="vcell">thv<br>Windows</th>{{end}}
+      {{if .ShowTHVMac}}<th class="vcell">thv<br>macOS</th>{{end}}
+      <th class="vcell">thv<br>Nitro</th>
       <th class="vcell">Other</th>
       <th>Latest Provenance</th>
     </tr>
@@ -543,13 +557,14 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
       <td><code>{{.ID}}</code><div class="desc">{{.Desc}}</div></td>
       <td><code>{{.Arch}}</code></td>
       <td class="num">{{.DiskSize}}</td>
-      <td class="num">{{.BootExtents}}</td>
+      <td class="num">{{.BootExtents}}{{if .BootExtentsSub}}<br><span class="ext-sub">{{.BootExtentsSub}}</span>{{end}}</td>
       <td class="vcell"><span class="badge b-{{.QEMU.State}}" title="{{.QEMU.Detail}}">{{.QEMU.Label}}</span></td>
       <td class="vcell"><span class="badge b-{{.QEMUGUI.State}}" title="{{.QEMUGUI.Detail}}">{{.QEMUGUI.Label}}</span></td>
       {{if $.ShowDarwinQ}}<td class="vcell"><span class="badge b-{{.QEMUDarwin.State}}" title="{{.QEMUDarwin.Detail}}">{{.QEMUDarwin.Label}}</span></td>{{end}}
       <td class="vcell"><span class="badge b-{{.THVKVM.State}}" title="{{.THVKVM.Detail}}">{{.THVKVM.Label}}</span></td>
       <td class="vcell"><span class="badge b-{{.THVKVMGUI.State}}" title="{{.THVKVMGUI.Detail}}">{{.THVKVMGUI.Label}}</span></td>
-      {{if $.ShowDeskOS}}<td class="vcell"><span class="badge b-{{.THVDesktopOS.State}}" title="{{.THVDesktopOS.Detail}}">{{.THVDesktopOS.Label}}</span></td>{{end}}
+      {{if $.ShowTHVWin}}<td class="vcell"><span class="badge b-{{.THVWin.State}}" title="{{.THVWin.Detail}}">{{.THVWin.Label}}</span></td>{{end}}
+      {{if $.ShowTHVMac}}<td class="vcell"><span class="badge b-{{.THVMac.State}}" title="{{.THVMac.Detail}}">{{.THVMac.Label}}</span></td>{{end}}
       <td class="vcell"><span class="badge b-{{.THVNitro.State}}" title="{{.THVNitro.Detail}}">{{.THVNitro.Label}}</span></td>
       <td class="vcell"><span class="badge b-{{.Other.State}}" title="{{.Other.Detail}}">{{.Other.Label}}</span></td>
       <td class="prov">{{if .LatestVMM}}<code>{{.LatestVMM}}</code> &middot; {{.LatestHost}} &middot; {{.LatestTested}}{{else}}-{{end}}</td>
