@@ -119,6 +119,8 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(nuttx.New())
 	r.Register(aix.NewWithOptions(o.AIX))
 	r.Register(android.New())
+	r.Register(android.NewAOSP81())
+	r.Register(android.NewAOSP81ARM64())
 	r.Register(android.NewAOSP14())
 	r.Register(android.NewAOSP14ARM64())
 	r.Register(android.NewAOSP15())

@@ -313,6 +313,26 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			if spec.Arch == "arm64" {
 				console = "ttyAMA0"
 			}
+			if spec.Version == "8.1" {
+				return Profile{
+					SSHUser:      "android",
+					SSHPassword:  "admin",
+					PoweroffCmd:  "reboot -p",
+					RAMMB:        2048,
+					CPUs:         2,
+					SmokeCmds:    []string{"uname -a", "getprop ro.build.version.release"},
+					Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+					QEMUBoot:     BootDirectKernel,
+					THVKVMBoot:   BootDirectKernel,
+					THVNitro:     BootDirectKernel,
+					DiskBus:      DiskVirtioBlk,
+					NICModel:     NICVirtioNet,
+					KernelArgs:   "console=" + console + ",115200 androidboot.console=" + console + " androidboot.hardware=ranchu androidboot.selinux=permissive rdinit=/preinit audit=0 panic=-1",
+					NitroGPU:     true,
+					Desktop:      true,
+					NitroSandbox: true,
+				}, true
+			}
 			return Profile{
 				SSHUser:      "android",
 				SSHPassword:  "admin",

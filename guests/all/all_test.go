@@ -17,6 +17,8 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 	r := NewRegistry(nil)
 	wantIDs := []string{
 		"aix-7.3-ppc64",
+		"android-aosp-8.1-amd64",
+		"android-aosp-8.1-arm64",
 		"android-aosp-14-amd64",
 		"android-aosp-14-arm64",
 		"android-aosp-15-amd64",
@@ -207,6 +209,8 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"serenity":                 "serenity-rolling-amd64",
 		"fuchsia":                  "fuchsia-34-amd64",
 		"fuchsia-arm64":            "fuchsia-34-arm64",
+		"android-8.1":              "android-aosp-8.1-amd64",
+		"android-8.1-arm64":        "android-aosp-8.1-arm64",
 		"android-14":               "android-aosp-14-amd64",
 		"android-14-arm64":         "android-aosp-14-arm64",
 		"android-15":               "android-aosp-15-amd64",
