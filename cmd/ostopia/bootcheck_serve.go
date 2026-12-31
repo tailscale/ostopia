@@ -26,27 +26,27 @@ type serveCell struct {
 }
 
 type serveRow struct {
-	ID           string
-	Arch         string
-	OS           string
-	Desc         string
-	Public       bool
+	ID             string
+	Arch           string
+	OS             string
+	Desc           string
+	Public         bool
 	DiskSize       string
 	BootExtents    string
 	BootExtentsSub string
-	QEMU         serveCell
-	QEMUGUI      serveCell
-	QEMUDarwin   serveCell // macOS HVF (arm64) or TCG (x86/other)
-	THVKVM       serveCell
-	THVKVMGUI    serveCell
-	THVWin       serveCell // Windows WHPX
-	THVMac       serveCell // macOS HVF
-	THVNitro     serveCell
-	Other        serveCell // firecracker / mantsana if supported or recorded
-	LatestVMM    string
-	LatestHost   string
-	LatestTested string
-	RowClass     string
+	QEMU           serveCell
+	QEMUGUI        serveCell
+	QEMUDarwin     serveCell // macOS HVF (arm64) or TCG (x86/other)
+	THVKVM         serveCell
+	THVKVMGUI      serveCell
+	THVWin         serveCell // Windows WHPX
+	THVMac         serveCell // macOS HVF
+	THVNitro       serveCell
+	Other          serveCell // firecracker / mantsana if supported or recorded
+	LatestVMM      string
+	LatestHost     string
+	LatestTested   string
+	RowClass       string
 }
 
 type servePageData struct {
@@ -195,22 +195,21 @@ func buildServePageData(
 
 		na := serveCell{State: "na", Label: "n/a", Detail: "Not applicable for this image"}
 		row := serveRow{
-			ID:           id,
-			Arch:         spec.Arch,
-			OS:           spec.OS,
-			Desc:         b.Desc(),
-			Public:       bootcheck.IsPublicGHCR(spec),
-			DiskSize:     "-",
-			BootExtents:  "-",
-			QEMU:        na,
-			QEMUGUI:     na,
-			QEMUDarwin:  na,
-			THVKVM:      na,
-			THVKVMGUI:   na,
-			THVWin:      na,
-			THVMac:      na,
-			THVNitro:    na,
-			Other:       na,
+			ID:         id,
+			Arch:       spec.Arch,
+			OS:         spec.OS,
+			Desc:       b.Desc(),
+			Public:     bootcheck.IsPublicGHCR(spec),
+			DiskSize:   "-",
+			QEMU:       na,
+			QEMUGUI:    na,
+			QEMUDarwin: na,
+			THVKVM:     na,
+			THVKVMGUI:  na,
+			THVWin:     na,
+			THVMac:     na,
+			THVNitro:   na,
+			Other:      na,
 		}
 
 		var diskBytes, extBytes, extArchBytes int64
@@ -290,12 +289,12 @@ func buildServePageData(
 			row.DiskSize = bootcheck.FormatBytes(diskBytes)
 		}
 		if extBytes > 0 && extArchBytes > 0 {
-			row.BootExtents = bootcheck.FormatBytes(extBytes)
+			row.BootExtents = bootcheck.FormatBytes(extBytes) + " to boot"
 			row.BootExtentsSub = "(" + bootcheck.FormatBytes(extArchBytes) + " zst)"
 		} else if extBytes > 0 {
-			row.BootExtents = bootcheck.FormatBytes(extBytes)
+			row.BootExtents = bootcheck.FormatBytes(extBytes) + " to boot"
 		} else if extArchBytes > 0 {
-			row.BootExtents = bootcheck.FormatBytes(extArchBytes) + " zst"
+			row.BootExtentsSub = "(" + bootcheck.FormatBytes(extArchBytes) + " zst)"
 		}
 		if latestRec != nil {
 			row.LatestVMM = latestRec.VMM + " " + latestRec.VMMVersion
@@ -537,8 +536,7 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
     <tr>
       <th>Image</th>
       <th>Arch</th>
-      <th>Disk</th>
-      <th>Boot<br>Extents</th>
+      <th>Disk /<br>boot extents</th>
       <th class="vcell">QEMU<br>Linux</th>
       <th class="vcell">QEMU<br>Linux GUI</th>
       {{if .ShowDarwinQ}}<th class="vcell">QEMU<br>macOS</th>{{end}}
@@ -556,8 +554,7 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
     <tr class="{{.RowClass}}">
       <td><code>{{.ID}}</code><div class="desc">{{.Desc}}</div></td>
       <td><code>{{.Arch}}</code></td>
-      <td class="num">{{.DiskSize}}</td>
-      <td class="num">{{.BootExtents}}{{if .BootExtentsSub}}<br><span class="ext-sub">{{.BootExtentsSub}}</span>{{end}}</td>
+      <td class="num">{{.DiskSize}}{{if .BootExtents}}<br><span class="ext-sub">{{.BootExtents}}</span>{{end}}{{if .BootExtentsSub}}<br><span class="ext-sub">{{.BootExtentsSub}}</span>{{end}}</td>
       <td class="vcell"><span class="badge b-{{.QEMU.State}}" title="{{.QEMU.Detail}}">{{.QEMU.Label}}</span></td>
       <td class="vcell"><span class="badge b-{{.QEMUGUI.State}}" title="{{.QEMUGUI.Detail}}">{{.QEMUGUI.Label}}</span></td>
       {{if $.ShowDarwinQ}}<td class="vcell"><span class="badge b-{{.QEMUDarwin.State}}" title="{{.QEMUDarwin.Detail}}">{{.QEMUDarwin.Label}}</span></td>{{end}}
