@@ -462,7 +462,7 @@ func runBootcheckRun(reg *ostopia.Registry, args []string) error {
 	registerBootcheckQueryFlags(fs, &qf)
 	var (
 		fromGHCR       = fs.Bool("from-ghcr", true, "boot public images directly from ghcr.io OCI refs")
-		channel        = fs.String("channel", string(image.ChannelStable), "image channel: stable or unstable")
+		channel        = fs.String("channel", "auto", "image channel: auto (try stable then unstable), stable, or unstable")
 		repoPrefix     = fs.String("repo-prefix", oci.DefaultRepoPrefix, "OCI repository prefix for --from-ghcr")
 		outputRoot     = fs.String("output-root", "", "local built images directory (used when --from-ghcr=false)")
 		timeout        = fs.Duration("timeout", 3*time.Minute, "per-backend boot and smoke test timeout")
@@ -550,14 +550,27 @@ func runBootcheckRun(reg *ostopia.Registry, args []string) error {
 			err error
 		)
 		if *fromGHCR && bootcheck.IsPublicGHCR(e.Spec) {
-			refs, rerr := oci.RefsForSpec(*repoPrefix, e.Spec, "", image.Channel(*channel))
-			if rerr != nil {
-				fmt.Fprintf(os.Stderr, "skip %s: %v\n", e.ImageID, rerr)
-				continue
+			chans := []image.Channel{image.Channel(*channel)}
+			if *channel == "auto" {
+				chans = []image.Channel{image.ChannelStable, image.ChannelUnstable}
 			}
-			res, err = imgtest.RunOCI(ctx, refs.Arch.String(), opts)
+			for i, ch := range chans {
+				refs, rerr := oci.RefsForSpec(*repoPrefix, e.Spec, "", ch)
+				if rerr != nil {
+					err = rerr
+					break
+				}
+				res, err = imgtest.RunOCI(ctx, refs.Arch.String(), opts)
+				if err == nil || i == len(chans)-1 || !strings.Contains(err.Error(), "not found") {
+					break
+				}
+			}
 		} else {
-			img, rerr := image.ResolveVersion(outRoot, e.Spec, image.Version(*channel))
+			ver := image.Version(*channel)
+			if *channel == "auto" {
+				ver = image.VersionStable
+			}
+			img, rerr := image.ResolveVersion(outRoot, e.Spec, ver)
 			if rerr != nil {
 				fmt.Fprintf(os.Stderr, "skip %s: %v\n", e.ImageID, rerr)
 				continue

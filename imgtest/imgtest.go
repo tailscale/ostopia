@@ -82,6 +82,7 @@ type Result struct {
 	VMMDirty                bool           `json:"vmm_dirty,omitzero"`
 	OStopiaCommit           string         `json:"ostopia_commit,omitzero"`
 	ImageRef                string         `json:"image_ref,omitzero"`
+	ImageChannel            string         `json:"image_channel,omitzero"`
 	ImageDigest             string         `json:"image_digest,omitzero"`
 	ImageVersion            string         `json:"image_version,omitzero"`
 	DiskSizeBytes           int64          `json:"disk_size_bytes,omitzero"`

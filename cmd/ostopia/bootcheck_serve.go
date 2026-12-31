@@ -373,7 +373,11 @@ func buildCellTooltip(e bootcheck.CellEval) string {
 			fmt.Fprintf(&b, "Boot extents: %s\n", formatExtentsSummary(r))
 		}
 		if r.ImageVersion != "" {
-			fmt.Fprintf(&b, "Image version: %s\n", r.ImageVersion)
+			if r.ImageChannel != "" {
+				fmt.Fprintf(&b, "Image: %s (%s)\n", r.ImageVersion, r.ImageChannel)
+			} else {
+				fmt.Fprintf(&b, "Image: %s\n", r.ImageVersion)
+			}
 		}
 		if r.ImageDigest != "" {
 			fmt.Fprintf(&b, "Image digest: %s\n", r.ImageDigest)

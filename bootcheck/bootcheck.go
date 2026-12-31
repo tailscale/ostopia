@@ -107,6 +107,7 @@ type Record struct {
 	OStopiaCommit string    `json:"ostopia_commit,omitzero"`
 
 	ImageRef      string `json:"image_ref,omitzero"`
+	ImageChannel  string `json:"image_channel,omitzero"`
 	ImageDigest   string `json:"image_digest,omitzero"`
 	ImageVersion  string `json:"image_version,omitzero"`
 	DiskSizeBytes int64  `json:"disk_size_bytes,omitzero"`
@@ -236,6 +237,7 @@ func FromTestResult(res imgtest.Result) (Record, bool) {
 		VMMDirty:                res.VMMDirty,
 		OStopiaCommit:           res.OStopiaCommit,
 		ImageRef:                res.ImageRef,
+		ImageChannel:            res.ImageChannel,
 		ImageDigest:             res.ImageDigest,
 		ImageVersion:            res.ImageVersion,
 		DiskSizeBytes:           res.DiskSizeBytes,

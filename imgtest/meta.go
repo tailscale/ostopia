@@ -285,12 +285,14 @@ func populateResultMeta(res *Result, spec image.Spec, img *image.Image, imgDir s
 		res.DiskSizeBytes = oimg.DiskSize
 		if oimg.Manifest != nil {
 			res.ImageVersion = oimg.Manifest.Version
+			res.ImageChannel = string(oimg.Manifest.Channel)
 		}
 		if oimg.BootExtents != nil {
 			res.BootExtentsArchiveBytes = oimg.BootExtents.Size
 		}
 	} else if img != nil {
 		res.ImageVersion = img.Manifest.Version
+		res.ImageChannel = string(img.Manifest.Channel)
 		if res.ImageVersion == "" && imgDir != "" {
 			res.ImageVersion = filepath.Base(imgDir)
 		}
