@@ -11,6 +11,7 @@ package reactos
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -45,7 +46,7 @@ const (
 	guestPassword      = "admin"
 	unattendFreeldr    = "[FREELOADER]\r\nDefaultOS=Setup_Debug\r\nTimeOut=0\r\n\r\n[Display]\r\nTitleText=ReactOS Boot Media\r\nMinimalUI=Yes\r\n\r\n[Operating Systems]\r\nSetup_Debug=\"Setup (Debug)\"\r\n\r\n[Setup_Debug]\r\nBootType=ReactOSSetup\r\nOptions=/DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /NOGUIBOOT /SIFOPTIONSOVERRIDE\r\n"
 	installedFreeldr   = "[FREELOADER]\r\nTimeOut=0\r\nDefaultOS=ReactOS\r\n\r\n[Display]\r\nTitleText=ReactOS Boot Manager\r\nMinimalUI=Yes\r\n\r\n[Operating Systems]\r\nReactOS=\"ReactOS\"\r\nReactOS_Debug=\"ReactOS (Debug)\"\r\n\r\n[ReactOS]\r\nBootType=Windows2003\r\nSystemPath=multi(0)disk(0)rdisk(0)partition(1)\\ReactOS\r\nOptions=/FASTDETECT\r\n\r\n[ReactOS_Debug]\r\nBootType=Windows2003\r\nSystemPath=multi(0)disk(0)rdisk(0)partition(1)\\ReactOS\r\nOptions=/DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /SOS\r\n"
-	installedFreeldr32 = "[FREELOADER]\r\nTimeOut=0\r\nDefaultOS=ReactOS\r\n\r\n[Display]\r\nTitleText=ReactOS Boot Manager\r\nMinimalUI=Yes\r\n\r\n[Operating Systems]\r\nReactOS=\"ReactOS\"\r\nReactOS_Debug=\"ReactOS (Debug)\"\r\n\r\n[ReactOS]\r\nBootType=Windows2003\r\nSystemPath=multi(0)disk(0)rdisk(0)partition(1)\\ReactOS\r\nOptions=/FASTDETECT /SOS /HAL=halaacpi.dll /KERNEL=ntoskrnl.exe\r\n\r\n[ReactOS_Debug]\r\nBootType=Windows2003\r\nSystemPath=multi(0)disk(0)rdisk(0)partition(1)\\ReactOS\r\nOptions=/DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /SOS /HAL=halaacpi.dll /KERNEL=ntoskrnl.exe\r\n"
+	installedFreeldr32 = "[FREELOADER]\r\nTimeOut=0\r\nDefaultOS=ReactOS\r\n\r\n[Display]\r\nTitleText=ReactOS Boot Manager\r\nMinimalUI=Yes\r\n\r\n[Operating Systems]\r\nReactOS=\"ReactOS\"\r\nReactOS_Debug=\"ReactOS (Debug)\"\r\n\r\n[ReactOS]\r\nBootType=Windows2003\r\nSystemPath=multi(0)disk(0)rdisk(0)partition(1)\\ReactOS\r\nOptions=/FASTDETECT /NOGUIBOOT /HAL=halaacpi.dll /KERNEL=ntoskrnl.exe\r\n\r\n[ReactOS_Debug]\r\nBootType=Windows2003\r\nSystemPath=multi(0)disk(0)rdisk(0)partition(1)\\ReactOS\r\nOptions=/DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /SOS /NOGUIBOOT /HAL=halaacpi.dll /KERNEL=ntoskrnl.exe\r\n"
 )
 
 var spec = image.Spec{OS: "reactos", Version: reactosVersion, Arch: "386"}
@@ -153,7 +154,8 @@ func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.
 	lfbbvidPath := filepath.Join(viostorDir, "lfbbvid.dll")
 
 	// Build patched ReactOS i386 binaries + 64->32 BOOTX64.EFI chainloader (or reuse cache).
-	patchedDir := cfg.ExtraOr("patched-dir", filepath.Join(cacheDir, "patched-"+reactosGitCommit[:12]))
+	patchSum := sha256.Sum256([]byte(nitroAMD64Patch + "\x00" + uefi64To32C))
+	patchedDir := cfg.ExtraOr("patched-dir", filepath.Join(cacheDir, fmt.Sprintf("patched-%s-%x", reactosGitCommit[:12], patchSum[:4])))
 	if err := ensurePatchedReactOS386(ctx, tc, patchedDir); err != nil {
 		return fmt.Errorf("building patched ReactOS 386 binaries: %w", err)
 	}
@@ -204,6 +206,21 @@ func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.
 	}
 
 	bin, machine, cpu := qemu.BootDefaultsForArch("amd64")
+	s1Timeout := 5 * time.Minute
+	s2Timeout := 5 * time.Minute
+	s3SSHTimeout := 3 * time.Minute
+	if cfg.ExtraOr("tcg", "") == "1" || strings.Contains(machine, "accel=tcg") {
+		machine = "type=pc,accel=tcg"
+		cpu = "qemu64"
+		cpus = "1"
+		s1Timeout = 10 * time.Minute
+		s2Timeout = 10 * time.Minute
+		s3SSHTimeout = 5 * time.Minute
+	} else if strings.Contains(machine, "accel=kvm") {
+		// Avoid Intel-only Skylake-Server-v3 so KVM works on both Intel and
+		// AMD hosts (including GitHub Actions runners).
+		cpu = "host"
+	}
 
 	// Stage 1 runs stock text-mode unattended setup under SeaBIOS+IDE to format
 	// FAT32, populate ReactOS i386 files, and build the initial SYSTEM hive.
@@ -224,7 +241,7 @@ func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.
 		"-serial", "file:" + s1Log,
 		"-display", "none",
 	}
-	if err := runBoundedQEMU(ctx, bin, s1Args, s1Log, 5*time.Minute, tc); err != nil {
+	if err := runBoundedQEMU(ctx, bin, s1Args, s1Log, s1Timeout, tc); err != nil {
 		return fmt.Errorf("Stage 1 setup: %w", err)
 	}
 
@@ -302,7 +319,7 @@ func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.
 		"-serial", "file:" + s2Log,
 		"-display", "none",
 	}
-	if err := runBoundedQEMU(ctx, bin, s2Args, s2Log, 5*time.Minute, tc); err != nil {
+	if err := runBoundedQEMU(ctx, bin, s2Args, s2Log, s2Timeout, tc); err != nil {
 		return fmt.Errorf("Stage 2 setup: %w", err)
 	}
 
@@ -338,7 +355,7 @@ func buildReactOS386(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.
 	if err != nil {
 		return fmt.Errorf("starting Stage 3 verify VM: %w", err)
 	}
-	sc, err := qemubuild.WaitForSSH(ctx, sshPort, guestUser, []ssh.AuthMethod{ssh.Password(guestPassword)}, 3*time.Minute, tc.Logf)
+	sc, err := qemubuild.WaitForSSH(ctx, sshPort, guestUser, []ssh.AuthMethod{ssh.Password(guestPassword)}, s3SSHTimeout, tc.Logf)
 	if err != nil {
 		vm.Kill()
 		return fmt.Errorf("Stage 3 SSH verify: %w", err)

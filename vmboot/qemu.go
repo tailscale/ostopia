@@ -235,10 +235,11 @@ func BuildQEMUArgs(
 		cpu = "neoverse-v1,pauth-impdef=on"
 	}
 	cpus := prof.CPUs
-	if spec.OS == "reactos" && spec.Arch == "amd64" {
+	if spec.OS == "reactos" {
 		if strings.Contains(machine, "accel=tcg") {
-			// Under TCG (e.g. OSTOPIA_QEMU_TCG=1 on nested-KVM CI runners),
-			// use qemu64 and a single vCPU matching ReactOS's UP APIC HAL.
+			// Under TCG (e.g. OSTOPIA_QEMU_TCG=1 on nested-KVM CI runners or
+			// macOS arm64 hosts), use qemu64 and a single vCPU matching
+			// ReactOS's UP APIC HAL (both 386 and amd64 boot under 64-bit OVMF).
 			cpu = "qemu64"
 			cpus = 1
 		} else if strings.Contains(machine, "accel=kvm") {
