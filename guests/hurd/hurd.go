@@ -101,7 +101,7 @@ func (builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		RequiredBins: []string{
 			"debugfs", "e2fsck", "resize2fs",
 			"git", "patch", "autoreconf",
-			"grub-mkstandalone", "mkfs.vfat", "mmd", "mcopy",
+			"docker", "mkfs.vfat", "mmd", "mcopy",
 		},
 		Downloads: []ostopia.DownloadSpec{{
 			Dest:       baseImg,
@@ -1220,11 +1220,7 @@ menuentry 'GNU/Hurd VirtIO 1.0' {
 		return err
 	}
 	efiPath := filepath.Join(tmpDir, "BOOTX64.EFI")
-	if err := tc.Command(ctx, "grub-mkstandalone",
-		"-O", "x86_64-efi",
-		"-o", efiPath,
-		"--modules=part_msdos part_gpt fat ext2 multiboot2 gzio search search_fs_uuid serial terminal normal boot",
-		"boot/grub/grub.cfg="+cfgPath); err != nil {
+	if err := buildHurdGRUB212EFI(ctx, tc, cfgPath, efiPath); err != nil {
 		return err
 	}
 	f, err := os.Create(espPath)
@@ -1246,6 +1242,46 @@ menuentry 'GNU/Hurd VirtIO 1.0' {
 		return err
 	}
 	return tc.Command(ctx, "mcopy", "-i", espPath, efiPath, "::/EFI/BOOT/BOOTX64.EFI")
+}
+
+// buildHurdGRUB212EFI builds a standalone UEFI Multiboot2 BOOTX64.EFI inside a
+// pinned Ubuntu 24.04 (GRUB 2.12) Docker container. Ubuntu 26.04's GRUB 2.14
+// sets IMAGE_DLLCHARACTERISTICS_NX_COMPAT with write-protected PE sections that
+// page-fault inside GRUB's own memdisk loader under EDK2 2025.11 (CLOUDHV.fd
+// and Homebrew edk2-x86_64-code.fd).
+func buildHurdGRUB212EFI(ctx context.Context, tc *buildy.TargetContext, cfgPath, efiPath string) error {
+	const dockerTag = "ostopia-hurd-grub:1"
+	const dockerfile = `FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    grub-efi-amd64-bin grub-common \
+    && rm -rf /var/lib/apt/lists/*
+`
+	dfDir, err := os.MkdirTemp("", "ostopia-hurd-grub-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dfDir)
+	if err := os.WriteFile(filepath.Join(dfDir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
+		return err
+	}
+	if err := tc.Command(ctx, "docker", "build", "-q", "-t", dockerTag, dfDir); err != nil {
+		return fmt.Errorf("building Hurd GRUB 2.12 Docker image: %w", err)
+	}
+	absCfg, err := filepath.Abs(cfgPath)
+	if err != nil {
+		return err
+	}
+	absOutDir, err := filepath.Abs(filepath.Dir(efiPath))
+	if err != nil {
+		return err
+	}
+	outName := filepath.Base(efiPath)
+	cmd := fmt.Sprintf("grub-mkstandalone -O x86_64-efi -o /out/%s --modules='part_msdos part_gpt fat ext2 multiboot2 gzio search search_fs_uuid serial terminal normal boot' boot/grub/grub.cfg=/in/grub.cfg && chmod 644 /out/%s", outName, outName)
+	return tc.Command(ctx, "docker", "run", "--rm",
+		"-v", absCfg+":/in/grub.cfg:ro",
+		"-v", absOutDir+":/out",
+		dockerTag, "bash", "-c", cmd)
 }
 
 var ext2UUIDRE = regexp.MustCompile(`(?m)^Filesystem UUID:\s+([0-9a-fA-F-]+)\s*$`)

@@ -38,6 +38,31 @@ index 0097711..19ef21c 100644
      Status = GlobalSystemTable->BootServices->AllocatePool(EfiLoaderData,
                                                             FreeldrMemMapSize,
                                                             (void**)&FreeldrMem);
+@@ -251,9 +251,23 @@ _exituefi(VOID)
+                         &DescriptorVersion);
+ 
+     Status = GlobalSystemTable->BootServices->ExitBootServices(GlobalImageHandle, MapKey);
+-    /* UEFI spec demands twice! */
++    /* UEFI 2.10 requires refreshing MapKey via GetMemoryMap before retrying ExitBootServices. */
+     if (Status != EFI_SUCCESS)
++    {
++        UINTN RetryMapSize = MapSize;
++        if (GlobalSystemTable->BootServices->GetMemoryMap(&RetryMapSize,
++                                                          EfiMemoryMap,
++                                                          &MapKey,
++                                                          &DescriptorSize,
++                                                          &DescriptorVersion) != EFI_SUCCESS)
++        {
++            PUEFI_LoadMemoryMap(&MapKey,
++                                &MapSize,
++                                &DescriptorSize,
++                                &DescriptorVersion);
++        }
+         Status = GlobalSystemTable->BootServices->ExitBootServices(GlobalImageHandle, MapKey);
++    }
+ 
+     if (Status != EFI_SUCCESS)
+     {
 diff --git a/boot/freeldr/freeldr/arch/uefi/uefivid.c b/boot/freeldr/freeldr/arch/uefi/uefivid.c
 index 4b8769c..74e2f53 100644
 --- a/boot/freeldr/freeldr/arch/uefi/uefivid.c
