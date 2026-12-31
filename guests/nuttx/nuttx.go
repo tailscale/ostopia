@@ -332,9 +332,16 @@ PY
 # 3. When CONFIG_PCI_ASSIGN_ALL_BUSES is off, read PCI_SECONDARY_BUS from
 #    PCI-to-PCI bridges instead of recursing on bus 0, and scan peer root
 #    buses (e.g. Nitro's PC01 at bus 1) when not reached from bus 0.
-python3 - /work/nuttx/arch/x86_64/src/intel64/intel64_head.S /work/nuttx/arch/x86_64/src/intel64/intel64_cpu.c /work/nuttx/drivers/pci/pci.c << 'PY'
+# 4. Support QEMU TCG and Windows WHPX alongside KVM/Nitro:
+#    - In intel64_check_capability.c, do not hard-require TSC-deadline in CPUID
+#      (TCG omits it).
+#    - In intel64_freq.c, cascade TSC frequency discovery: CPUID 0x40000010 ->
+#      CPUID 0x15 -> CPUID 0x16 -> 1 GHz fallback instead of calling PANIC().
+#    - In intel64_tsc_oneshot.c, fall back from IA32_TSC_DEADLINE to standard
+#      LAPIC oneshot (MSR_X2APIC_TMICT) at runtime when CPUID.01H:ECX[24] == 0.
+python3 - /work/nuttx/arch/x86_64/src/intel64/intel64_head.S /work/nuttx/arch/x86_64/src/intel64/intel64_cpu.c /work/nuttx/drivers/pci/pci.c /work/nuttx/arch/x86_64/src/intel64/intel64_freq.c /work/nuttx/arch/x86_64/src/intel64/intel64_check_capability.c /work/nuttx/arch/x86_64/src/intel64/intel64_tsc_oneshot.c << 'PY'
 import sys
-hp, cpup, pp = sys.argv[1], sys.argv[2], sys.argv[3]
+hp, cpup, pp, fp, capp, osp = sys.argv[1:7]
 
 sh = open(hp).read()
 old_mtrr = """\tmovl    $MSR_MTRR_DEF_TYPE, %ecx
@@ -436,17 +443,129 @@ new_reg = """  pci_scan_bus(bus);
 assert old_reg in sp, "pci.c register block not found"
 sp = sp.replace(old_reg, new_reg, 1)
 open(pp, "w").write(sp)
+
+sf = open(fp).read()
+old_freq = """      g_x86_64_timer_freq = x86_64_timer_tsc_freq_vmware();"""
+new_freq = """      g_x86_64_timer_freq = x86_64_timer_tsc_freq_vmware();
+      if (g_x86_64_timer_freq == 0)
+        {
+          g_x86_64_timer_freq = x86_64_timer_tsc_freq_15h();
+        }
+      if (g_x86_64_timer_freq == 0)
+        {
+          uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+          x86_64_cpuid(0x16, 0, &eax, &ebx, &ecx, &edx);
+          if ((eax & 0xffff) != 0)
+            {
+              g_x86_64_timer_freq = (unsigned long)(eax & 0xffff) * 1000000ul;
+            }
+        }
+      if (g_x86_64_timer_freq == 0)
+        {
+          /* Fallback to 1 GHz (matches QEMU TCG 1 ns virtual TSC). */
+          g_x86_64_timer_freq = 1000000000ul;
+        }"""
+assert old_freq in sf, "intel64_freq.c vmware tsc block not found"
+open(fp, "w").write(sf.replace(old_freq, new_freq, 1))
+
+scap = open(capp).read()
+old_cap = """#ifdef CONFIG_ARCH_INTEL64_TSC_DEADLINE
+  require |= X86_64_CPUID_01_TSCDEA;
+#endif"""
+new_cap = """/* TSC-deadline is detected dynamically at runtime (fallback to LAPIC oneshot on TCG). */"""
+assert old_cap in scap, "intel64_check_capability.c TSCDEA block not found"
+open(capp, "w").write(scap.replace(old_cap, new_cap, 1))
+
+sos = open(osp).read()
+old_os1 = """static uint64_t g_tsc_offset;"""
+new_os1 = """static uint64_t g_tsc_offset;
+static int g_has_tsc_deadline = -1;
+
+static inline_function int intel64_has_tsc_deadline(void)
+{
+  if (g_has_tsc_deadline < 0)
+    {
+      uint32_t ecx = 0;
+      __asm__ volatile("cpuid" : "=c"(ecx) : "a"(1) : "rbx", "rdx");
+      g_has_tsc_deadline = (ecx & (1u << 24)) ? 1 : 0;
+      if (!g_has_tsc_deadline)
+        {
+          /* Divide-by-1 LAPIC timer for oneshot fallback. */
+          write_msr(MSR_X2APIC_TDCR, 0xb);
+        }
+    }
+  return g_has_tsc_deadline;
+}"""
+assert old_os1 in sos, "intel64_tsc_oneshot.c g_tsc_offset not found"
+sos = sos.replace(old_os1, new_os1, 1)
+
+old_os2 = """#ifdef CONFIG_ARCH_INTEL64_TSC_DEADLINE
+  write_msr(MSR_X2APIC_LVTT, TMR_IRQ | MSR_X2APIC_LVTT_TSC_DEADLINE |
+            (1 << 16));
+#else"""
+new_os2 = """#ifdef CONFIG_ARCH_INTEL64_TSC_DEADLINE
+  if (intel64_has_tsc_deadline())
+    write_msr(MSR_X2APIC_LVTT, TMR_IRQ | MSR_X2APIC_LVTT_TSC_DEADLINE |
+              (1 << 16));
+  else
+    write_msr(MSR_X2APIC_LVTT, TMR_IRQ | (1 << 16));
+#else"""
+assert old_os2 in sos, "intel64_tsc_oneshot.c mask_tmr not found"
+sos = sos.replace(old_os2, new_os2, 1)
+
+old_os3 = """#ifdef CONFIG_ARCH_INTEL64_TSC_DEADLINE
+  write_msr(MSR_X2APIC_LVTT, TMR_IRQ | MSR_X2APIC_LVTT_TSC_DEADLINE);
+#else"""
+new_os3 = """#ifdef CONFIG_ARCH_INTEL64_TSC_DEADLINE
+  if (intel64_has_tsc_deadline())
+    write_msr(MSR_X2APIC_LVTT, TMR_IRQ | MSR_X2APIC_LVTT_TSC_DEADLINE);
+  else
+    write_msr(MSR_X2APIC_LVTT, TMR_IRQ);
+#else"""
+assert old_os3 in sos, "intel64_tsc_oneshot.c unmask_tmr not found"
+sos = sos.replace(old_os3, new_os3, 1)
+
+old_os4 = """static inline_function void intel64_tsc_set_compare(uint64_t deadline)
+{
+  write_msr(MSR_IA32_TSC_DEADLINE, deadline);
+}"""
+new_os4 = """static inline_function void intel64_tsc_set_compare(uint64_t deadline)
+{
+  if (intel64_has_tsc_deadline())
+    {
+      write_msr(MSR_IA32_TSC_DEADLINE, deadline);
+      return;
+    }
+  if (deadline == UINT64_MAX)
+    {
+      write_msr(MSR_X2APIC_TMICT, 0);
+      return;
+    }
+  uint64_t now = rdtsc();
+  uint64_t delta = (deadline > now) ? (deadline - now) : 1;
+  if (delta > 0xffffffffull)
+    {
+      delta = 0xffffffffull;
+    }
+  write_msr(MSR_X2APIC_TMICT, (uint32_t)delta);
+}"""
+assert old_os4 in sos, "intel64_tsc_oneshot.c set_compare not found"
+sos = sos.replace(old_os4, new_os4, 1)
+open(osp, "w").write(sos)
 PY
 
 cd /work/nuttx
 ./tools/configure.sh qemu-intel64:nsh
 
-# Enable Multiboot2, LAPIC TSC-deadline timer with CPUID 0x40000010 calibration,
+# Enable Multiboot2, LAPIC TSC-deadline timer with runtime fallback to LAPIC
+# oneshot (and FXSAVE instead of XSAVE so host XCR0 AVX sizes never halt boot),
 # PCI + MSI-X + VirtIO 1.0 (net/blk), 64-bit PCI MMIO highmem page allocator,
 # networking + DHCP, ROMFS /etc, and Dropbear SSH (port 22 + exec).
 kconfig-tweak --enable CONFIG_ARCH_MULTIBOOT2
 kconfig-tweak --enable CONFIG_ARCH_INTEL64_TSC_DEADLINE
 kconfig-tweak --enable CONFIG_ARCH_INTEL64_TSC_FREQ_VMWARE
+kconfig-tweak --disable CONFIG_ARCH_X86_64_HAVE_XSAVE
+kconfig-tweak --disable CONFIG_ARCH_INTEL64_HAVE_PCID
 kconfig-tweak --enable CONFIG_ARCH_SETJMP_H
 kconfig-tweak --enable CONFIG_BOARDCTL_RESET
 kconfig-tweak --enable CONFIG_ALLOW_BSD_COMPONENTS
