@@ -36,7 +36,8 @@ type serveRow struct {
 	BootExtentsSub string
 	QEMU           serveCell
 	QEMUGUI        serveCell
-	QEMUDarwin     serveCell // macOS HVF (arm64) or TCG (x86/other)
+	QEMUDarwin     serveCell // macOS HVF (native arm64)
+	QEMUTCG        serveCell // software emulation (Linux or macOS TCG)
 	THVKVM         serveCell
 	THVKVMGUI      serveCell
 	THVWin         serveCell // Windows WHPX
@@ -61,6 +62,7 @@ type servePageData struct {
 	ShowTHVWin   bool
 	ShowTHVMac   bool
 	ShowDarwinQ  bool
+	ShowQEMUTCG  bool
 
 	TotalImages  int
 	CellsPass    int
@@ -204,6 +206,7 @@ func buildServePageData(
 			QEMU:       na,
 			QEMUGUI:    na,
 			QEMUDarwin: na,
+			QEMUTCG:    na,
 			THVKVM:     na,
 			THVKVMGUI:  na,
 			THVWin:     na,
@@ -248,16 +251,19 @@ func buildServePageData(
 			}
 
 			switch {
-			case e.Key.VMM == "qemu" && !e.Key.GUI && e.Key.HostOS == "linux":
+			case e.Key.VMM == "qemu" && e.Key.Accel == "kvm" && !e.Key.GUI && e.Key.HostOS == "linux":
 				row.QEMU = mergeServeCell(row.QEMU, sc)
 				if e.State == bootcheck.StatePass {
 					pd.QEMUPass++
 				}
-			case e.Key.VMM == "qemu" && e.Key.GUI && e.Key.HostOS == "linux":
+			case e.Key.VMM == "qemu" && e.Key.Accel == "kvm" && e.Key.GUI && e.Key.HostOS == "linux":
 				row.QEMUGUI = mergeServeCell(row.QEMUGUI, sc)
-			case e.Key.VMM == "qemu" && !e.Key.GUI && e.Key.HostOS == "darwin":
+			case e.Key.VMM == "qemu" && e.Key.Accel == "hvf" && !e.Key.GUI && e.Key.HostOS == "darwin":
 				pd.ShowDarwinQ = true
 				row.QEMUDarwin = mergeServeCell(row.QEMUDarwin, sc)
+			case e.Key.VMM == "qemu" && e.Key.Accel == "tcg" && !e.Key.GUI:
+				pd.ShowQEMUTCG = true
+				row.QEMUTCG = mergeServeCell(row.QEMUTCG, sc)
 			case e.Key.VMM == "thv" && e.Key.Accel == "kvm" && !e.Key.GUI:
 				row.THVKVM = mergeServeCell(row.THVKVM, sc)
 				if e.State == bootcheck.StatePass {
@@ -308,7 +314,7 @@ func buildServePageData(
 			continue
 		}
 		if row.QEMU.State == "fail" || row.QEMUGUI.State == "fail" || row.QEMUDarwin.State == "fail" ||
-			row.THVKVM.State == "fail" || row.THVKVMGUI.State == "fail" ||
+			row.QEMUTCG.State == "fail" || row.THVKVM.State == "fail" || row.THVKVMGUI.State == "fail" ||
 			row.THVWin.State == "fail" || row.THVMac.State == "fail" ||
 			row.THVNitro.State == "fail" || row.Other.State == "fail" {
 			row.RowClass = "row-fail"
@@ -323,9 +329,15 @@ func mergeServeCell(cur, next serveCell) serveCell {
 	if cur.State == "na" || cur.State == "missing" {
 		return next
 	}
-	if next.State == "fail" || cur.State == "pass" && next.State == "stale" {
+	detail := cur.Detail
+	if next.Detail != "" && next.Detail != cur.Detail {
+		detail = cur.Detail + "\n---\n" + next.Detail
+	}
+	if next.State == "fail" || (cur.State == "pass" && next.State == "stale") {
+		next.Detail = detail
 		return next
 	}
+	cur.Detail = detail
 	return cur
 }
 
@@ -540,6 +552,7 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
       <th class="vcell">QEMU<br>Linux</th>
       <th class="vcell">QEMU<br>Linux GUI</th>
       {{if .ShowDarwinQ}}<th class="vcell">QEMU<br>macOS</th>{{end}}
+      {{if .ShowQEMUTCG}}<th class="vcell">QEMU<br>TCG</th>{{end}}
       <th class="vcell">thv<br>Linux</th>
       <th class="vcell">thv<br>Linux GUI</th>
       {{if .ShowTHVWin}}<th class="vcell">thv<br>Windows</th>{{end}}
@@ -558,6 +571,7 @@ var bootcheckPageTmpl = template.Must(template.New("bootcheck").Parse(`<!doctype
       <td class="vcell"><span class="badge b-{{.QEMU.State}}" title="{{.QEMU.Detail}}">{{.QEMU.Label}}</span></td>
       <td class="vcell"><span class="badge b-{{.QEMUGUI.State}}" title="{{.QEMUGUI.Detail}}">{{.QEMUGUI.Label}}</span></td>
       {{if $.ShowDarwinQ}}<td class="vcell"><span class="badge b-{{.QEMUDarwin.State}}" title="{{.QEMUDarwin.Detail}}">{{.QEMUDarwin.Label}}</span></td>{{end}}
+      {{if $.ShowQEMUTCG}}<td class="vcell"><span class="badge b-{{.QEMUTCG.State}}" title="{{.QEMUTCG.Detail}}">{{.QEMUTCG.Label}}</span></td>{{end}}
       <td class="vcell"><span class="badge b-{{.THVKVM.State}}" title="{{.THVKVM.Detail}}">{{.THVKVM.Label}}</span></td>
       <td class="vcell"><span class="badge b-{{.THVKVMGUI.State}}" title="{{.THVKVMGUI.Detail}}">{{.THVKVMGUI.Label}}</span></td>
       {{if $.ShowTHVWin}}<td class="vcell"><span class="badge b-{{.THVWin.State}}" title="{{.THVWin.Detail}}">{{.THVWin.Label}}</span></td>{{end}}

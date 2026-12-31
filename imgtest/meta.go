@@ -144,6 +144,9 @@ func detectAccel(spec image.Spec, be vmboot.Backend) string {
 			return "kvm"
 		}
 		if strings.Contains(machine, "accel=hvf") {
+			if vmboot.NeedsTCGOnDarwinHVF(spec) {
+				return "tcg"
+			}
 			return "hvf"
 		}
 		if strings.Contains(machine, "accel=whpx") {

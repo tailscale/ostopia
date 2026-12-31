@@ -206,7 +206,11 @@ func ExpectedKeys(spec image.Spec, prof vmboot.Profile, recorded []Record, q Que
 					if native {
 						switch hos {
 						case "darwin":
-							a = "hvf"
+							if vmboot.NeedsTCGOnDarwinHVF(spec) {
+								a = "tcg"
+							} else {
+								a = "hvf"
+							}
 						case "windows":
 							a = "whpx"
 						default:
@@ -239,6 +243,9 @@ func ExpectedKeys(spec image.Spec, prof vmboot.Profile, recorded []Record, q Que
 					}
 					// thv only runs native guest architectures (386 runs on amd64).
 					if (spec.Arch == "arm64" && ha != "arm64") || ((spec.Arch == "amd64" || spec.Arch == "386") && ha != "amd64") {
+						continue
+					}
+					if hos == "darwin" && vmboot.NeedsTCGOnDarwinHVF(spec) {
 						continue
 					}
 					add(Key{VMM: "thv", Accel: a, HostOS: hos, HostArch: ha, GUI: false})

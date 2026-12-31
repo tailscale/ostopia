@@ -220,6 +220,9 @@ func HostPrereqSkip(spec image.Spec, be Backend, opts Options) string {
 			if runtime.GOARCH != "arm64" {
 				return fmt.Sprintf("thv HVF requires darwin/arm64, not darwin/%s", runtime.GOARCH)
 			}
+			if NeedsTCGOnDarwinHVF(spec) {
+				return "Rocky Linux 8 arm64 uses 64 KiB kernel pages, unsupported by Apple Silicon HVF (use --backend=qemu for TCG)"
+			}
 			if opts.THVBin == "" {
 				return "thv binary not found"
 			}

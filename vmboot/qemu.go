@@ -175,6 +175,14 @@ func bootQEMU(
 	}, nil
 }
 
+// NeedsTCGOnDarwinHVF reports whether spec cannot run under Apple Silicon
+// Hypervisor.framework and must fall back to QEMU TCG software emulation.
+// Rocky Linux 8 arm64 ships a 64 KiB page-size kernel (CONFIG_ARM64_64K_PAGES),
+// which Apple Silicon HVF does not support.
+func NeedsTCGOnDarwinHVF(spec image.Spec) bool {
+	return spec.OS == "linux" && spec.Distro == "rocky" && spec.Version == "8" && spec.Arch == "arm64"
+}
+
 // BuildQEMUArgs constructs the QEMU command-line arguments for booting img
 // according to spec, prof, and opts.
 func BuildQEMUArgs(
@@ -200,6 +208,10 @@ func BuildQEMUArgs(
 	}
 
 	_, machine, cpu := qemu.BootDefaultsForArch(spec.Arch)
+	if NeedsTCGOnDarwinHVF(spec) && strings.Contains(machine, "accel=hvf") {
+		machine = qemu.ARM64MachineTCG
+		cpu = qemu.ARM64CPU
+	}
 	if spec.OS == "redox" {
 		// Redox's ided (PCI IDE) driver is broken on the 0.9.0 nightlies:
 		// the root filesystem mounts but the boot stalls before services
