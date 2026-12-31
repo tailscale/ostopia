@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/tailscale/ostopia/image"
+	"github.com/tailscale/ostopia/oci"
 	"github.com/tailscale/ostopia/vmboot"
 	"github.com/tailscale/tb/guestbd"
 	"golang.org/x/crypto/ssh"
@@ -38,6 +39,13 @@ type Options struct {
 	// guestbd NBD server, records every 4 KiB page read during boot, writes
 	// boot-extents.tar.zst next to disk.qcow2, and updates manifest.json.
 	RecordBootExtents bool
+
+	// THVRepo optionally points to a local thv git checkout so bootcheck
+	// provenance can resolve VMM commit timestamps from short commit hashes.
+	THVRepo string
+
+	// OnResult, if non-nil, is called after each (image, backend) test finishes.
+	OnResult func(Result)
 }
 
 func (o Options) normalized() Options {
@@ -56,19 +64,42 @@ const (
 
 // Result holds the outcome and timing of testing one image on one backend.
 type Result struct {
-	ImageID         string         `json:"image_id"`
-	Spec            image.Spec     `json:"spec"`
-	ImageDir        string         `json:"image_dir"`
-	Backend         vmboot.Backend `json:"backend"`
-	Status          Status         `json:"status"`
-	BootToSSH       time.Duration  `json:"boot_to_ssh_ns,omitzero"`
-	BootSec         float64        `json:"boot_to_ssh_sec,omitzero"`
-	Total           time.Duration  `json:"total_ns,omitzero"`
-	Uname           string         `json:"uname,omitzero"`
-	BootExtentsPath string         `json:"boot_extents_path,omitzero"`
-	Note            string         `json:"note,omitzero"`
-	Error           string         `json:"error,omitzero"`
-	SerialTail      string         `json:"serial_tail,omitzero"`
+	ImageID                 string         `json:"image_id"`
+	Spec                    image.Spec     `json:"spec"`
+	ImageDir                string         `json:"image_dir"`
+	Backend                 vmboot.Backend `json:"backend"`
+	VMM                     string         `json:"vmm,omitzero"`
+	Accel                   string         `json:"accel,omitzero"`
+	GUI                     bool           `json:"gui,omitzero"`
+	Host                    string         `json:"host,omitzero"`
+	HostOS                  string         `json:"host_os,omitzero"`
+	HostArch                string         `json:"host_arch,omitzero"`
+	HostOSVersion           string         `json:"host_os_version,omitzero"`
+	TestedAt                time.Time      `json:"tested_at,omitzero"`
+	VMMVersion              string         `json:"vmm_version,omitzero"`
+	VMMCommit               string         `json:"vmm_commit,omitzero"`
+	VMMCommitTime           time.Time      `json:"vmm_commit_time,omitzero"`
+	VMMDirty                bool           `json:"vmm_dirty,omitzero"`
+	OStopiaCommit           string         `json:"ostopia_commit,omitzero"`
+	ImageRef                string         `json:"image_ref,omitzero"`
+	ImageDigest             string         `json:"image_digest,omitzero"`
+	ImageVersion            string         `json:"image_version,omitzero"`
+	DiskSizeBytes           int64          `json:"disk_size_bytes,omitzero"`
+	Status                  Status         `json:"status"`
+	BootToSSH               time.Duration  `json:"boot_to_ssh_ns,omitzero"`
+	BootSec                 float64        `json:"boot_to_ssh_sec,omitzero"`
+	Total                   time.Duration  `json:"total_ns,omitzero"`
+	TotalSec                float64        `json:"total_sec,omitzero"`
+	Uname                   string         `json:"uname,omitzero"`
+	BootExtentsPath         string         `json:"boot_extents_path,omitzero"`
+	BootExtentsBytes        int64          `json:"boot_extents_bytes,omitzero"`
+	BootExtentsCount        int            `json:"boot_extents_count,omitzero"`
+	BootExtentsArchiveBytes int64          `json:"boot_extents_archive_bytes,omitzero"`
+	OCIRangeFetches         int64          `json:"oci_range_fetches,omitzero"`
+	OCICacheHits            int64          `json:"oci_cache_hits,omitzero"`
+	Note                    string         `json:"note,omitzero"`
+	Error                   string         `json:"error,omitzero"`
+	SerialTail              string         `json:"serial_tail,omitzero"`
 }
 
 // RunImage tests the built image in imgDir across every backend in opts.Backends
@@ -100,7 +131,10 @@ func RunImage(ctx context.Context, imgDir string, opts Options) ([]Result, error
 
 	results := make([]Result, 0, len(backends))
 	for _, be := range backends {
-		res := runOneBackend(ctx, spec, img, imgDir, nil, prof, be, opts)
+		res := runOneBackend(ctx, spec, img, imgDir, nil, nil, prof, be, opts)
+		if opts.OnResult != nil {
+			opts.OnResult(res)
+		}
 		results = append(results, res)
 	}
 	return results, nil
@@ -138,20 +172,25 @@ func RunOCI(ctx context.Context, refStr string, opts Options) ([]Result, error) 
 		beforeFetches := lazy.PhysicalReader().RangeFetches.Load()
 		beforeHits := lazy.PhysicalReader().CacheHits.Load()
 
-		res := runOneBackend(ctx, spec, img, oimg.Ref.String(), diskSrc, prof, be, opts)
+		res := runOneBackend(ctx, spec, img, oimg.Ref.String(), oimg, diskSrc, prof, be, opts)
 
 		fetches := lazy.PhysicalReader().RangeFetches.Load() - beforeFetches
 		hits := lazy.PhysicalReader().CacheHits.Load() - beforeHits
+		res.OCIRangeFetches = fetches
+		res.OCICacheHits = hits
 		if res.Status == StatusPass {
 			fmt.Fprintf(opts.LogWriter, "    oci lazy disk: %d range fetches, %d cache hits (block=%d KiB, boot_extents=%v)\n",
 				fetches, hits, oimg.BlockSize>>10, oimg.BootExtents != nil)
+		}
+		if opts.OnResult != nil {
+			opts.OnResult(res)
 		}
 		results = append(results, res)
 	}
 	return results, nil
 }
 
-func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDir string, diskSrc guestbd.BaseImageSource, prof vmboot.Profile, be vmboot.Backend, opts Options) Result {
+func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDir string, oimg *oci.Image, diskSrc guestbd.BaseImageSource, prof vmboot.Profile, be vmboot.Backend, opts Options) Result {
 	res := Result{
 		ImageID:  spec.ID(),
 		Spec:     spec,
@@ -206,9 +245,11 @@ func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDi
 		err = fmt.Errorf("unknown backend %q", be)
 	}
 	res.Total = time.Since(t0)
+	res.TotalSec = res.Total.Seconds()
 	if res.BootToSSH > 0 {
 		res.BootSec = res.BootToSSH.Seconds()
 	}
+	populateResultMeta(&res, spec, img, imgDir, oimg, be, opts)
 
 	if err != nil {
 		res.Status = StatusFail

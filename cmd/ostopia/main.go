@@ -79,6 +79,9 @@ func run(args []string) error {
 	if args[0] == "stats" {
 		return runStats(reg, args[1:])
 	}
+	if args[0] == "bootcheck" {
+		return runBootcheck(reg, args[1:])
+	}
 
 	name := args[0]
 	builder := reg.Lookup(name)
@@ -230,6 +233,7 @@ func printUsage(reg *ostopia.Registry) {
 	fmt.Println("  ostopia test [--all | --image-dir=DIR | <image-or-oci-ref>...] [--backends=qemu,firecracker,thv-kvm,thv-nitro] [--record-boot-extents]")
 	fmt.Println("  ostopia oci <push|pull|inspect> [flags] ...")
 	fmt.Println("  ostopia gh build [--new] [--channel=unstable] [--dry-run] [image...]")
+	fmt.Println("  ostopia bootcheck <status|import|run|serve> [flags]")
 	fmt.Println("  ostopia <image-id-or-alias> [flags] [target...]")
 	fmt.Println()
 	fmt.Println("Standard targets: download, build, push (default: build)")

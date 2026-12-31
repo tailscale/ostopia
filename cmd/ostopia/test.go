@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tailscale/ostopia"
+	"github.com/tailscale/ostopia/bootcheck"
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/imgtest"
 	"github.com/tailscale/ostopia/oci"
@@ -34,8 +35,11 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		qemuBin           = fs.String("qemu-bin", "", "override qemu-system-* binary path")
 		firecrackerBin    = fs.String("firecracker-bin", "", "override firecracker binary path")
 		thvBin            = fs.String("thv-bin", "", "override thv binary path")
+		thvRepo           = fs.String("thv-repo", "", "optional local thv git repo for resolving VMM commit timestamps")
 		firmwareDir       = fs.String("firmware-dir", "", "directory containing VMM firmware blobs (CLOUDHV.fd, bios-256k.bin, NitroBoot.efi)")
 		recordBootExtents = fs.Bool("record-boot-extents", false, "record guest disk reads during boot into boot-extents.tar.zst and update manifest.json")
+		recordBootcheck   = fs.Bool("record-bootcheck", false, "record each test result into the bootcheck/ validation forest")
+		bootcheckDir      = fs.String("bootcheck-dir", bootcheck.DefaultDir, "directory for --record-bootcheck JSON files")
 		ociCacheDir       = fs.String("oci-cache", "", "local cache directory for lazy OCI disk blocks (default ~/.cache/ostopia-oci)")
 		arch              = fs.String("arch", "", "target architecture when testing a multi-arch OCI index ref")
 		gui               = fs.Bool("gui", false, "attach virtio-gpu and pass SMBIOS credential so desktop guests start graphical.target")
@@ -78,6 +82,14 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		},
 		ExtraCmds:         extraCmds,
 		RecordBootExtents: *recordBootExtents,
+		THVRepo:           *thvRepo,
+	}
+	if *recordBootcheck {
+		opts.OnResult = func(res imgtest.Result) {
+			if err := bootcheck.UpsertResult(*bootcheckDir, res); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: recording bootcheck for %s: %v\n", res.ImageID, err)
+			}
+		}
 	}
 
 	outRoot := *outputRoot
