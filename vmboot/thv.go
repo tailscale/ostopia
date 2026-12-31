@@ -165,7 +165,8 @@ func buildTHVArgsForOS(
 			} else if spec.OS == "inferno" {
 				cmdline = strings.TrimSpace(cmdline + " ostopiagui=1 vgasize=1280x800x32")
 			} else if spec.OS == "serenity" {
-				cmdline = strings.ReplaceAll(cmdline, "root=lun1:0:0", "root=lun2:0:0")
+				// Unlike QEMU (which adds qemu-xhci ahead of virtio-blk-pci in GUI
+				// mode), thv keeps virtio-blk at lun1:0:0 when --display is attached.
 				cmdline = strings.ReplaceAll(cmdline, "graphics_subsystem_mode=off ", "")
 				cmdline = strings.ReplaceAll(cmdline, "system_mode=text", "system_mode=graphical")
 			} else if cmdline != "" {
