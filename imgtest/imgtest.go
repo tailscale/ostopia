@@ -355,6 +355,8 @@ func dialAndRunChecks(
 		}
 	}
 	defer sc.Close()
+	stopClose := context.AfterFunc(ctx, func() { _ = sc.Close() })
+	defer stopClose()
 
 	res.BootToSSH = time.Since(startTime)
 	logf("SSH connected in %v", res.BootToSSH.Round(10*time.Millisecond))

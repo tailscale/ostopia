@@ -85,8 +85,13 @@ func runTHV(ctx context.Context, img *image.Image, imgDir string, diskSrc guestb
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting thv: %w", err)
 	}
+	checkCtx, cancelCheck := context.WithCancel(ctx)
+	defer cancelCheck()
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		done <- cmd.Wait()
+		cancelCheck()
+	}()
 	defer func() {
 		select {
 		case <-done:
@@ -96,7 +101,7 @@ func runTHV(ctx context.Context, img *image.Image, imgDir string, diskSrc guestb
 		}
 	}()
 
-	err = dialAndRunChecks(ctx, start, func(dctx context.Context) (net.Conn, error) {
+	err = dialAndRunChecks(checkCtx, start, func(dctx context.Context) (net.Conn, error) {
 		select {
 		case werr := <-done:
 			return nil, fmt.Errorf("thv exited early: %v", werr)
