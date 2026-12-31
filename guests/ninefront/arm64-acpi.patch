@@ -402,7 +402,7 @@ diff -ruN a/sys/src/9/arm64/gic.c b/sys/src/9/arm64/gic.c
  };
  
  typedef struct Vctl Vctl;
-@@ -92,14 +90,41 @@
+@@ -92,14 +90,44 @@
  static Lock vctllock;
  static Vctl *vctl[MAXMACH][32], *vfiq;
  static u32int *dregs = (u32int*)VIRTIO;
@@ -435,18 +435,22 @@ diff -ruN a/sys/src/9/arm64/gic.c b/sys/src/9/arm64/gic.c
 +	u32int *rregs = rbase;
 +	uvlong mpidr;
 +	u32int aff;
++	u64int typer;
  
 +	mpidr = (acpi.active && machno < acpi.ncpu) ? acpi.mpidr[machno] : (uvlong)machno;
 +	aff = (u32int)((mpidr & 0xFFFFFFULL) | ((mpidr >> 8) & 0xFF000000ULL));
  	for(;;){
 -		if((rregs[GICR_TYPER] & 0xFFFF00) == (machno << 8))
-+		if(((rregs[GICR_TYPER] >> 8) & 0xFFFF) == (u32int)machno)
++		/* GICR_TYPER is strictly a 64-bit register (Apple hv_gic RAZs 32-bit loads). */
++		typer = rd64(&rregs[GICR_TYPER]);
++		if(((typer >> 8) & 0xFFFF) == (u32int)machno)
 +			return rregs;
-+		if(rregs[GICR_TYPER + 1] == aff)
++		if((u32int)(typer >> 32) == aff)
  			return rregs;
- 		if(rregs[GICR_TYPER] & (1<<4))
+-		if(rregs[GICR_TYPER] & (1<<4))
++		if(typer & (1ULL<<4))
  			break;
-@@ -108,6 +133,206 @@
+@@ -108,6 +136,206 @@
  	panic("getrregs: no re-distributor for cpu %d\n", machno);
  }
  

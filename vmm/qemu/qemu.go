@@ -55,7 +55,7 @@ const (
 	// guests such as OpenBSD 8.0).
 	ARM64Binary     = "qemu-system-aarch64"
 	ARM64MachineKVM = "type=virt,accel=kvm,gic-version=max"
-	ARM64MachineHVF = "type=virt,accel=hvf"
+	ARM64MachineHVF = "type=virt,accel=hvf,gic-version=max"
 	ARM64MachineTCG = "type=virt,accel=tcg"
 	ARM64CPU        = "neoverse-n1"
 
