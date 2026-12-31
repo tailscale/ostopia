@@ -92,6 +92,10 @@ $steps = @(
         Remove-Item C:\pwsh-install.msi -ErrorAction SilentlyContinue
     }},
     @{ Name = 'Set SSH shell to pwsh'; Action = {
+        # Disable Intel CET UserShadowStack for pwsh.exe (.NET 10 /CETCOMPAT)
+        # because unpatched Windows 10 22H2 RTM fails CoreCLR's CET startup
+        # check (0x80131506) on CET-capable hosts such as Windows WHPX.
+        Set-ProcessMitigation -Name pwsh.exe -Disable UserShadowStack -ErrorAction SilentlyContinue
         $pwsh = Join-Path $Env:ProgramFiles 'PowerShell\*\pwsh.exe' -Resolve -ErrorAction SilentlyContinue
         if ($pwsh) {
             New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -Value $pwsh -PropertyType String -Force | Out-Null

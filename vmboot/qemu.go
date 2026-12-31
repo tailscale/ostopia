@@ -260,6 +260,9 @@ func BuildQEMUArgs(
 			cpu = "host"
 		}
 	}
+	if prof.DisableCET && (spec.Arch == "amd64" || spec.Arch == "386") {
+		cpu += ",-cet-ss,-cet-ibt"
+	}
 	args := []string{
 		"-name", "ostopia-" + spec.ID(),
 		"-machine", machine,

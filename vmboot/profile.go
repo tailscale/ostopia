@@ -71,6 +71,7 @@ type Profile struct {
 	KernelArgs  string
 	THVPlatform string // e.g. "pci=off" for fast Linux microVMs on KVM
 	THVHyperV   bool   // enable kvm_hyperv=on for Windows
+	DisableCET  bool   // mask Intel CET (CET_SS/CET_IBT) for guests that fail on CET-capable hosts
 	NitroGPU    bool   // enable headless_gpu=on for Android under Nitro
 	Desktop     bool   // supports graphical desktop (always or on demand via --gui)
 	NoSerial    bool   // guest does not emit a serial console
@@ -132,6 +133,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			DiskBus:      diskBus,
 			NICModel:     NICVirtioNet,
 			THVHyperV:    thvHyperV,
+			DisableCET:   spec.Distro == "client" && spec.Version == "10",
 			Desktop:      true,
 			NitroSandbox: true,
 		}, true
