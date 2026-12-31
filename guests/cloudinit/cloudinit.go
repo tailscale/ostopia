@@ -17,6 +17,7 @@ func RegisterAll(r *ostopia.Registry) {
 	r.Register(AmazonLinux2027())
 	r.Register(AmazonLinux2027ARM64())
 	r.Register(Arch())
+	r.Register(ArchARM64())
 	r.Register(Debian12())
 	r.Register(Debian12ARM64())
 	r.Register(Debian13())

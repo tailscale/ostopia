@@ -46,6 +46,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"linux-amazonlinux-2027-amd64",
 		"linux-amazonlinux-2027-arm64",
 		"linux-arch-rolling-amd64",
+		"linux-arch-rolling-arm64",
 		"linux-chimera-rolling-amd64",
 		"linux-chimera-rolling-arm64",
 		"linux-debian-12-amd64",
