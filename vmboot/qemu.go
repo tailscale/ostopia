@@ -217,9 +217,14 @@ func BuildQEMUArgs(
 	}
 	if (spec.OS == "fuchsia" || spec.OS == "plan9") && spec.Arch == "arm64" {
 		// Zircon arm64 and 9front's 9qemu kernel both require GICv3 and a
-		// low-memory PCIe ECAM window.
+		// low-memory PCIe ECAM window. Under Linux KVM, QEMU's emulated GICv3
+		// ITS breaks Zircon's FDT PCI virtio-blk interrupt delivery, so disable
+		// ITS there and let Zircon use PCIe INTx SPIs.
 		if !strings.Contains(machine, "gic-version=") {
 			machine += ",gic-version=3"
+		}
+		if spec.OS == "fuchsia" && strings.Contains(machine, "accel=kvm") {
+			machine += ",its=off"
 		}
 		machine += ",highmem-ecam=off"
 	}

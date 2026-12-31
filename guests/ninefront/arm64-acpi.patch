@@ -909,15 +909,7 @@ diff -ruN a/sys/src/9/arm64/main.c b/sys/src/9/arm64/main.c
  	if(p = getconf("*ncpu"))
  		conf.nmach = strtol(p, 0, 0);
  	if(conf.nmach > MAXMACH)
-@@ -82,6 +84,7 @@
- 	if(userpcnt < 10)
- 		userpcnt = 60 + cpuserver*10;
- 
-+	conf.mem[0].npage = (conf.mem[0].limit - conf.mem[0].base)/BY2PG;
- 	conf.npage = 0;
- 	for(i = 0; i < nelem(conf.mem); i++)
- 		conf.npage += conf.mem[i].npage;
-@@ -128,6 +131,15 @@
+@@ -128,6 +130,15 @@
  	active.machs[m->machno] = 1;
  }
  
@@ -966,8 +958,8 @@ diff -ruN a/sys/src/9/arm64/main.c b/sys/src/9/arm64/main.c
  	printinit();
  	print("\nPlan 9\n");
 +	if(acpi.active)
-+		print("acpi: gicd=%#llux gicr=%#llux gits=%#llux uart=%#llux(%d) ncpu=%d nmcfg=%d psci=%s\n",
-+			acpi.gicd, acpi.gicr, acpi.gits, acpi.uartbase, acpi.uarttype,
++		print("acpi: gicd=%#llux gicr=%#llux gits=%#llux v2m=%#llux uart=%#llux(%d) ncpu=%d nmcfg=%d psci=%s\n",
++			acpi.gicd, acpi.gicr, acpi.gits, acpi.v2m, acpi.uartbase, acpi.uarttype,
 +			acpi.ncpu, acpi.nmcfg, acpi.pscihvc ? "hvc" : "smc");
  	trapinit();
  	fpuinit();
@@ -1006,19 +998,20 @@ diff -ruN a/sys/src/9/arm64/mem.c b/sys/src/9/arm64/mem.c
  
  /*
   * Create initial identity map in top-level page table
-@@ -63,15 +65,58 @@
+@@ -63,20 +65,78 @@
  		l1[PTL1X(va, 3)] = (uintptr)&l1[L1TABLEX(va, 2)] | PTEVALID | PTETABLE;
  }
- 
-+static uintptr
-+e820limit(uintptr base)
+
++static int
++e820meminit(uintptr base)
 +{
 +	char *p, *q;
-+	uvlong typ, start, end, lim;
++	uvlong typ, start, end;
++	int n;
 +
 +	if((p = getconf("*e820")) == nil)
 +		return 0;
-+	lim = 0;
++	n = 0;
 +	for(;;){
 +		while(*p == ' ' || *p == '\t')
 +			p++;
@@ -1036,16 +1029,28 @@ diff -ruN a/sys/src/9/arm64/mem.c b/sys/src/9/arm64/mem.c
 +		if(q == p)
 +			break;
 +		p = q;
-+		if(typ != 1)
++		if(typ != 1 || end <= base)
 +			continue;
-+		if(lim == 0){
-+			if(start <= base && end > base)
-+				lim = end;
-+		} else if(start == lim){
-+			lim = end;
++		if(start < base)
++			start = base;
++		if(n > 0)
++			start = ROUND(start, PGLSZ(1));
++		else
++			start = PGROUND(start);
++		end &= ~(uvlong)(PGLSZ(1) - 1);
++		if(end > KLIMIT)
++			end = KLIMIT;
++		if(end <= start)
++			continue;
++		if(n > 0 && conf.mem[n-1].limit == (uintptr)start){
++			conf.mem[n-1].limit = (uintptr)end;
++		} else if(n < nelem(conf.mem)){
++			conf.mem[n].base = (uintptr)start;
++			conf.mem[n].limit = (uintptr)end;
++			n++;
 +		}
 +	}
-+	return (uintptr)lim;
++	return n;
 +}
 +
  void
@@ -1054,21 +1059,35 @@ diff -ruN a/sys/src/9/arm64/mem.c b/sys/src/9/arm64/mem.c
  	char *p;
 -	uintptr l = GiB + 128 * MiB;
 +	uintptr base, l;
- 
++	int i, n;
+
 -	if(p = getconf("*maxmem"))
 -		l = strtoull(p, 0, 0);
 -	conf.mem[0].base = PGROUND((uintptr)end - KZERO);
+-	conf.mem[0].limit = l;
+-
+-	if(l > KLIMIT)
+-		l = KLIMIT;
+-	kmapram(conf.mem[0].base, l);
+-
+-	conf.mem[0].npage = (conf.mem[0].limit - conf.mem[0].base)/BY2PG;
 +	base = PGROUND((uintptr)end - KZERO);
-+	l = e820limit(base);
-+	if(l == 0){
++	n = e820meminit(base);
++	if(n == 0){
 +		l = GiB + 128 * MiB;
 +		if(p = getconf("*maxmem"))
 +			l = strtoull(p, 0, 0);
++		if(l > KLIMIT)
++			l = KLIMIT;
++		conf.mem[0].base = base;
++		conf.mem[0].limit = l;
++		n = 1;
 +	}
-+	conf.mem[0].base = base;
- 	conf.mem[0].limit = l;
- 
- 	if(l > KLIMIT)
++	for(i = 0; i < n; i++){
++		kmapram(conf.mem[i].base, conf.mem[i].limit);
++		conf.mem[i].npage = (conf.mem[i].limit - conf.mem[i].base)/BY2PG;
++	}
+ }
 diff -ruN a/sys/src/9/arm64/mkfile b/sys/src/9/arm64/mkfile
 --- a/sys/src/9/arm64/mkfile	2026-07-25 06:00:29.000000000 +0000
 +++ b/sys/src/9/arm64/mkfile	2026-12-28 23:09:54.662071663 +0000
@@ -1157,7 +1176,7 @@ diff -ruN a/sys/src/9/arm64/pciqemu.c b/sys/src/9/arm64/pciqemu.c
 +			if(pciroot != nil && getconf("*pcihinv"))
 +				pcihinv(pciroot);
 +		}
-+		if(acpi.gits == 0)
++		if(acpi.gits == 0 && acpi.v2m == 0)
 +			pciintrinit();
 +		return;
 +	}
