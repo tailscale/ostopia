@@ -17,6 +17,14 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 	r := NewRegistry(nil)
 	wantIDs := []string{
 		"aix-7.3-ppc64",
+		"android-aosp-14-amd64",
+		"android-aosp-14-arm64",
+		"android-aosp-15-amd64",
+		"android-aosp-15-arm64",
+		"android-aosp-16-amd64",
+		"android-aosp-16-arm64",
+		"android-aosp-17-amd64",
+		"android-aosp-17-arm64",
 		"android-blissos-20.2-amd64",
 		"dragonfly-6.4.2-amd64",
 		"freebsd-15.2-amd64",
@@ -199,6 +207,17 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"serenity":                 "serenity-rolling-amd64",
 		"fuchsia":                  "fuchsia-34-amd64",
 		"fuchsia-arm64":            "fuchsia-34-arm64",
+		"android-14":               "android-aosp-14-amd64",
+		"android-14-arm64":         "android-aosp-14-arm64",
+		"android-15":               "android-aosp-15-amd64",
+		"android-15-arm64":         "android-aosp-15-arm64",
+		"android-16":               "android-aosp-16-amd64",
+		"android-16-arm64":         "android-aosp-16-arm64",
+		"android-17":               "android-aosp-17-amd64",
+		"android-17-arm64":         "android-aosp-17-arm64",
+		"android-aosp":             "android-aosp-17-amd64",
+		"android-aosp-arm64":       "android-aosp-17-arm64",
+		"android-arm64":            "android-aosp-17-arm64",
 		"aix":                      "aix-7.3-ppc64",
 	}
 	for alias, wantID := range aliasChecks {

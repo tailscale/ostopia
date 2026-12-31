@@ -90,6 +90,14 @@ on:
           - hurd-debian-2025-amd64
           - nuttx-13.1.1-amd64
           - xnulinux-2026.12-arm64
+          - android-aosp-14-amd64
+          - android-aosp-14-arm64
+          - android-aosp-15-amd64
+          - android-aosp-15-arm64
+          - android-aosp-16-amd64
+          - android-aosp-16-arm64
+          - android-aosp-17-amd64
+          - android-aosp-17-arm64
           - android-blissos-20.2-amd64
           - fuchsia-34-amd64
           - fuchsia-34-arm64

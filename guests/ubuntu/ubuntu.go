@@ -171,3 +171,21 @@ func Ubuntu2604ARM64() Options {
 		Aliases:  []string{"ubuntu-26.04-arm64", "ubuntu-arm64"},
 	}
 }
+
+// KernelConfigFiles returns the embedded base kernel config, shared additions,
+// and arch-specific additions for arch ("amd64" or "arm64").
+func KernelConfigFiles(arch string) (base, additions, archAdditions []byte, err error) {
+	base, err = assetsFS.ReadFile("assets/kernel-config-" + arch)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	additions, err = assetsFS.ReadFile("assets/kernel-config-additions")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	archAdditions, err = assetsFS.ReadFile("assets/kernel-config-additions-" + arch)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return base, additions, archAdditions, nil
+}

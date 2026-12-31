@@ -209,8 +209,11 @@ func BuildQEMUArgs(
 		// Redox's ps2d driver in VNC.
 		machine = strings.Replace(machine, "type=pc,", "type=q35,", 1)
 	}
-	if spec.OS == "android" {
+	if spec.OS == "android" && spec.Arch == "amd64" {
 		machine += ",vmport=off"
+	}
+	if spec.OS == "android" && spec.Arch == "arm64" && !strings.Contains(machine, "gic-version=") {
+		machine += ",gic-version=3"
 	}
 	if (spec.OS == "fuchsia" || spec.OS == "plan9") && spec.Arch == "arm64" {
 		// Zircon arm64 and 9front's 9qemu kernel both require GICv3 and a
@@ -250,8 +253,12 @@ func BuildQEMUArgs(
 	hasRNG := false
 	if spec.OS == "android" {
 		hasRNG = true
+		gpuDev := "virtio-vga"
+		if spec.Arch == "arm64" {
+			gpuDev = "virtio-gpu-pci,disable-legacy=on"
+		}
 		args = append(args,
-			"-device", "virtio-vga",
+			"-device", gpuDev,
 			"-device", "virtio-rng-pci",
 			"-device", "qemu-xhci",
 			"-device", "usb-wacom-tablet",

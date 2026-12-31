@@ -308,6 +308,30 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			NitroSandboxError: nitroErr,
 		}, true
 	case "android":
+		if spec.Distro == "aosp" {
+			console := "ttyS0"
+			if spec.Arch == "arm64" {
+				console = "ttyAMA0"
+			}
+			return Profile{
+				SSHUser:      "android",
+				SSHPassword:  "admin",
+				PoweroffCmd:  "reboot -p",
+				RAMMB:        4096,
+				CPUs:         4,
+				SmokeCmds:    []string{"uname -a", "getprop ro.build.version.release"},
+				Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+				QEMUBoot:     BootDirectKernel,
+				THVKVMBoot:   BootDirectKernel,
+				THVNitro:     BootDirectKernel,
+				DiskBus:      DiskVirtioBlk,
+				NICModel:     NICVirtioNet,
+				KernelArgs:   "console=" + console + ",115200 androidboot.console=" + console + " printk.devkmsg=on audit=0 panic=-1 loop.max_part=7 init=/init bootconfig",
+				NitroGPU:     true,
+				Desktop:      true,
+				NitroSandbox: true,
+			}, true
+		}
 		return Profile{
 			SSHUser:      "android",
 			SSHPassword:  "admin",
