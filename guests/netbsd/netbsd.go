@@ -283,10 +283,15 @@ printf 'BOOTSTRAP_%%s\n' OK
 
 	pkgPath := pkgPathAMD64
 	bootCfgHeader := "consdev=com0,115200\n"
+	bootCmd := "boot"
 	enableTTY00 := "sed -i.bak -E 's/^(tty00[[:space:]]+.*)[[:space:]]+off([[:space:]]|$)/\\1 on\\2/' /etc/ttys || true\nrm -f /etc/ttys.bak\n"
 	if arch == "arm64" {
 		pkgPath = pkgPathARM64
 		bootCfgHeader = ""
+		// Disable EFI runtime services on arm64 so arm_efirt_init does not data-abort
+		// when EDK2 2025.11 (CLOUDHV_EFI.fd or Homebrew edk2-aarch64-code.fd) maps
+		// RuntimeServices with strict page attributes.
+		bootCmd = "boot netbsd noefirt"
 		enableTTY00 = ""
 	}
 
@@ -323,7 +328,7 @@ chmod 0440 /usr/pkg/etc/sudoers.d/90-ci
 
 # Configure boot.cfg for immediate boot (no countdown) on root and ESP.
 cat > /boot.cfg << 'BOOTEOF'
-` + bootCfgHeader + `menu=Boot normally:rndseed /var/db/entropy-file;boot
+` + bootCfgHeader + `menu=Boot normally:rndseed /var/db/entropy-file;` + bootCmd + `
 default=1
 timeout=0
 clear=0
