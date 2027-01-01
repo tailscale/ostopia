@@ -90,6 +90,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(windows.New11LTSC())
 	r.Register(macos.NewSequoia())
 	r.Register(macos.NewTahoe())
+	r.Register(macos.NewGoldenGate())
 	cloudinit.RegisterAll(r)
 	r.Register(openbsd.New())
 	r.Register(openbsd.NewARM64())

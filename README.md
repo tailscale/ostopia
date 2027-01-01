@@ -9,7 +9,7 @@ Tailscale client issues on different systems (e.g.
 [Linux DNS](https://tailscale.com/blog/sisyphean-dns-client-linux)), where we
 often need [GUI desktop support](#gui).
 
-OStopia currently includes definitions for 109 guest images, 100 of which are
+OStopia currently includes definitions for 110 guest images, 100 of which are
 [pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
 can serve cached byte ranges on demand from
 [guestbd](https://pkg.go.dev/github.com/tailscale/tb/guestbd).
@@ -82,6 +82,7 @@ Virtualization.framework.
 
 * [macOS 15 Sequoia](https://www.apple.com/macos/): arm64
 * [macOS 26 Tahoe](https://www.apple.com/macos/): arm64
+* [macOS 27 Golden Gate](https://www.apple.com/macos/): arm64
 
 ### Other systems
 
