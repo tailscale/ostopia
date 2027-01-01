@@ -58,6 +58,8 @@ on:
           - linux-void-musl-rolling-arm64
           - linux-openwrt-25.12-amd64
           - linux-openwrt-25.12-arm64
+          - linux-ubuntu-22.04-amd64
+          - linux-ubuntu-22.04-arm64
           - linux-ubuntu-24.04-amd64
           - linux-ubuntu-24.04-arm64
           - linux-ubuntu-26.04-amd64

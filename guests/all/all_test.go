@@ -92,6 +92,8 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"linux-rocky-9-arm64",
 		"linux-rocky-10-amd64",
 		"linux-rocky-10-arm64",
+		"linux-ubuntu-22.04-amd64",
+		"linux-ubuntu-22.04-arm64",
 		"linux-ubuntu-24.04-amd64",
 		"linux-ubuntu-24.04-arm64",
 		"linux-ubuntu-26.04-amd64",
@@ -138,6 +140,9 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 	// Verify key short aliases resolve cleanly.
 	aliasChecks := map[string]string{
 		"ubuntu":                   "linux-ubuntu-26.04-amd64",
+		"ubuntu-22.04":             "linux-ubuntu-22.04-amd64",
+		"ubuntu-22.04-arm64":       "linux-ubuntu-22.04-arm64",
+		"ubuntu-jammy":             "linux-ubuntu-22.04-amd64",
 		"ubuntu-24.04":             "linux-ubuntu-24.04-amd64",
 		"ubuntu-26.04":             "linux-ubuntu-26.04-amd64",
 		"ubuntu-arm64":             "linux-ubuntu-26.04-arm64",
@@ -256,8 +261,8 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 	}
 
 	// Verify filtering by arch.
-	if got := r.Matching(image.Filter{OS: "linux", Distro: "ubuntu", Arch: "arm64"}); len(got) != 2 {
-		t.Fatalf("Matching(linux/ubuntu/arm64) = %d, want 2", len(got))
+	if got := r.Matching(image.Filter{OS: "linux", Distro: "ubuntu", Arch: "arm64"}); len(got) != 3 {
+		t.Fatalf("Matching(linux/ubuntu/arm64) = %d, want 3", len(got))
 	}
 
 	cfg, err := (ostopia.Config{

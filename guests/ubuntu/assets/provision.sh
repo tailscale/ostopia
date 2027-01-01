@@ -125,10 +125,15 @@ eatmydata apt-get install -y --no-install-recommends \
 # shared libraries and fonts; the browser binaries themselves are still
 # downloaded separately (see tailscale/corp#42044 for caching those).
 echo "=== provision.sh: apt-get install (playwright chromium deps) ==="
+if [ "$VERSION_CODENAME" = "jammy" ]; then
+	T64_PKGS=(libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcups2 libglib2.0-0)
+else
+	T64_PKGS=(libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcups2t64 libglib2.0-0t64)
+fi
 eatmydata apt-get install -y --no-install-recommends \
 	`# chromium deps` \
-	libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
-	libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 \
+	"${T64_PKGS[@]}" \
+	libcairo2 libdbus-1-3 libdrm2 libgbm1 \
 	libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
 	libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
 	`# tools` \

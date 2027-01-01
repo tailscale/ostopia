@@ -22,6 +22,7 @@ echo "127.0.0.1 $(hostname)" >> /etc/hosts
 echo "=== base.sh: debootstrap ($CODENAME/$ARCH) ==="
 INCLUDE_PKGS="eatmydata,openssh-server,systemd,unzip,rsync,apt,curl,git,ca-certificates,gnupg,iputils-ping,sudo,iproute2"
 case "$CODENAME" in
+    jammy)    INCLUDE_PKGS="${INCLUDE_PKGS},libicu70" ;;
     noble)    INCLUDE_PKGS="${INCLUDE_PKGS},libicu74" ;;
     resolute) INCLUDE_PKGS="${INCLUDE_PKGS},libicu78" ;;
 esac

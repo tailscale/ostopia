@@ -97,6 +97,8 @@ func (o Options) normalized() Options {
 	}
 	if o.Codename == "" {
 		switch o.Version {
+		case "22.04":
+			o.Codename = "jammy"
 		case "26.04":
 			o.Codename = "resolute"
 		default:
@@ -129,6 +131,26 @@ func (o Options) ImageSpec() image.Spec {
 		Distro:  "ubuntu",
 		Version: o.Version,
 		Arch:    o.Arch,
+	}
+}
+
+// Ubuntu2204AMD64 returns default Options for Ubuntu 22.04 (jammy) on amd64.
+func Ubuntu2204AMD64() Options {
+	return Options{
+		Version:  "22.04",
+		Codename: "jammy",
+		Arch:     "amd64",
+		Aliases:  []string{"ubuntu-22.04", "ubuntu-jammy"},
+	}
+}
+
+// Ubuntu2204ARM64 returns default Options for Ubuntu 22.04 (jammy) on arm64.
+func Ubuntu2204ARM64() Options {
+	return Options{
+		Version:  "22.04",
+		Codename: "jammy",
+		Arch:     "arm64",
+		Aliases:  []string{"ubuntu-22.04-arm64", "ubuntu-jammy-arm64"},
 	}
 }
 

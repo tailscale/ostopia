@@ -65,6 +65,8 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 		o = *opts
 	}
 	for _, uo := range []ubuntu.Options{
+		ubuntu.Ubuntu2204AMD64(),
+		ubuntu.Ubuntu2204ARM64(),
 		ubuntu.Ubuntu2404AMD64(),
 		ubuntu.Ubuntu2404ARM64(),
 		ubuntu.Ubuntu2604AMD64(),
