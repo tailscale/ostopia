@@ -14,6 +14,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
@@ -184,6 +186,38 @@ func unpackVendorBootV4Ramdisk(img []byte) ([]byte, error) {
 		return nil, fmt.Errorf("invalid vendor_boot v4 ramdisk range (off=%d size=%d len=%d)", off, vramSize, len(img))
 	}
 	return img[off : off+vramSize], nil
+}
+
+// filterCPIONewc copies all entries from a newc cpio archive whose names
+// satisfy keep, preserving the trailing TRAILER!!! entry.
+func filterCPIONewc(cpio []byte, keep func(name string) bool) []byte {
+	var out bytes.Buffer
+	off := 0
+	for off+110 <= len(cpio) {
+		if string(cpio[off:off+6]) != "070701" {
+			break
+		}
+		fsz, err1 := strconv.ParseUint(string(cpio[off+54:off+62]), 16, 64)
+		nsz, err2 := strconv.ParseUint(string(cpio[off+94:off+102]), 16, 64)
+		if err1 != nil || err2 != nil || nsz == 0 || off+110+int(nsz) > len(cpio) {
+			break
+		}
+		name := string(cpio[off+110 : off+110+int(nsz)-1])
+		doff := (off + 110 + int(nsz) + 3) &^ 3
+		end := (doff + int(fsz) + 3) &^ 3
+		if end > len(cpio) {
+			break
+		}
+		if name == "TRAILER!!!" {
+			out.Write(cpio[off:end])
+			break
+		}
+		if keep(name) {
+			out.Write(cpio[off:end])
+		}
+		off = end
+	}
+	return out.Bytes()
 }
 
 // readCPIONewcFile returns the contents of wantPath from an SVR4 newc CPIO
@@ -575,6 +609,190 @@ func extractLPPartitions(sparseSuperPath, outDir string, wantNames map[string]bo
 			return nil, err
 		}
 		extracted[pname] = dstPath
+	}
+	return extracted, nil
+}
+
+// extractLPPartitionsFromZip extracts the requested logical partitions from
+// super.img inside zipPath into outDir/<name>.img. When super.img is a raw
+// (non-sparse) LP image, it streams directly from the zip entry sequentially
+// without writing the multi-GiB super.img to disk.
+func extractLPPartitionsFromZip(zipPath, member, outDir string, wantNames map[string]bool) (map[string]string, error) {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, err
+	}
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+
+	var zf *zip.File
+	for _, f := range zr.File {
+		if f.Name == member {
+			zf = f
+			break
+		}
+	}
+	if zf == nil {
+		return nil, fmt.Errorf("%s not found in %s", member, zipPath)
+	}
+
+	rc, err := zf.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+
+	// Peek the first 4 bytes to detect Android sparse vs raw LP image.
+	var magic [4]byte
+	if _, err := io.ReadFull(rc, magic[:]); err != nil {
+		return nil, fmt.Errorf("reading %s magic: %w", member, err)
+	}
+	if binary.LittleEndian.Uint32(magic[:]) == 0xED26FF3A {
+		_ = rc.Close()
+		tmpSparse := filepath.Join(outDir, ".super-sparse.img")
+		if err := extractZipEntry(zipPath, member, tmpSparse); err != nil {
+			return nil, err
+		}
+		defer os.Remove(tmpSparse)
+		return extractLPPartitions(tmpSparse, outDir, wantNames)
+	}
+
+	// Skip from offset 4 to the primary LP metadata header at offset 12288 (0x3000).
+	if _, err := io.CopyN(io.Discard, rc, 12288-4); err != nil {
+		return nil, fmt.Errorf("seeking to LP header in %s: %w", member, err)
+	}
+	var mhdr [256]byte
+	if _, err := io.ReadFull(rc, mhdr[:]); err != nil {
+		return nil, fmt.Errorf("reading LP header in %s: %w", member, err)
+	}
+	if binary.LittleEndian.Uint32(mhdr[0:4]) != 0x414C5030 {
+		return nil, fmt.Errorf("bad LP metadata magic in %s/%s", zipPath, member)
+	}
+	hsz := int64(binary.LittleEndian.Uint32(mhdr[8:12]))
+	tablesSize := int64(binary.LittleEndian.Uint32(mhdr[44:48]))
+	pOff := binary.LittleEndian.Uint32(mhdr[80:84])
+	pNum := binary.LittleEndian.Uint32(mhdr[84:88])
+	pEsz := binary.LittleEndian.Uint32(mhdr[88:92])
+	eOff := binary.LittleEndian.Uint32(mhdr[92:96])
+	eNum := binary.LittleEndian.Uint32(mhdr[96:100])
+	eEsz := binary.LittleEndian.Uint32(mhdr[100:104])
+
+	if hsz > 256 {
+		if _, err := io.CopyN(io.Discard, rc, hsz-256); err != nil {
+			return nil, err
+		}
+	}
+	tables := make([]byte, tablesSize)
+	if _, err := io.ReadFull(rc, tables); err != nil {
+		return nil, fmt.Errorf("reading LP tables in %s: %w", member, err)
+	}
+	curPos := 12288 + hsz + tablesSize
+
+	type lpExtent struct {
+		numSec     uint64
+		targetType uint32
+		targetData uint64
+	}
+	extents := make([]lpExtent, eNum)
+	for i := uint32(0); i < eNum; i++ {
+		eb := tables[eOff+i*eEsz : eOff+(i+1)*eEsz]
+		extents[i] = lpExtent{
+			numSec:     binary.LittleEndian.Uint64(eb[0:8]),
+			targetType: binary.LittleEndian.Uint32(eb[8:12]),
+			targetData: binary.LittleEndian.Uint64(eb[12:20]),
+		}
+	}
+
+	type copySpan struct {
+		srcOff int64
+		length int64
+		dstOff int64
+		file   *os.File
+	}
+	var spans []copySpan
+	extracted := make(map[string]string)
+	openFiles := make([]*os.File, 0, len(wantNames))
+	defer func() {
+		for _, f := range openFiles {
+			_ = f.Close()
+		}
+	}()
+
+	for i := uint32(0); i < pNum; i++ {
+		pb := tables[pOff+i*pEsz : pOff+(i+1)*pEsz]
+		pname := strings.TrimRight(string(pb[:36]), "\x00")
+		if !wantNames[pname] {
+			continue
+		}
+		firstExt := binary.LittleEndian.Uint32(pb[40:44])
+		numExt := binary.LittleEndian.Uint32(pb[44:48])
+		dstPath := filepath.Join(outDir, pname+".img")
+		outF, err := os.Create(dstPath)
+		if err != nil {
+			return nil, err
+		}
+		openFiles = append(openFiles, outF)
+		extracted[pname] = dstPath
+
+		var outOff int64
+		for j := uint32(0); j < numExt; j++ {
+			ex := extents[firstExt+j]
+			nbytes := int64(ex.numSec * 512)
+			if ex.targetType == 0 {
+				spans = append(spans, copySpan{
+					srcOff: int64(ex.targetData * 512),
+					length: nbytes,
+					dstOff: outOff,
+					file:   outF,
+				})
+			}
+			outOff += nbytes
+		}
+		if err := outF.Truncate(outOff); err != nil {
+			return nil, err
+		}
+	}
+
+	// Sort spans by source offset so we stream super.img in a single forward pass.
+	slices.SortFunc(spans, func(a, b copySpan) int {
+		if a.srcOff < b.srcOff {
+			return -1
+		}
+		if a.srcOff > b.srcOff {
+			return 1
+		}
+		return 0
+	})
+
+	buf := make([]byte, 4<<20)
+	for _, sp := range spans {
+		if sp.srcOff < curPos {
+			return nil, fmt.Errorf("overlapping LP extents at offset %d (curPos=%d)", sp.srcOff, curPos)
+		}
+		if sp.srcOff > curPos {
+			if _, err := io.CopyN(io.Discard, rc, sp.srcOff-curPos); err != nil {
+				return nil, fmt.Errorf("skipping to extent offset %d: %w", sp.srcOff, err)
+			}
+			curPos = sp.srcOff
+		}
+		rem := sp.length
+		dstOff := sp.dstOff
+		for rem > 0 {
+			n := int(min(rem, int64(len(buf))))
+			if _, err := io.ReadFull(rc, buf[:n]); err != nil {
+				return nil, fmt.Errorf("reading extent at %d: %w", curPos, err)
+			}
+			if !isAllZero(buf[:n]) {
+				if _, err := sp.file.WriteAt(buf[:n], dstOff); err != nil {
+					return nil, err
+				}
+			}
+			curPos += int64(n)
+			dstOff += int64(n)
+			rem -= int64(n)
+		}
 	}
 	return extracted, nil
 }

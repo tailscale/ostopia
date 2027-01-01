@@ -91,6 +91,12 @@ on:
           - xnulinux-2026.12-arm64
           - android-aosp-8.1-amd64
           - android-aosp-8.1-arm64
+          - android-aosp-11-amd64
+          - android-aosp-11-arm64
+          - android-aosp-12-amd64
+          - android-aosp-12-arm64
+          - android-aosp-13-amd64
+          - android-aosp-13-arm64
           - android-aosp-14-amd64
           - android-aosp-14-arm64
           - android-aosp-15-amd64

@@ -9,7 +9,7 @@ Tailscale client issues on different systems (e.g.
 [Linux DNS](https://tailscale.com/blog/sisyphean-dns-client-linux)), where we
 often need [GUI desktop support](#gui).
 
-OStopia currently includes definitions for 103 guest images, 94 of which are
+OStopia currently includes definitions for 109 guest images, 100 of which are
 [pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
 can serve cached byte ranges on demand from
 [guestnet](https://pkg.go.dev/github.com/tailscale/tb/guestnet).
@@ -86,7 +86,7 @@ Virtualization.framework.
 ### Other systems
 
 * [Android](https://source.android.com/)
-  * [AOSP](https://source.android.com/) 8.1, 14, 15, 16, 17: amd64, arm64
+  * [AOSP](https://source.android.com/) 8.1, 11, 12, 13, 14, 15, 16, 17: amd64, arm64
   * [BlissOS 20.2](https://blissos.org/): amd64
 * [Apache NuttX 13.1.1](https://nuttx.apache.org/) (POSIX RTOS, Dropbear SSH): amd64
 * [FreeDOS 1.4](https://www.freedos.org/): 386 (VNC playground, no SSH)

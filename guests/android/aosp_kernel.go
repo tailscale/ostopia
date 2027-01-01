@@ -18,10 +18,21 @@ import (
 //go:embed assets/kernel-config-android
 var aospKernelConfigAndroid []byte
 
+//go:embed assets/kernel-config-android515
+var aosp515KernelConfig []byte
+
+//go:embed assets/xt_quota2.c
+var aosp515XtQuota2C []byte
+
+//go:embed assets/xt_quota2.h
+var aosp515XtQuota2H []byte
+
 const (
-	aospKernelVersion  = "6.18.71"
-	aospKernelTarball  = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-" + aospKernelVersion + ".tar.xz"
-	aospDockerImageTag = "ostopia-aosp-build:1"
+	aospKernelVersion    = "6.18.71"
+	aospKernelTarball    = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-" + aospKernelVersion + ".tar.xz"
+	aosp515KernelVersion = "5.15.227"
+	aosp515KernelTarball = "https://cdn.kernel.org/pub/linux/kernel/v5.x/linux-" + aosp515KernelVersion + ".tar.xz"
+	aospDockerImageTag   = "ostopia-aosp-build:1"
 )
 
 // aospPatchKernelPy applies the minimal upstream Linux 6.18 compatibility
@@ -227,6 +238,280 @@ chmod 644 /out/kernel
 		"-v", outDir+":/out",
 		aospDockerImageTag, "bash", "/in/build.sh"); err != nil {
 		return "", fmt.Errorf("compiling AOSP kernel (%s): %w", arch, err)
+	}
+
+	if err := os.MkdirAll(kDir, 0o755); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(filepath.Join(outDir, "kernel"))
+	if err != nil {
+		return "", err
+	}
+	tmp := kernelPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, kernelPath); err != nil {
+		return "", err
+	}
+	return kernelPath, nil
+}
+
+// aosp515PatchKernelPy applies minimal Android 11/12/13 compatibility patches
+// to upstream Linux 5.15 LTS. It enables DRM_RENDER_ALLOW on dumb-buffer
+// ioctls for minigbm virtgpu_dumb on renderD128, adds the AOSP android13-5.15
+// xt_quota2 netfilter match required by Android 12/13 netd, and converts
+// drivers/gpu/drm/tiny/bochs.c from DRM_GEM_VRAM_DRIVER (which lacks DMA-BUF
+// PRIME export and is capped at 16 MiB VRAM) to DRM_GEM_SHMEM_DRIVER_OPS with
+// DRIVER_RENDER, RGBA/BGRA formats, and the "virtio_gpu" driver name so
+// thv-kvm's Bochs display (1234:1111) works with Android 11/12/13 minigbm and
+// SurfaceFlinger RenderEngine.
+const aosp515PatchKernelPy = `#!/usr/bin/env python3
+import re, shutil
+
+drm_path = "drivers/gpu/drm/drm_ioctl.c"
+drm = open(drm_path).read()
+for ioctl_name, fn_name in (
+    ("DRM_IOCTL_MODE_CREATE_DUMB", "drm_mode_create_dumb_ioctl"),
+    ("DRM_IOCTL_MODE_MAP_DUMB", "drm_mode_mmap_dumb_ioctl"),
+    ("DRM_IOCTL_MODE_DESTROY_DUMB", "drm_mode_destroy_dumb_ioctl"),
+):
+    pat = re.compile(rf"DRM_IOCTL_DEF\({ioctl_name},\s*{fn_name},\s*([^)]+)\)")
+    m = pat.search(drm)
+    assert m, f"missing {ioctl_name} in {drm_path}"
+    flags = m.group(1).strip()
+    if "DRM_RENDER_ALLOW" not in flags:
+        new_flags = "DRM_RENDER_ALLOW" if flags == "0" else f"{flags} | DRM_RENDER_ALLOW"
+        drm = drm[:m.start()] + f"DRM_IOCTL_DEF({ioctl_name}, {fn_name}, {new_flags})" + drm[m.end():]
+open(drm_path, "w").write(drm)
+
+shutil.copyfile("/in/xt_quota2.c", "net/netfilter/xt_quota2.c")
+shutil.copyfile("/in/xt_quota2.h", "include/linux/netfilter/xt_quota2.h")
+
+kcfg_path = "net/netfilter/Kconfig"
+kcfg = open(kcfg_path).read()
+if "NETFILTER_XT_MATCH_QUOTA2" not in kcfg:
+    needle = "config NETFILTER_XT_MATCH_QUOTA\n"
+    assert needle in kcfg, f"missing {needle!r} in {kcfg_path}"
+    snippet = """config NETFILTER_XT_MATCH_QUOTA2
+	tristate '"quota2" match support'
+	depends on NETFILTER_ADVANCED
+	help
+	  This option adds the Android xt_quota2 netfilter match.
+
+config NETFILTER_XT_MATCH_QUOTA2_LOG
+	bool '"quota2" NFLOG support'
+	depends on NETFILTER_XT_MATCH_QUOTA2
+	default y
+	help
+	  Enable netlink notifications on quota2 expiry.
+
+"""
+    kcfg = kcfg.replace(needle, snippet + needle, 1)
+    open(kcfg_path, "w").write(kcfg)
+
+mk_path = "net/netfilter/Makefile"
+mk = open(mk_path).read()
+if "xt_quota2.o" not in mk:
+    needle = "obj-$(CONFIG_NETFILTER_XT_MATCH_QUOTA) += xt_quota.o\n"
+    assert needle in mk, f"missing {needle!r} in {mk_path}"
+    mk = mk.replace(needle, needle + "obj-$(CONFIG_NETFILTER_XT_MATCH_QUOTA2) += xt_quota2.o\n", 1)
+    open(mk_path, "w").write(mk)
+
+tiny_kcfg_path = "drivers/gpu/drm/tiny/Kconfig"
+tiny_kcfg = open(tiny_kcfg_path).read()
+old_bk = "config DRM_BOCHS\n\ttristate \"DRM Support for bochs dispi vga interface (qemu stdvga)\"\n\tdepends on DRM && PCI && MMU\n\tselect DRM_KMS_HELPER\n"
+assert old_bk in tiny_kcfg, f"missing DRM_BOCHS in {tiny_kcfg_path}"
+if "select DRM_GEM_SHMEM_HELPER" not in tiny_kcfg.split(old_bk, 1)[1].split("config ", 1)[0]:
+    tiny_kcfg = tiny_kcfg.replace(old_bk, old_bk + "\tselect DRM_GEM_SHMEM_HELPER\n", 1)
+    open(tiny_kcfg_path, "w").write(tiny_kcfg)
+
+bochs_path = "drivers/gpu/drm/tiny/bochs.c"
+bochs = open(bochs_path).read()
+for old, new in (
+    (
+        "#include <drm/drm_gem_vram_helper.h>\n",
+        "#include <linux/dma-buf-map.h>\n#include <drm/drm_damage_helper.h>\n#include <drm/drm_format_helper.h>\n#include <drm/drm_gem_atomic_helper.h>\n#include <drm/drm_gem_shmem_helper.h>\n",
+    ),
+    (
+        "\tcase DRM_FORMAT_XRGB8888:\n",
+        "\tcase DRM_FORMAT_XRGB8888:\n\tcase DRM_FORMAT_ARGB8888:\n\tcase DRM_FORMAT_ABGR8888:\n\tcase DRM_FORMAT_XBGR8888:\n",
+    ),
+    (
+        "static const uint32_t bochs_formats[] = {\n\tDRM_FORMAT_XRGB8888,\n\tDRM_FORMAT_BGRX8888,\n};",
+        "static const uint32_t bochs_formats[] = {\n\tDRM_FORMAT_XRGB8888,\n\tDRM_FORMAT_ARGB8888,\n\tDRM_FORMAT_ABGR8888,\n\tDRM_FORMAT_XBGR8888,\n\tDRM_FORMAT_BGRX8888,\n};",
+    ),
+    (
+        """static void bochs_plane_update(struct bochs_device *bochs, struct drm_plane_state *state)
+{
+\tstruct drm_gem_vram_object *gbo;
+\ts64 gpu_addr;
+
+\tif (!state->fb || !bochs->stride)
+\t\treturn;
+
+\tgbo = drm_gem_vram_of_gem(state->fb->obj[0]);
+\tgpu_addr = drm_gem_vram_offset(gbo);
+\tif (WARN_ON_ONCE(gpu_addr < 0))
+\t\treturn; /* Bug: we didn't pin the BO to VRAM in prepare_fb. */
+
+\tbochs_hw_setbase(bochs,
+\t\t\t state->crtc_x,
+\t\t\t state->crtc_y,
+\t\t\t state->fb->pitches[0],
+\t\t\t state->fb->offsets[0] + gpu_addr);
+\tbochs_hw_setformat(bochs, state->fb->format);
+}""",
+        """static void bochs_plane_update(struct bochs_device *bochs, struct drm_plane_state *state)
+{
+\tstruct drm_shadow_plane_state *shadow_plane_state = to_drm_shadow_plane_state(state);
+\tstruct drm_framebuffer *fb = state->fb;
+\tstruct drm_rect rect;
+\tint idx;
+
+\tif (!fb || !bochs->stride || !bochs->fb_map)
+\t\treturn;
+\tif (!drm_dev_enter(bochs->dev, &idx))
+\t\treturn;
+
+\tbochs_hw_setbase(bochs, state->crtc_x, state->crtc_y, fb->pitches[0], 0);
+\tbochs_hw_setformat(bochs, fb->format);
+\trect.x1 = 0;
+\trect.y1 = 0;
+\trect.x2 = min_t(int, fb->width, bochs->xres);
+\trect.y2 = min_t(int, fb->height, bochs->yres);
+\tif (shadow_plane_state->data[0].vaddr && rect.x2 > 0 && rect.y2 > 0)
+\t\tdrm_fb_memcpy_dstclip(bochs->fb_map, fb->pitches[0],
+\t\t\t\t      shadow_plane_state->data[0].vaddr, fb, &rect);
+\tdrm_dev_exit(idx);
+}""",
+    ),
+    (
+        "\t.prepare_fb = drm_gem_vram_simple_display_pipe_prepare_fb,\n\t.cleanup_fb = drm_gem_vram_simple_display_pipe_cleanup_fb,\n",
+        "\tDRM_GEM_SIMPLE_DISPLAY_PIPE_SHADOW_PLANE_FUNCS,\n",
+    ),
+    (
+        "\tif (mode_cmd->pixel_format != DRM_FORMAT_XRGB8888 &&\n\t    mode_cmd->pixel_format != DRM_FORMAT_BGRX8888)\n",
+        "\tif (mode_cmd->pixel_format != DRM_FORMAT_XRGB8888 &&\n\t    mode_cmd->pixel_format != DRM_FORMAT_ARGB8888 &&\n\t    mode_cmd->pixel_format != DRM_FORMAT_ABGR8888 &&\n\t    mode_cmd->pixel_format != DRM_FORMAT_XBGR8888 &&\n\t    mode_cmd->pixel_format != DRM_FORMAT_BGRX8888)\n",
+    ),
+    (
+        "\t.mode_valid = drm_vram_helper_mode_valid,\n",
+        "",
+    ),
+    (
+        "\tret = drmm_vram_helper_init(dev, bochs->fb_base, bochs->fb_size);\n\tif (ret)\n\t\treturn ret;\n",
+        "",
+    ),
+    (
+        "\t.driver_features\t= DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,\n",
+        "\t.driver_features\t= DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC | DRIVER_RENDER,\n",
+    ),
+    (
+        '\t.name\t\t\t= "bochs-drm",\n',
+        '\t.name\t\t\t= "virtio_gpu",\n',
+    ),
+    (
+        "\tDRM_GEM_VRAM_DRIVER,\n",
+        "\tDRM_GEM_SHMEM_DRIVER_OPS,\n",
+    ),
+):
+    assert old in bochs, f"missing {old!r} in {bochs_path}"
+    bochs = bochs.replace(old, new, 1)
+open(bochs_path, "w").write(bochs)
+`
+
+// ensureAOSP515Kernel builds (or returns from cache) the shared Linux 5.15 LTS
+// Android kernel for Android 11, 12, and 13 (amd64 bzImage or arm64 Image).
+func ensureAOSP515Kernel(ctx context.Context, tc *buildy.TargetContext, cacheRoot, arch string) (string, error) {
+	h := sha256.New()
+	h.Write([]byte(aosp515KernelVersion + ":" + arch + "\n"))
+	h.Write(aosp515KernelConfig)
+	h.Write([]byte(aosp515PatchKernelPy))
+	h.Write(aosp515XtQuota2C)
+	h.Write(aosp515XtQuota2H)
+	tag := fmt.Sprintf("%s-%s-%x", aosp515KernelVersion, arch, h.Sum(nil)[:6])
+
+	kDir := filepath.Join(cacheRoot, "android-aosp-kernel", tag)
+	kernelPath := filepath.Join(kDir, "kernel")
+	if _, err := os.Stat(kernelPath); err == nil {
+		tc.Logf("reusing cached Android 5.15 %s kernel in %s", arch, kDir)
+		return kernelPath, nil
+	}
+
+	if err := ensureAOSPDockerImage(ctx, tc); err != nil {
+		return "", fmt.Errorf("building AOSP Docker image: %w", err)
+	}
+
+	workDir, err := os.MkdirTemp("", "ostopia-aosp515-kbuild-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(workDir)
+
+	inDir := filepath.Join(workDir, "in")
+	outDir := filepath.Join(workDir, "out")
+	if err := os.MkdirAll(inDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return "", err
+	}
+	for name, data := range map[string][]byte{
+		"config-a515":   aosp515KernelConfig,
+		"patch_k515.py": []byte(aosp515PatchKernelPy),
+		"xt_quota2.c":   aosp515XtQuota2C,
+		"xt_quota2.h":   aosp515XtQuota2H,
+	} {
+		if err := os.WriteFile(filepath.Join(inDir, name), data, 0o644); err != nil {
+			return "", err
+		}
+	}
+
+	buildScript := fmt.Sprintf(`#!/bin/bash
+set -euo pipefail
+mkdir -p /build && cd /build
+curl -fsSL --retry 3 %q -o linux.tar.xz
+tar xf linux.tar.xz && rm linux.tar.xz
+cd linux-%s
+python3 /in/patch_k515.py
+
+HOST_ARCH="$(uname -m)"
+if [ %q = "arm64" ]; then
+    KARCH=arm64
+    CC_PREFIX=""
+    if [ "$HOST_ARCH" != "aarch64" ]; then
+        CC_PREFIX="aarch64-linux-gnu-"
+    fi
+    make ARCH="$KARCH" CROSS_COMPILE="$CC_PREFIX" defconfig
+    cat /in/config-a515 >> .config
+    make ARCH="$KARCH" CROSS_COMPILE="$CC_PREFIX" olddefconfig
+    make ARCH="$KARCH" CROSS_COMPILE="$CC_PREFIX" -j"$(nproc)" Image
+    cp arch/arm64/boot/Image /out/kernel
+else
+    KARCH=x86_64
+    CC_PREFIX=""
+    if [ "$HOST_ARCH" != "x86_64" ]; then
+        CC_PREFIX="x86_64-linux-gnu-"
+    fi
+    make ARCH="$KARCH" CROSS_COMPILE="$CC_PREFIX" defconfig
+    cat /in/config-a515 >> .config
+    make ARCH="$KARCH" CROSS_COMPILE="$CC_PREFIX" olddefconfig
+    make ARCH="$KARCH" CROSS_COMPILE="$CC_PREFIX" -j"$(nproc)" bzImage
+    cp arch/x86/boot/bzImage /out/kernel
+fi
+chmod 644 /out/kernel
+`, aosp515KernelTarball, aosp515KernelVersion, arch)
+
+	if err := os.WriteFile(filepath.Join(inDir, "build.sh"), []byte(buildScript), 0o755); err != nil {
+		return "", err
+	}
+
+	tc.Logf("compiling Linux %s Android 11-13 kernel (%s) in Docker...", aosp515KernelVersion, arch)
+	if err := tc.Command(ctx, "docker", "run", "--rm",
+		"-v", inDir+":/in:ro",
+		"-v", outDir+":/out",
+		aospDockerImageTag, "bash", "/in/build.sh"); err != nil {
+		return "", fmt.Errorf("compiling Android 5.15 kernel (%s): %w", arch, err)
 	}
 
 	if err := os.MkdirAll(kDir, 0o755); err != nil {

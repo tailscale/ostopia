@@ -333,6 +333,37 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 					NitroSandbox: true,
 				}, true
 			}
+			if spec.Version == "11" {
+				bootDevs := "pci0000:00/0000:00:01.0,pci0000:00/0000:00:02.0,pci0000:00/0000:00:03.0,pci0000:00/0000:00:04.0,pci0000:00/0000:00:05.0,pci0000:00/0000:00:06.0,pci0000:01/0000:01:00.0"
+				archArgs := " no_timer_check"
+				if spec.Arch == "arm64" {
+					bootDevs = "4010000000.pcie,30000000.pci,pci0000:00/0000:00:01.0,pci0000:01/0000:01:00.0"
+					archArgs = ""
+				}
+				return Profile{
+					SSHUser:      "android",
+					SSHPassword:  "admin",
+					PoweroffCmd:  "reboot -p",
+					RAMMB:        4096,
+					CPUs:         4,
+					SmokeCmds:    []string{"uname -a", "getprop ro.build.version.release"},
+					Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+					QEMUBoot:     BootDirectKernel,
+					THVKVMBoot:   BootDirectKernel,
+					THVNitro:     BootDirectKernel,
+					DiskBus:      DiskVirtioBlk,
+					NICModel:     NICVirtioNet,
+					KernelArgs:   "console=" + console + ",115200 androidboot.console=" + console + archArgs + " printk.devkmsg=on androidboot.force_normal_boot=1 androidboot.hardware=cutf_cvm androidboot.fstab_suffix=ext4 androidboot.slot_suffix=_a androidboot.selinux=permissive androidboot.boot_devices=" + bootDevs + " androidboot.hardware.egl=angle androidboot.hardware.vulkan=pastel androidboot.hardware.gralloc=minigbm androidboot.hardware.hwcomposer=ranchu androidboot.hardware.hwcomposer.mode=client androidboot.lcd_density=320 androidboot.opengles.version=196609 androidboot.cpuvulkan.version=4198400 androidboot.serialno=CUTTLEFISHAVD01 firmware_class.path=/vendor/etc/ init=/init audit=0 panic=-1",
+					NitroGPU:     true,
+					Desktop:      true,
+					NitroSandbox: true,
+				}, true
+			}
+			archArgs := ""
+			if spec.Arch == "amd64" {
+				// Cloud Hypervisor / WHPX does not wire a legacy 8254 PIT to IO-APIC pin 2.
+				archArgs = " no_timer_check"
+			}
 			return Profile{
 				SSHUser:      "android",
 				SSHPassword:  "admin",
@@ -346,7 +377,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 				THVNitro:     BootDirectKernel,
 				DiskBus:      DiskVirtioBlk,
 				NICModel:     NICVirtioNet,
-				KernelArgs:   "console=" + console + ",115200 androidboot.console=" + console + " printk.devkmsg=on audit=0 panic=-1 loop.max_part=7 init=/init bootconfig",
+				KernelArgs:   "console=" + console + ",115200 androidboot.console=" + console + archArgs + " printk.devkmsg=on firmware_class.path=/vendor/etc/ audit=0 panic=-1 loop.max_part=7 init=/init bootconfig",
 				NitroGPU:     true,
 				Desktop:      true,
 				NitroSandbox: true,
