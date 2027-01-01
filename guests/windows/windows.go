@@ -445,6 +445,67 @@ waitLoop:
 	case <-time.After(10 * time.Second):
 		return errors.New("timed out waiting for Windows serial console EOF")
 	}
+	if nitro {
+		// After mbr2gpt converts the disk under SeaBIOS, the very first UEFI
+		// boot performs a one-time Windows Boot Manager / PnP reboot. Settle
+		// that reboot once under OVMF with modern VirtIO 1.0 devices so every
+		// subsequent boot on thv-kvm (--guest-reset-action=exit-vmm), thv-whpx,
+		// and thv-nitro reaches SSH on the first boot.
+		if err := settleNitroUEFI(ctx, tc, outDisk); err != nil {
+			return fmt.Errorf("settling Nitro UEFI first boot: %w", err)
+		}
+	}
+	return nil
+}
+
+func settleNitroUEFI(ctx context.Context, tc *buildy.TargetContext, disk string) error {
+	ovmf := qemu.FindAMD64Firmware()
+	if ovmf == "" {
+		return errors.New("OVMF amd64 UEFI firmware not found")
+	}
+	sshPort, err := qemubuild.FreeTCPPort()
+	if err != nil {
+		return err
+	}
+	tmpDir, err := os.MkdirTemp("", "win-uefi-settle-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	bin, machine, cpu := qemu.BootDefaultsForArch("amd64")
+	serialLog := filepath.Join(tmpDir, "serial.log")
+	args := []string{
+		"-name", "windows-uefi-settle",
+		"-machine", machine,
+		"-cpu", cpu,
+		"-smp", "4",
+		"-m", "4096",
+		"-nodefaults",
+		"-drive", fmt.Sprintf("if=pflash,format=raw,readonly=on,file=%s", ovmf),
+		"-device", "VGA",
+		"-drive", fmt.Sprintf("id=hd0,file=%s,format=qcow2,if=none,cache=writeback", disk),
+		"-device", "virtio-blk-pci,drive=hd0,disable-legacy=on,bootindex=1",
+		"-device", "virtio-net-pci,netdev=net0,disable-legacy=on",
+		"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
+		"-serial", "file:" + serialLog,
+		"-display", "none",
+	}
+	tc.Logf("settling post-mbr2gpt UEFI first boot under OVMF (SSH port %d)...", sshPort)
+	vm, err := qemubuild.StartRawVM(ctx, qemu.ResolveBin(bin), args, serialLog, tc.Output(), tc.Logf)
+	if err != nil {
+		return err
+	}
+	sc, err := qemubuild.WaitForSSH(ctx, sshPort, "Administrator", []ssh.AuthMethod{ssh.Password("admin")}, 5*time.Minute, tc.Logf)
+	if err != nil {
+		vm.Kill()
+		return err
+	}
+	_ = qemubuild.SSHRun(sc, "Stop-Computer -Force", tc.Logf)
+	sc.Close()
+	if err := vm.Wait(2 * time.Minute); err != nil {
+		vm.Kill()
+	}
 	return nil
 }
 
