@@ -12,7 +12,7 @@ often need [GUI desktop support](#gui).
 OStopia currently includes definitions for 109 guest images, 100 of which are
 [pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
 can serve cached byte ranges on demand from
-[guestnet](https://pkg.go.dev/github.com/tailscale/tb/guestnet).
+[guestbd](https://pkg.go.dev/github.com/tailscale/tb/guestbd).
 
 ### Linux
 
