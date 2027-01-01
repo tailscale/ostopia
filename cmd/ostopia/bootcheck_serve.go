@@ -279,7 +279,7 @@ func buildServePageData(
 			case e.Key.VMM == "thv" && e.Key.Accel == "whpx":
 				pd.ShowTHVWin = true
 				row.THVWin = mergeServeCell(row.THVWin, sc)
-			case e.Key.VMM == "thv" && e.Key.Accel == "hvf":
+			case e.Key.VMM == "thv" && (e.Key.Accel == "hvf" || e.Key.Accel == "vz"):
 				pd.ShowTHVMac = true
 				row.THVMac = mergeServeCell(row.THVMac, sc)
 			case e.Key.VMM == "firecracker" || e.Key.VMM == "mantsana":

@@ -134,6 +134,9 @@ func detectAccel(spec image.Spec, be vmboot.Backend) string {
 		case "windows":
 			return "whpx"
 		case "darwin":
+			if spec.OS == "macos" {
+				return "vz"
+			}
 			return "hvf"
 		default:
 			return "kvm"

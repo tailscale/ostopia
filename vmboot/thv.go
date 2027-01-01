@@ -51,6 +51,25 @@ func buildTHVArgsForOS(
 	bootMode BootMode,
 	nbdSock, tapName, serialLog, displaySock string,
 ) []string {
+	if bootMode == BootMacOSVZ {
+		if hostOS != "darwin" || nitro || img == nil || img.Disk == "" {
+			return nil
+		}
+		diskArg := "path=nbd+unix://" + nbdSock
+		if strings.HasPrefix(nbdSock, "nbd://") || strings.HasPrefix(nbdSock, "nbd+unix://") {
+			diskArg = "path=" + nbdSock
+		}
+		return []string{
+			"--macos-vz", "dir=" + filepath.Dir(img.Disk),
+			"--cpus", fmt.Sprintf("boot=%d", prof.CPUs),
+			"--memory", fmt.Sprintf("size=%dM", prof.RAMMB),
+			"--disk", diskArg,
+			"--net", fmt.Sprintf("tap=%s,mac=%s", tapName, guestnet.DefaultGuestMAC.String()),
+			"--console", "off",
+			"--serial", "file=" + serialLog,
+		}
+	}
+
 	isWindows := hostOS == "windows"
 	if isWindows && !nitro && spec.OS == "freebsd" && spec.Arch == "amd64" && bootMode == BootPVH {
 		// FreeBSD's xen_start32 PVH stub hangs early under Hyper-V WHPX, while

@@ -400,7 +400,7 @@ func StartGuestBDUnix(sockPath string, src guestbd.BaseImageSource) (cleanup fun
 	if err != nil {
 		return nil, fmt.Errorf("listening NBD unix socket: %w", err)
 	}
-	srv := guestbd.NewServer(src)
+	srv := guestbd.NewServer(src, guestbd.WithSharedSnapshot())
 	go func() { _ = srv.Serve(ln) }()
 	return func() {
 		srv.Close()

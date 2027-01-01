@@ -22,6 +22,7 @@ const (
 	BootBIOS         BootMode = "bios"
 	BootUEFI         BootMode = "uefi"
 	BootSLOF         BootMode = "slof"
+	BootMacOSVZ      BootMode = "macos-vz"
 )
 
 // DiskBus identifies the guest storage controller expected by an OS image.
@@ -531,10 +532,13 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			RAMMB:             8192,
 			CPUs:              4,
 			SmokeCmds:         []string{"sw_vers", "uname -a", "df -h /", "sudo true"},
-			Backends:          []Backend{BackendMantsana},
+			Backends:          []Backend{BackendMantsana, BackendTHVKVM},
+			THVKVMBoot:        BootMacOSVZ,
+			DiskBus:           DiskVirtioBlk,
+			NICModel:          NICVirtioNet,
 			Desktop:           true,
 			NoSerial:          true,
-			NitroSandboxError: "macOS requires Apple Silicon Virtualization.framework (mantsana)",
+			NitroSandboxError: "macOS requires Apple Silicon Virtualization.framework (mantsana or thv --macos-vz)",
 		}, true
 	case "fuchsia":
 		signer, _ := fuchsia.CISSHKeyPair()

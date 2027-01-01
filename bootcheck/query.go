@@ -229,6 +229,14 @@ func ExpectedKeys(spec image.Spec, prof vmboot.Profile, recorded []Record, q Que
 				}
 			}
 		case vmboot.BackendTHVKVM:
+			if spec.OS == "macos" {
+				if !customHostOS || slices.Contains(q.HostOSes, "darwin") {
+					if len(q.HostArches) == 0 || slices.Contains(q.HostArches, "arm64") {
+						add(Key{VMM: "thv", Accel: "vz", HostOS: "darwin", HostArch: "arm64", GUI: false})
+					}
+				}
+				break
+			}
 			if customHostOS {
 				for _, hos := range q.HostOSes {
 					a := "kvm"

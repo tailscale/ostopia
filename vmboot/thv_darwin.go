@@ -53,7 +53,7 @@ func StartTHVTransport(
 
 // ResolveTHVDisplay returns the --display spec and socket/VNC paths for thv on macOS.
 func ResolveTHVDisplay(tmpDir string, spec image.Spec, opts Options, nitro bool) (displaySpec, displaySocket, vncReadyAddr string, err error) {
-	if nitro {
+	if nitro || spec.OS == "macos" {
 		return "", "", "", nil
 	}
 	if opts.VNC != "" {
