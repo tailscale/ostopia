@@ -229,11 +229,11 @@ func runBootcheckStatus(reg *ostopia.Registry, args []string) error {
 	case "oci":
 		seen := map[string]bool{}
 		for _, e := range evals {
-			if seen[e.ImageID] || !bootcheck.IsPublicGHCR(e.Spec) {
+			if seen[e.ImageID] || !bootcheck.IsPublicGHCR(vmboot.DiskImageSpec(e.Spec)) {
 				continue
 			}
 			seen[e.ImageID] = true
-			refs, err := oci.RefsForSpec(*repoPrefix, e.Spec, "", image.Channel(*channel))
+			refs, err := oci.RefsForSpec(*repoPrefix, vmboot.DiskImageSpec(e.Spec), "", image.Channel(*channel))
 			if err != nil {
 				return err
 			}
@@ -549,13 +549,15 @@ func runBootcheckRun(reg *ostopia.Registry, args []string) error {
 			res []imgtest.Result
 			err error
 		)
-		if *fromGHCR && bootcheck.IsPublicGHCR(e.Spec) {
+		opts.Spec = e.Spec
+		diskSpec := vmboot.DiskImageSpec(e.Spec)
+		if *fromGHCR && bootcheck.IsPublicGHCR(diskSpec) {
 			chans := []image.Channel{image.Channel(*channel)}
 			if *channel == "auto" {
 				chans = []image.Channel{image.ChannelStable, image.ChannelUnstable}
 			}
 			for i, ch := range chans {
-				refs, rerr := oci.RefsForSpec(*repoPrefix, e.Spec, "", ch)
+				refs, rerr := oci.RefsForSpec(*repoPrefix, diskSpec, "", ch)
 				if rerr != nil {
 					err = rerr
 					break
@@ -570,7 +572,7 @@ func runBootcheckRun(reg *ostopia.Registry, args []string) error {
 			if *channel == "auto" {
 				ver = image.VersionStable
 			}
-			img, rerr := image.ResolveVersion(outRoot, e.Spec, ver)
+			img, rerr := image.ResolveVersion(outRoot, diskSpec, ver)
 			if rerr != nil {
 				fmt.Fprintf(os.Stderr, "skip %s: %v\n", e.ImageID, rerr)
 				continue

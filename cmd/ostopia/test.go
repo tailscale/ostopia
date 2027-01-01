@@ -43,6 +43,7 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		bootcheckDir      = fs.String("bootcheck-dir", bootcheck.DefaultDir, "directory for --record-bootcheck JSON files")
 		ociCacheDir       = fs.String("oci-cache", "", "local cache directory for lazy OCI disk blocks (default ~/.cache/ostopia-oci)")
 		arch              = fs.String("arch", "", "target architecture when testing a multi-arch OCI index ref")
+		specFlag          = fs.String("spec", "", "override image spec/profile when testing a shared-image variant (e.g. linux-debian-softfloat-12-386)")
 		gui               = fs.Bool("gui", false, "attach virtio-gpu and pass SMBIOS credential so desktop guests start graphical.target")
 		jsonOut           = fs.Bool("json", false, "emit JSON results to stdout")
 		verbose           = fs.Bool("verbose", false, "stream detailed VMM and SSH check output")
@@ -102,10 +103,24 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		outRoot = filepath.Join(wd, "output")
 	}
 
+	var overrideSpec image.Spec
+	if *specFlag != "" {
+		if b := reg.Lookup(*specFlag); b != nil {
+			overrideSpec = b.Spec()
+		} else {
+			parsed, err := image.ParseSpec(*specFlag)
+			if err != nil {
+				return fmt.Errorf("invalid --spec %q: %w", *specFlag, err)
+			}
+			overrideSpec = parsed
+		}
+	}
+
 	type testTarget struct {
 		dir        string
 		ociRef     string
 		tailcatRef string
+		spec       image.Spec
 	}
 	var targets []testTarget
 	switch {
@@ -114,13 +129,15 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		if err != nil {
 			return err
 		}
-		targets = append(targets, testTarget{dir: abs})
+		targets = append(targets, testTarget{dir: abs, spec: overrideSpec})
 	case *allBuilt:
 		for _, id := range reg.IDs() {
 			b := reg.Lookup(id)
-			img, err := image.ResolveVersion(outRoot, b.Spec(), image.Version(*version))
+			spec := b.Spec()
+			diskSpec := vmboot.DiskImageSpec(spec)
+			img, err := image.ResolveVersion(outRoot, diskSpec, image.Version(*version))
 			if err == nil {
-				targets = append(targets, testTarget{dir: filepath.Dir(img.Disk)})
+				targets = append(targets, testTarget{dir: filepath.Dir(img.Disk), spec: spec})
 			}
 		}
 		if len(targets) == 0 {
@@ -132,22 +149,24 @@ func runTest(reg *ostopia.Registry, args []string) error {
 		}
 		for _, name := range fs.Args() {
 			if tailcatimg.IsRef(name) {
-				targets = append(targets, testTarget{tailcatRef: name})
+				targets = append(targets, testTarget{tailcatRef: name, spec: overrideSpec})
 				continue
 			}
 			if oci.IsRef(name) {
-				targets = append(targets, testTarget{ociRef: name})
+				targets = append(targets, testTarget{ociRef: name, spec: overrideSpec})
 				continue
 			}
 			b := reg.Lookup(name)
 			if b == nil {
 				return fmt.Errorf("unknown image %q", name)
 			}
-			img, err := image.ResolveVersion(outRoot, b.Spec(), image.Version(*version))
+			spec := b.Spec()
+			diskSpec := vmboot.DiskImageSpec(spec)
+			img, err := image.ResolveVersion(outRoot, diskSpec, image.Version(*version))
 			if err != nil {
-				return fmt.Errorf("%s: %w", b.Spec().ID(), err)
+				return fmt.Errorf("%s: %w", spec.ID(), err)
 			}
-			targets = append(targets, testTarget{dir: filepath.Dir(img.Disk)})
+			targets = append(targets, testTarget{dir: filepath.Dir(img.Disk), spec: spec})
 		}
 	}
 
@@ -156,16 +175,20 @@ func runTest(reg *ostopia.Registry, args []string) error {
 
 	var allResults []imgtest.Result
 	for _, tgt := range targets {
+		runOpts := opts
+		if tgt.spec.Valid() {
+			runOpts.Spec = tgt.spec
+		}
 		var (
 			res []imgtest.Result
 			err error
 		)
 		if tgt.tailcatRef != "" {
-			res, err = imgtest.RunTailcat(ctx, tgt.tailcatRef, opts)
+			res, err = imgtest.RunTailcat(ctx, tgt.tailcatRef, runOpts)
 		} else if tgt.ociRef != "" {
-			res, err = imgtest.RunOCI(ctx, tgt.ociRef, opts)
+			res, err = imgtest.RunOCI(ctx, tgt.ociRef, runOpts)
 		} else {
-			res, err = imgtest.RunImage(ctx, tgt.dir, opts)
+			res, err = imgtest.RunImage(ctx, tgt.dir, runOpts)
 		}
 		if err != nil {
 			return err

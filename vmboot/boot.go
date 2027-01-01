@@ -158,6 +158,7 @@ type BootTarget struct {
 	ImageDir   string     // local version directory containing manifest.json
 	OCIRef     string     // OCI image reference, e.g. "ghcr.io/tailscale/ostopia/freebsd:15.2-unstable"
 	TailcatRef string     // tailcat image server address ("tc..." or "tailcat://tc...")
+	Spec       image.Spec // optional spec override when booting a shared-image variant profile
 	SSHPort    int        // optional fixed localhost port to forward to guest :22 (0 = auto)
 	Hooks      *BootHooks // optional live progress hooks
 }
@@ -203,6 +204,13 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 		if target.Hooks != nil && target.Hooks.OnSpec != nil {
 			target.Hooks.OnSpec(spec)
 		}
+	}
+
+	if target.Spec.Valid() {
+		spec = target.Spec
+	}
+	if target.Hooks != nil && target.Hooks.OnSpec != nil {
+		target.Hooks.OnSpec(spec)
 	}
 
 	cleanupLazy := func() {

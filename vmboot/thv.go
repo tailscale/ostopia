@@ -105,6 +105,9 @@ func buildTHVArgsForOS(
 	if !nitro && prof.DisableCET && (spec.Arch == "amd64" || spec.Arch == "386") {
 		cpuArg += ",cet=off"
 	}
+	if !nitro && prof.DisableSSE && (spec.Arch == "amd64" || spec.Arch == "386") {
+		cpuArg += ",sse=off"
+	}
 	args = append(args,
 		"--cpus", cpuArg,
 		"--memory", fmt.Sprintf("size=%dM", prof.RAMMB),

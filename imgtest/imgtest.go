@@ -35,6 +35,11 @@ type Options struct {
 	// profile's default SmokeCmds (useful for ad-hoc manual checks).
 	ExtraCmds []string
 
+	// Spec, if valid, overrides the image manifest's spec so a shared-image
+	// variant (such as linux-debian-softfloat-12-386) can be booted and
+	// recorded under its own profile.
+	Spec image.Spec
+
 	// RecordBootExtents, when true, serves the guest disk through an in-process
 	// guestbd NBD server, records every 4 KiB page read during boot, writes
 	// boot-extents.tar.zst next to disk.qcow2, and updates manifest.json.
@@ -117,6 +122,9 @@ func RunImage(ctx context.Context, imgDir string, opts Options) ([]Result, error
 			spec = parsed
 		}
 	}
+	if opts.Spec.Valid() {
+		spec = opts.Spec
+	}
 	prof, ok := vmboot.ProfileFor(spec)
 	if !ok {
 		return nil, fmt.Errorf("no VM profile for image spec %q", spec.ID())
@@ -153,6 +161,9 @@ func RunOCI(ctx context.Context, refStr string, opts Options) ([]Result, error) 
 		return nil, err
 	}
 	defer lazy.Close()
+	if opts.Spec.Valid() {
+		spec = opts.Spec
+	}
 
 	prof, ok := vmboot.ProfileFor(spec)
 	if !ok {
@@ -202,6 +213,9 @@ func RunTailcat(ctx context.Context, refStr string, opts Options) ([]Result, err
 		return nil, err
 	}
 	defer remote.Close()
+	if opts.Spec.Valid() {
+		spec = opts.Spec
+	}
 
 	prof, ok := vmboot.ProfileFor(spec)
 	if !ok {

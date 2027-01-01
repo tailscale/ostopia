@@ -424,6 +424,9 @@ func BuildGoBinary(ctx context.Context, tc *buildy.TargetContext, cfg ostopia.Co
 		"GOARCH="+goarch,
 		"CGO_ENABLED=0",
 	)
+	if goarch == "386" {
+		cmd.Env = append(cmd.Env, "GO386=softfloat")
+	}
 	return tc.RunCmd(ctx, cmd)
 }
 

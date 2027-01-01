@@ -4,9 +4,12 @@
 package vmboot
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tailscale/ostopia/guests/all"
+	"github.com/tailscale/ostopia/image"
 )
 
 func TestEveryRegisteredGuestHasProfile(t *testing.T) {
@@ -45,5 +48,123 @@ func TestParseBackend(t *testing.T) {
 	}
 	if _, err := ParseBackend("bogus"); err == nil {
 		t.Fatal("expected error for unknown backend")
+	}
+}
+
+func TestProfileExpectedBootConfig(t *testing.T) {
+	tests := []struct {
+		id             string
+		wantDiskSpec   string
+		wantQEMUBoot   BootMode
+		wantQEMUCPU    string
+		wantTHVKVM     BootMode
+		wantTHVNitro   BootMode
+		wantDisableCET bool
+		wantDisableSSE bool
+		wantKArgSub    string
+		wantNoKArgSub  string
+	}{
+		{
+			id:            "linux-debian-12-386",
+			wantDiskSpec:  "linux-debian-12-386",
+			wantQEMUBoot:  BootDirectKernel,
+			wantTHVKVM:    BootDirectKernel,
+			wantTHVNitro:  BootDirectKernel,
+			wantKArgSub:   "no_timer_check",
+			wantNoKArgSub: "nofxsr",
+		},
+		{
+			id:             "linux-debian-softfloat-12-386",
+			wantDiskSpec:   "linux-debian-12-386",
+			wantQEMUBoot:   BootDirectKernel,
+			wantQEMUCPU:    "pentium2",
+			wantTHVKVM:     BootDirectKernel,
+			wantDisableSSE: true,
+			wantKArgSub:    "no_timer_check",
+		},
+		{
+			id:             "windows-client-10-amd64",
+			wantDiskSpec:   "windows-client-10-amd64",
+			wantQEMUBoot:   BootUEFI,
+			wantTHVKVM:     BootUEFI,
+			wantTHVNitro:   BootUEFI,
+			wantDisableCET: true,
+		},
+		{
+			id:             "windows-client-11-amd64",
+			wantDiskSpec:   "windows-client-11-amd64",
+			wantQEMUBoot:   BootUEFI,
+			wantTHVKVM:     BootUEFI,
+			wantTHVNitro:   BootUEFI,
+			wantDisableCET: false,
+		},
+		{
+			id:           "macos-27-arm64",
+			wantDiskSpec: "macos-27-arm64",
+			wantTHVKVM:   BootMacOSVZ,
+		},
+		{
+			id:           "android-aosp-11-amd64",
+			wantDiskSpec: "android-aosp-11-amd64",
+			wantQEMUBoot: BootDirectKernel,
+			wantTHVKVM:   BootDirectKernel,
+			wantTHVNitro: BootDirectKernel,
+			wantKArgSub:  "no_timer_check",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.id, func(t *testing.T) {
+			spec, err := image.ParseSpec(tc.id)
+			if err != nil {
+				t.Fatalf("ParseSpec(%q): %v", tc.id, err)
+			}
+			prof, ok := ProfileFor(spec)
+			if !ok {
+				t.Fatalf("ProfileFor(%q) = false", tc.id)
+			}
+			if got := DiskImageSpec(spec).ID(); got != tc.wantDiskSpec {
+				t.Errorf("DiskImageSpec(%q) = %q, want %q", tc.id, got, tc.wantDiskSpec)
+			}
+			if prof.QEMUBoot != tc.wantQEMUBoot {
+				t.Errorf("QEMUBoot = %q, want %q", prof.QEMUBoot, tc.wantQEMUBoot)
+			}
+			if prof.QEMUCPU != tc.wantQEMUCPU {
+				t.Errorf("QEMUCPU = %q, want %q", prof.QEMUCPU, tc.wantQEMUCPU)
+			}
+			if prof.THVKVMBoot != tc.wantTHVKVM {
+				t.Errorf("THVKVMBoot = %q, want %q", prof.THVKVMBoot, tc.wantTHVKVM)
+			}
+			if prof.THVNitro != tc.wantTHVNitro {
+				t.Errorf("THVNitro = %q, want %q", prof.THVNitro, tc.wantTHVNitro)
+			}
+			if prof.DisableCET != tc.wantDisableCET {
+				t.Errorf("DisableCET = %v, want %v", prof.DisableCET, tc.wantDisableCET)
+			}
+			if prof.DisableSSE != tc.wantDisableSSE {
+				t.Errorf("DisableSSE = %v, want %v", prof.DisableSSE, tc.wantDisableSSE)
+			}
+			if tc.wantKArgSub != "" && !strings.Contains(prof.KernelArgs, tc.wantKArgSub) {
+				t.Errorf("KernelArgs = %q, want substring %q", prof.KernelArgs, tc.wantKArgSub)
+			}
+			if tc.wantNoKArgSub != "" && strings.Contains(prof.KernelArgs, tc.wantNoKArgSub) {
+				t.Errorf("KernelArgs = %q, unexpectedly contains %q", prof.KernelArgs, tc.wantNoKArgSub)
+			}
+			img := &image.Image{Disk: "/tmp/disk.qcow2", Kernel: "/tmp/kernel", Initrd: "/tmp/initrd.img"}
+			if tc.wantQEMUCPU != "" {
+				args := BuildQEMUArgs(spec, img, prof, "", "file=/tmp/disk.qcow2,if=none,id=hd0", "", 2222, "/tmp/ser.log", Options{})
+				idx := slices.Index(args, "-cpu")
+				if idx < 0 || idx+1 >= len(args) || args[idx+1] != tc.wantQEMUCPU {
+					t.Errorf("QEMU -cpu arg = %v, want %q", args, tc.wantQEMUCPU)
+				}
+			}
+			if tc.wantDisableSSE {
+				args := buildTHVArgsForOS("linux", spec, img, prof, Options{}, false, prof.THVKVMBoot, "/tmp/nbd.sock", "tap0", "/tmp/ser.log", "")
+				idx := slices.Index(args, "--cpus")
+				if idx < 0 || idx+1 >= len(args) || !strings.Contains(args[idx+1], "sse=off") {
+					t.Errorf("thv --cpus arg = %v, want sse=off", args)
+				}
+			}
+		})
 	}
 }

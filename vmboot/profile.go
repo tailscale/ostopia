@@ -62,8 +62,16 @@ type Profile struct {
 	// Backends lists all backends expected to work for this image.
 	Backends []Backend
 
+	// ImageSpec, if non-zero, identifies the base image whose disk, kernel,
+	// and initrd artifacts are loaded when booting this spec. This lets
+	// multiple boot-flag or CPU variants (such as linux-debian-softfloat-12-386)
+	// share one built disk image and OCI artifact while keeping distinct
+	// profiles and bootcheck results.
+	ImageSpec image.Spec
+
 	// Per-backend boot settings.
 	QEMUBoot    BootMode
+	QEMUCPU     string // optional QEMU -cpu model override (e.g. "pentium2")
 	THVKVMBoot  BootMode
 	THVNitro    BootMode
 	DiskBus     DiskBus
@@ -73,6 +81,7 @@ type Profile struct {
 	THVPlatform string // e.g. "pci=off" for fast Linux microVMs on KVM
 	THVHyperV   bool   // enable kvm_hyperv=on for Windows
 	DisableCET  bool   // mask Intel CET (CET_SS/CET_IBT) for guests that fail on CET-capable hosts
+	DisableSSE  bool   // mask FXSR/SSE/SSE2/AVX/modern SIMD features for legacy i686 softfloat testing
 	NitroGPU    bool   // enable headless_gpu=on for Android under Nitro
 	Desktop     bool   // supports graphical desktop (always or on demand via --gui)
 	NoSerial    bool   // guest does not emit a serial console
@@ -90,6 +99,16 @@ type Profile struct {
 // SupportsBackend reports whether p includes be.
 func (p Profile) SupportsBackend(be Backend) bool {
 	return slices.Contains(p.Backends, be)
+}
+
+// DiskImageSpec returns the image.Spec whose built disk and boot artifacts
+// back spec. For standalone images this is spec itself; for boot-flag or CPU
+// variants it is the profile's ImageSpec.
+func DiskImageSpec(spec image.Spec) image.Spec {
+	if prof, ok := ProfileFor(spec); ok && prof.ImageSpec.Valid() {
+		return prof.ImageSpec
+	}
+	return spec
 }
 
 // SSHAuthMethods returns the SSH authentication methods configured for p.
@@ -625,6 +644,45 @@ func linuxProfile(spec image.Spec) Profile {
 			NICModel:          NICVirtioCCW,
 			KernelArgs:        "root=/dev/vda1 rw rootwait console=ttysclp0",
 			NitroSandboxError: "s390x architecture is not supported by AWS Nitro Sandboxes",
+		}
+	}
+	if spec.Arch == "386" && (spec.Distro == "debian" || spec.Distro == "debian-softfloat") {
+		if spec.Distro == "debian-softfloat" {
+			return Profile{
+				SSHUser:           "debian",
+				SSHPassword:       "admin",
+				PoweroffCmd:       "sudo systemctl poweroff",
+				RAMMB:             1024,
+				CPUs:              2,
+				SmokeCmds:         []string{"uname -a", "uname -m | grep -x i686", "! grep -qw sse2 /proc/cpuinfo", "df -h /", "git --version", "sudo true"},
+				Backends:          []Backend{BackendQEMU, BackendTHVKVM},
+				ImageSpec:         image.Spec{OS: "linux", Distro: "debian", Version: spec.Version, Arch: "386"},
+				QEMUBoot:          BootDirectKernel,
+				QEMUCPU:           "pentium2",
+				THVKVMBoot:        BootDirectKernel,
+				DisableSSE:        true,
+				DiskBus:           DiskVirtioBlk,
+				NICModel:          NICVirtioNet,
+				KernelArgs:        "console=ttyS0,115200 root=/dev/vda rw rootwait no_timer_check",
+				NitroSandbox:      false,
+				NitroSandboxError: "AWS Nitro exposes host CPUID directly and cannot mask SSE/SSE2 for softfloat i686 testing",
+			}
+		}
+		return Profile{
+			SSHUser:      "debian",
+			SSHPassword:  "admin",
+			PoweroffCmd:  "sudo systemctl poweroff",
+			RAMMB:        1024,
+			CPUs:         2,
+			SmokeCmds:    []string{"uname -a", "uname -m | grep -x i686", "grep -qw sse2 /proc/cpuinfo", "df -h /", "git --version", "sudo true"},
+			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
+			QEMUBoot:     BootDirectKernel,
+			THVKVMBoot:   BootDirectKernel,
+			THVNitro:     BootDirectKernel,
+			DiskBus:      DiskVirtioBlk,
+			NICModel:     NICVirtioNet,
+			KernelArgs:   "console=ttyS0,115200 root=/dev/vda rw rootwait no_timer_check",
+			NitroSandbox: true,
 		}
 	}
 	if spec.Distro == "ubuntu" {

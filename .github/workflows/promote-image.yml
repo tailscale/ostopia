@@ -20,6 +20,7 @@ on:
           - linux-arch-rolling-arm64
           - linux-chimera-rolling-amd64
           - linux-chimera-rolling-arm64
+          - linux-debian-12-386
           - linux-debian-12-amd64
           - linux-debian-12-arm64
           - linux-debian-13-amd64
@@ -153,6 +154,7 @@ jobs:
               linux-arch-rolling-arm64
               linux-chimera-rolling-amd64
               linux-chimera-rolling-arm64
+              linux-debian-12-386
               linux-debian-12-amd64
               linux-debian-12-arm64
               linux-debian-13-amd64

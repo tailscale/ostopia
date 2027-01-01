@@ -98,27 +98,29 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 				return fmt.Errorf("unknown image %q (run 'ostopia boot list' to see available images and ghcr.io refs)", arg)
 			}
 			spec := b.Spec()
+			diskSpec := vmboot.DiskImageSpec(spec)
+			target.Spec = spec
 			if !*remoteOnly {
-				if img, err := image.ResolveVersion(outRoot, spec, image.Version(*version)); err == nil {
+				if img, err := image.ResolveVersion(outRoot, diskSpec, image.Version(*version)); err == nil {
 					target.ImageDir = filepath.Dir(img.Disk)
 				}
 			}
 			if target.ImageDir == "" {
-				if !isPublicGHCRImage(spec) {
+				if !isPublicGHCRImage(diskSpec) {
 					return fmt.Errorf("%s is not published on public GHCR and no local build was found under %s", spec.ID(), outRoot)
 				}
 				ch := image.ChannelStable
 				if image.Version(*version) == image.VersionUnstable {
 					ch = image.ChannelUnstable
 				}
-				refs, err := oci.RefsForSpec(*repoPrefix, spec, "", ch)
+				refs, err := oci.RefsForSpec(*repoPrefix, diskSpec, "", ch)
 				if err != nil {
 					return err
 				}
 				// If the caller typed an arch-agnostic alias (like "ubuntu" or
 				// "freebsd") without --arch, target the multi-arch OCI Index so
 				// oci.Client.Open picks the host architecture when available.
-				if *arch == "" && !hasExplicitArch(arg) {
+				if *arch == "" && !hasExplicitArch(arg) && diskSpec == spec {
 					target.OCIRef = refs.Index.String()
 				} else {
 					target.OCIRef = refs.Arch.String()
@@ -209,9 +211,14 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	return nil
 }
 
-// isPublicGHCRImage reports whether spec is published by the public GitHub
-// Actions workflow to ghcr.io/tailscale/ostopia.
+// isPublicGHCRImage reports whether spec has its own OCI image published by
+// the public GitHub Actions workflow to ghcr.io/tailscale/ostopia.
+// Shared-image boot variants (where vmboot.DiskImageSpec(spec) != spec) reuse
+// their base image's OCI artifact and do not publish a duplicate.
 func isPublicGHCRImage(spec image.Spec) bool {
+	if vmboot.DiskImageSpec(spec) != spec {
+		return false
+	}
 	return spec.OS != "windows" && spec.OS != "aix" && spec.OS != "macos"
 }
 
@@ -241,8 +248,9 @@ func printBootTargets(reg *ostopia.Registry, outRoot, repoPrefix string, ver ima
 		b := reg.Lookup(id)
 		spec := b.Spec()
 		refStr := "(local only)"
-		if isPublicGHCRImage(spec) {
-			if refs, err := oci.RefsForSpec(repoPrefix, spec, "", ch); err == nil {
+		diskSpec := vmboot.DiskImageSpec(spec)
+		if isPublicGHCRImage(diskSpec) {
+			if refs, err := oci.RefsForSpec(repoPrefix, diskSpec, "", ch); err == nil {
 				refStr = refs.Arch.String()
 			}
 		}

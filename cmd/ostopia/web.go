@@ -293,19 +293,20 @@ func buildWebCatalog(
 	hasNative := make(map[groupKey]bool)
 	for _, b := range reg.Matching(image.Filter{}) {
 		spec := b.Spec()
+		diskSpec := vmboot.DiskImageSpec(spec)
 		local := false
 		if !remoteOnly && outRoot != "" {
-			if _, err := image.ResolveVersion(outRoot, spec, ver); err == nil {
+			if _, err := image.ResolveVersion(outRoot, diskSpec, ver); err == nil {
 				local = true
 			}
 		}
-		pub := isPublicGHCRImage(spec)
+		pub := isPublicGHCRImage(diskSpec)
 		if !local && !pub {
 			continue
 		}
 		var ociRef string
 		if pub {
-			if refs, err := oci.RefsForSpec(repoPrefix, spec, "", ch); err == nil {
+			if refs, err := oci.RefsForSpec(repoPrefix, diskSpec, "", ch); err == nil {
 				ociRef = refs.Arch.String()
 			}
 		}
@@ -536,12 +537,14 @@ func (s *webServer) startVM(imageArg string, wantGUI bool) (*webVM, error) {
 			}
 		}
 
+		diskSpec := vmboot.DiskImageSpec(spec)
+		target.Spec = spec
 		if !s.remoteOnly {
-			if img, err := image.ResolveVersion(s.outRoot, spec, s.version); err == nil {
+			if img, err := image.ResolveVersion(s.outRoot, diskSpec, s.version); err == nil {
 				target.ImageDir = filepath.Dir(img.Disk)
 			}
 		}
-		if target.ImageDir == "" && !isPublicGHCRImage(spec) {
+		if target.ImageDir == "" && !isPublicGHCRImage(diskSpec) {
 			return nil, fmt.Errorf("%s is not published on public GHCR and has no local build", spec.ID())
 		}
 	}
@@ -611,19 +614,20 @@ func resolveWebOCIRef(
 	ver image.Version,
 	existsFn func(ctx context.Context, refStr string) (bool, error),
 ) (string, image.Channel, error) {
+	diskSpec := vmboot.DiskImageSpec(spec)
 	if ver == image.VersionUnstable {
-		refs, err := oci.RefsForSpec(repoPrefix, spec, "", image.ChannelUnstable)
+		refs, err := oci.RefsForSpec(repoPrefix, diskSpec, "", image.ChannelUnstable)
 		if err != nil {
 			return "", "", err
 		}
 		return refs.Arch.String(), image.ChannelUnstable, nil
 	}
 
-	stableRefs, err := oci.RefsForSpec(repoPrefix, spec, "", image.ChannelStable)
+	stableRefs, err := oci.RefsForSpec(repoPrefix, diskSpec, "", image.ChannelStable)
 	if err != nil {
 		return "", "", err
 	}
-	unstableRefs, err := oci.RefsForSpec(repoPrefix, spec, "", image.ChannelUnstable)
+	unstableRefs, err := oci.RefsForSpec(repoPrefix, diskSpec, "", image.ChannelUnstable)
 	if err != nil {
 		return "", "", err
 	}

@@ -9,7 +9,7 @@ Tailscale client issues on different systems (e.g.
 [Linux DNS](https://tailscale.com/blog/sisyphean-dns-client-linux)), where we
 often need [GUI desktop support](#gui).
 
-OStopia currently includes definitions for 110 guest images, 100 of which are
+OStopia currently includes definitions for 112 guest images, 101 of which are
 [pre-built](https://github.com/orgs/tailscale/packages?repo_name=ostopia) and
 can serve cached byte ranges on demand from
 [guestbd](https://pkg.go.dev/github.com/tailscale/tb/guestbd).
@@ -24,7 +24,7 @@ can serve cached byte ranges on demand from
 * [Chimera Linux](https://chimera-linux.org/) (musl): amd64, arm64
 * [Debian](https://www.debian.org/)
   * 12 (bookworm, oldstable)
-    - Server: amd64, arm64
+    - Server: 386 (modern and softfloat i686), amd64, arm64
     - Desktop: amd64, arm64
   * 13 (trixie, stable)
     - Server: amd64, arm64

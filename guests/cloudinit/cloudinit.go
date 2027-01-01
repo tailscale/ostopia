@@ -20,6 +20,8 @@ func RegisterAll(r *ostopia.Registry) {
 	r.Register(ArchARM64())
 	r.Register(Debian12())
 	r.Register(Debian12ARM64())
+	r.Register(Debian12_386())
+	r.Register(Debian12Softfloat386())
 	r.Register(Debian13())
 	r.Register(Debian13ARM64())
 	r.Register(Debian13RISCV64())

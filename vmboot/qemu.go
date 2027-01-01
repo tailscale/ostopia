@@ -246,6 +246,9 @@ func BuildQEMUArgs(
 		// neoverse-v1 provides ARMv8.4 with fast impdef PAC under TCG.
 		cpu = "neoverse-v1,pauth-impdef=on"
 	}
+	if prof.QEMUCPU != "" {
+		cpu = prof.QEMUCPU
+	}
 	cpus := prof.CPUs
 	if spec.OS == "reactos" {
 		if strings.Contains(machine, "accel=tcg") {
