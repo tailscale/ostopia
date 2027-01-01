@@ -36,16 +36,18 @@ type Config struct {
 	Name string
 
 	// TartDir is a Tart VM directory holding tartoci.ConfigFile,
-	// tartoci.DiskFile (a raw disk), and tartoci.NVRAMFile. It is only read
-	// unless WriteDisk is true.
+	// tartoci.NVRAMFile, and a disk image (disk.qcow2, tartoci.DiskFile, or
+	// disk.asif when WriteDisk is true). It is only read unless WriteDisk is
+	// true.
 	TartDir string
 
 	// DiskSource, if non-nil, overrides the default guestbd.FileSource of
-	// TartDir/disk.img when WriteDisk is false.
+	// TartDir/disk.qcow2 or TartDir/disk.img when WriteDisk is false.
 	DiskSource guestbd.BaseImageSource
 
-	// WriteDisk, when true, attaches TartDir/disk.img and TartDir/nvram.img
-	// directly read-write so image build provisioning persists to disk.
+	// WriteDisk, when true, attaches TartDir's disk (disk.asif when
+	// diskFormat is "asif", otherwise disk.img) and nvram.img directly
+	// read-write so image build provisioning persists to disk.
 	WriteDisk bool
 
 	// CPUs and MemoryBytes default to the Tart VM's config values.
@@ -96,7 +98,7 @@ func Start(ctx context.Context, cfg Config) (_ *VM, retErr error) {
 	if cfg.Logf == nil {
 		cfg.Logf = logger.Discard
 	}
-	tc, err := readTartConfig(cfg.TartDir)
+	tc, err := readTartConfig(cfg.TartDir, cfg.WriteDisk)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +169,13 @@ func Start(ctx context.Context, cfg Config) (_ *VM, retErr error) {
 	}
 
 	if cfg.WriteDisk {
-		bootSpec.DiskPath = filepath.Join(cfg.TartDir, tartoci.DiskFile)
+		diskName := tartoci.DiskFile
+		if tc.DiskFormat == "asif" {
+			if _, err := os.Stat(filepath.Join(cfg.TartDir, "disk.asif")); err == nil {
+				diskName = "disk.asif"
+			}
+		}
+		bootSpec.DiskPath = filepath.Join(cfg.TartDir, diskName)
 	} else {
 		// The framework's NBD client reconnects when a request times out, so
 		// all connections share one snapshot of the disk; otherwise the guest
@@ -178,7 +186,11 @@ func Start(ctx context.Context, cfg Config) (_ *VM, retErr error) {
 		}
 		diskSrc := cfg.DiskSource
 		if diskSrc == nil {
-			diskSrc = guestbd.FileSource(filepath.Join(cfg.TartDir, tartoci.DiskFile))
+			diskPath := filepath.Join(cfg.TartDir, tartoci.DiskFile)
+			if qcow := filepath.Join(cfg.TartDir, "disk.qcow2"); fileExists(qcow) {
+				diskPath = qcow
+			}
+			diskSrc = guestbd.FileSource(diskPath)
 		}
 		v.nbd = guestbd.NewServer(diskSrc, guestbd.WithSharedSnapshot())
 		go v.nbd.Serve(v.nbdLn)
@@ -196,8 +208,9 @@ func Start(ctx context.Context, cfg Config) (_ *VM, retErr error) {
 }
 
 // readTartConfig reads the configuration of the Tart VM in dir and checks that
-// it can be booted here.
-func readTartConfig(dir string) (*tartoci.Config, error) {
+// it can be booted here. ASIF images are accepted only for direct read-write
+// attachment (allowASIF), not for NBD serving.
+func readTartConfig(dir string, allowASIF bool) (*tartoci.Config, error) {
 	b, err := os.ReadFile(filepath.Join(dir, tartoci.ConfigFile))
 	if err != nil {
 		return nil, err
@@ -206,10 +219,21 @@ func readTartConfig(dir string) (*tartoci.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", dir, err)
 	}
-	if tc.DiskFormat != "" && tc.DiskFormat != "raw" {
+	switch tc.DiskFormat {
+	case "", "raw":
+	case "asif":
+		if !allowASIF {
+			return nil, fmt.Errorf("%s: unsupported disk format %q", dir, tc.DiskFormat)
+		}
+	default:
 		return nil, fmt.Errorf("%s: unsupported disk format %q", dir, tc.DiskFormat)
 	}
 	return tc, nil
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
 }
 
 func (v *VM) logf(format string, args ...any) {

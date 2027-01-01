@@ -32,6 +32,7 @@ import (
 	"github.com/tailscale/ostopia/buildy"
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/qemubuild"
+	"github.com/tailscale/ostopia/vmm/qemu"
 	"github.com/tailscale/tb/tartoci"
 )
 
@@ -45,9 +46,16 @@ const (
 	tahoeTartRef = "ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a"
 
 	// goldenGateTartRef is the pinned Cirrus Labs macOS 27 (Golden Gate) base
-	// Tart OCI image (ASIF disk format converted to sparse raw on macOS,
-	// admin/admin, Homebrew + CLT + SSH).
+	// Tart OCI image (ASIF disk format, admin/admin, Homebrew + CLT + SSH).
 	goldenGateTartRef = "ghcr.io/cirruslabs/macos-golden-gate-base@sha256:c0d35e8553bbf76548ee27eaf7399b87520ce9774c21d1872cfac3c41dee79f6"
+
+	// asifDiskFile is the filename used inside cache and work dirs when a Tart
+	// OCI image declares diskFormat "asif".
+	asifDiskFile = "disk.asif"
+
+	// qcow2DiskFile is the cluster-compressed zstd QCOW2 filename emitted into
+	// built macOS version directories.
+	qcow2DiskFile = "disk.qcow2"
 )
 
 // Builder builds a macOS arm64 VM image from a Tart OCI image pull.
@@ -110,7 +118,7 @@ func (mb *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	manifest := ostopia.ManifestSpec{
 		Spec:       mb.spec,
 		Hypervisor: image.HypervisorTart,
-		DiskFile:   tartoci.DiskFile,
+		DiskFile:   qcow2DiskFile,
 	}
 
 	var minted *ostopia.VersionDir
@@ -122,7 +130,8 @@ func (mb *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
 			if customDir != "" {
 				tc.Logf("using caller-supplied Tart VM directory %s", customDir)
-				return verifyTartDir(customDir)
+				_, _, err := verifyTartDir(customDir)
+				return err
 			}
 			ref, err := tartoci.ParseRef(refStr)
 			if err != nil {
@@ -137,7 +146,8 @@ func (mb *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 		Deps:      []string{"download"},
 		AlwaysRun: true,
 		Run: func(ctx context.Context, tc *buildy.TargetContext) error {
-			if err := verifyTartDir(sourceDir); err != nil {
+			diskSrc, diskFormat, err := verifyTartDir(sourceDir)
+			if err != nil {
 				return err
 			}
 			vd, err := ostopia.MintVersionDir(cfg, mb.spec)
@@ -151,15 +161,32 @@ func (mb *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 			if err != nil {
 				return err
 			}
+
+			// Stage a writable working copy on the same volume as vd.Dir so
+			// APFS cp -c cloning is instantaneous.
+			workDir, err := os.MkdirTemp(filepath.Dir(vd.Dir), "."+mb.spec.ID()+"-work-*")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(workDir)
+
+			workDiskName := tartoci.DiskFile
+			if diskFormat == "asif" {
+				workDiskName = asifDiskFile
+			}
+			workDisk := filepath.Join(workDir, workDiskName)
+			workNVRAM := filepath.Join(workDir, tartoci.NVRAMFile)
+			workCfg := filepath.Join(workDir, tartoci.ConfigFile)
+
 			copies := [][2]string{
-				{filepath.Join(sourceDir, tartoci.ConfigFile), filepath.Join(vd.Dir, tartoci.ConfigFile)},
-				{nvramSrc, filepath.Join(vd.Dir, tartoci.NVRAMFile)},
-				{filepath.Join(sourceDir, tartoci.DiskFile), filepath.Join(vd.Dir, tartoci.DiskFile)},
+				{filepath.Join(sourceDir, tartoci.ConfigFile), workCfg},
+				{nvramSrc, workNVRAM},
+				{diskSrc, workDisk},
 			}
 			for _, cp := range copies {
-				tc.Logf("copying %s...", filepath.Base(cp[1]))
+				tc.Logf("cloning %s...", filepath.Base(cp[1]))
 				if err := cloneOrCopyFile(ctx, cp[0], cp[1]); err != nil {
-					return fmt.Errorf("copying %s: %w", filepath.Base(cp[1]), err)
+					return fmt.Errorf("cloning %s: %w", filepath.Base(cp[1]), err)
 				}
 			}
 
@@ -175,9 +202,28 @@ func (mb *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 				if err := qemubuild.BuildGoBinary(ctx, tc, cfg, "tailscale.com/cmd/cigocacher", cacherBin, "darwin", "arm64", ""); err != nil {
 					return fmt.Errorf("cross-compiling cigocacher: %w", err)
 				}
-				if err := provisionMacOS(ctx, tc, mb.spec, vd.Dir, cacherBin); err != nil {
+				if err := provisionMacOS(ctx, tc, mb.spec, workDir, cacherBin); err != nil {
 					return err
 				}
+			}
+
+			outQCOW2 := filepath.Join(vd.Dir, qcow2DiskFile)
+			if err := convertDiskToZstdQCOW2(ctx, tc, workDisk, diskFormat, outQCOW2); err != nil {
+				return err
+			}
+			if err := cloneOrCopyFile(ctx, workNVRAM, filepath.Join(vd.Dir, tartoci.NVRAMFile)); err != nil {
+				return fmt.Errorf("copying %s: %w", tartoci.NVRAMFile, err)
+			}
+			cfgBytes, err := os.ReadFile(workCfg)
+			if err != nil {
+				return err
+			}
+			rawCfg, err := rewriteDiskFormatRaw(cfgBytes)
+			if err != nil {
+				return fmt.Errorf("rewriting Tart config diskFormat to raw: %w", err)
+			}
+			if err := writeFileAtomic(filepath.Join(vd.Dir, tartoci.ConfigFile), rawCfg, 0o644); err != nil {
+				return err
 			}
 
 			_, err = ostopia.WriteManifest(vd, manifest)
@@ -193,7 +239,7 @@ func (mb *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 			if minted == nil {
 				return errors.New("no built version dir available to push")
 			}
-			uploadFiles := []string{tartoci.DiskFile, tartoci.NVRAMFile, tartoci.ConfigFile}
+			uploadFiles := []string{qcow2DiskFile, tartoci.NVRAMFile, tartoci.ConfigFile}
 			return ostopia.Publish(ctx, cfg, minted, manifest, uploadFiles, tc.Logf)
 		},
 	})
@@ -201,11 +247,73 @@ func (mb *Builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	return nil
 }
 
+// convertDiskToZstdQCOW2 converts a provisioned macOS disk (either raw or
+// Apple Sparse Image Format) directly into a cluster-compressed zstd QCOW2
+// file. For ASIF images on macOS, it attaches the ASIF container read-only via
+// diskutil and streams the raw block device directly into qemu-img without
+// writing an intermediate raw disk file.
+func convertDiskToZstdQCOW2(ctx context.Context, tc *buildy.TargetContext, srcPath, diskFormat, outQCOW2 string) error {
+	qemuImg := qemu.ResolveBin("qemu-img")
+	t0 := time.Now()
+	if diskFormat != "asif" {
+		tc.Logf("converting raw disk to zstd %s...", filepath.Base(outQCOW2))
+		if err := tc.Command(ctx, qemuImg, "convert", "-c", "-f", "raw", "-O", "qcow2",
+			"-o", "cluster_size=65536,compression_type=zstd", srcPath, outQCOW2); err != nil {
+			return fmt.Errorf("converting raw disk to zstd qcow2: %w", err)
+		}
+		tc.Logf("converted raw disk to zstd %s in %v", filepath.Base(outQCOW2), time.Since(t0).Round(time.Second))
+		return nil
+	}
+	if runtime.GOOS != "darwin" {
+		return fmt.Errorf("converting ASIF disk %s to qcow2 requires macOS (diskutil image attach)", srcPath)
+	}
+
+	tc.Logf("attaching ASIF disk read-only via diskutil for single-pass zstd QCOW2 conversion...")
+	attachOut, err := exec.CommandContext(ctx, "/usr/sbin/diskutil", "image", "attach", "--readOnly", "--noMount", "--plist", srcPath).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("diskutil image attach %s: %w\n%s", srcPath, err, attachOut)
+	}
+	devEntry, err := extractDiskutilDevEntry(ctx, attachOut)
+	if err != nil {
+		return fmt.Errorf("parsing diskutil attach plist: %w\n%s", err, attachOut)
+	}
+	devBase := strings.TrimPrefix(devEntry, "/dev/")
+	devNode := "/dev/" + devBase
+	rdevNode := "/dev/r" + devBase
+	defer func() {
+		ejectCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = exec.CommandContext(ejectCtx, "/usr/sbin/diskutil", "eject", devNode).Run()
+	}()
+
+	tc.Logf("streaming %s -> zstd %s...", rdevNode, filepath.Base(outQCOW2))
+	if err := tc.Command(ctx, qemuImg, "convert", "-c", "-f", "raw", "-O", "qcow2",
+		"-o", "cluster_size=65536,compression_type=zstd", rdevNode, outQCOW2); err != nil {
+		return fmt.Errorf("converting ASIF device %s to zstd qcow2: %w", rdevNode, err)
+	}
+	tc.Logf("converted ASIF disk to zstd %s in %v", filepath.Base(outQCOW2), time.Since(t0).Round(time.Second))
+	return nil
+}
+
+func extractDiskutilDevEntry(ctx context.Context, plistXML []byte) (string, error) {
+	cmd := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", "system-entities.0.dev-entry", "raw", "-")
+	cmd.Stdin = bytes.NewReader(plistXML)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("plutil: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	dev := strings.TrimSpace(string(out))
+	if dev == "" {
+		return "", errors.New("empty dev-entry in diskutil attach plist")
+	}
+	return dev, nil
+}
+
 // downloadTartImage pulls a Tart OCI image into cacheDir. Raw disk images use
 // tartoci.Download directly; ASIF disk images (such as macOS 27 Golden Gate)
-// are downloaded chunk-by-chunk with resume support and converted to a sparse
-// raw disk.img via macOS diskutil so mantsana and guestbd can serve them over
-// NBD.
+// are downloaded chunk-by-chunk with resume support into disk.asif so the
+// build target can provision directly on ASIF and convert to zstd QCOW2 in a
+// single pass.
 func downloadTartImage(ctx context.Context, tc *buildy.TargetContext, ref tartoci.Ref, cacheDir string) error {
 	if _, err := os.Stat(filepath.Join(cacheDir, tartoci.ConfigFile)); err == nil {
 		tc.Logf("cached Tart image %s is already complete", cacheDir)
@@ -238,9 +346,6 @@ func downloadTartImage(ctx context.Context, tc *buildy.TargetContext, ref tartoc
 }
 
 func downloadASIFTartImage(ctx context.Context, tc *buildy.TargetContext, im *tartoci.Image, cfgJSON []byte, cacheDir string) error {
-	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("downloading ASIF Tart image %s requires macOS (diskutil image create from --format RAW); pass --extra=tart-dir=... with a pre-converted raw image", im.Ref)
-	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return err
 	}
@@ -259,7 +364,7 @@ func downloadASIFTartImage(ctx context.Context, tc *buildy.TargetContext, im *ta
 
 	const progressName = ".asif-download-progress"
 	progressPath := filepath.Join(cacheDir, progressName)
-	asifPath := filepath.Join(cacheDir, "disk.asif")
+	asifPath := filepath.Join(cacheDir, asifDiskFile)
 
 	done := map[int]bool{}
 	resume := false
@@ -323,32 +428,15 @@ func downloadASIFTartImage(ctx context.Context, tc *buildy.TargetContext, im *ta
 	if err := asifFile.Close(); err != nil {
 		return err
 	}
-	tc.Logf("downloaded disk.asif in %v; converting ASIF to sparse raw disk.img via diskutil...", time.Since(t0).Round(time.Second))
+	tc.Logf("downloaded %s in %v", asifDiskFile, time.Since(t0).Round(time.Second))
 
-	rawTmp := filepath.Join(cacheDir, "disk.raw.img")
-	_ = os.Remove(rawTmp)
-	tConv := time.Now()
-	if err := tc.Command(ctx, "/usr/sbin/diskutil", "image", "create", "from", "--format", "RAW", asifPath, rawTmp); err != nil {
-		_ = os.Remove(rawTmp)
-		return fmt.Errorf("converting ASIF to raw disk.img: %w", err)
-	}
-	if err := os.Rename(rawTmp, filepath.Join(cacheDir, tartoci.DiskFile)); err != nil {
-		return err
-	}
-	tc.Logf("converted ASIF to sparse raw disk.img in %v", time.Since(tConv).Round(time.Second))
-
-	rawCfgJSON, err := rewriteDiskFormatRaw(cfgJSON)
-	if err != nil {
-		return fmt.Errorf("rewriting Tart config diskFormat to raw: %w", err)
-	}
 	if err := writeFileAtomic(filepath.Join(cacheDir, tartoci.ManifestFile), im.RawManifest, 0o644); err != nil {
 		return err
 	}
 	// Write config.json last so its presence marks the cached directory complete.
-	if err := writeFileAtomic(filepath.Join(cacheDir, tartoci.ConfigFile), rawCfgJSON, 0o644); err != nil {
+	if err := writeFileAtomic(filepath.Join(cacheDir, tartoci.ConfigFile), cfgJSON, 0o644); err != nil {
 		return err
 	}
-	_ = os.Remove(asifPath)
 	_ = os.Remove(progressPath)
 	return nil
 }
@@ -424,19 +512,43 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmp, path)
 }
 
-func verifyTartDir(dir string) error {
-	for _, name := range []string{tartoci.ConfigFile, tartoci.DiskFile} {
+// verifyTartDir validates dir as a Tart VM source directory and returns the
+// disk image path and normalized format ("raw" or "asif").
+func verifyTartDir(dir string) (diskPath, diskFormat string, err error) {
+	cfgPath := filepath.Join(dir, tartoci.ConfigFile)
+	cfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return "", "", fmt.Errorf("reading %s in Tart VM directory %s: %w", tartoci.ConfigFile, dir, err)
+	}
+	cfg, err := tartoci.ParseConfig(cfgBytes)
+	if err != nil {
+		return "", "", fmt.Errorf("parsing %s: %w", cfgPath, err)
+	}
+	diskFormat = cfg.DiskFormat
+	if diskFormat == "" {
+		diskFormat = "raw"
+	}
+	if diskFormat != "raw" && diskFormat != "asif" {
+		return "", "", fmt.Errorf("unsupported disk format %q in %s", diskFormat, cfgPath)
+	}
+	diskNames := []string{tartoci.DiskFile}
+	if diskFormat == "asif" {
+		diskNames = []string{asifDiskFile, tartoci.DiskFile}
+	}
+	for _, name := range diskNames {
 		p := filepath.Join(dir, name)
-		st, err := os.Stat(p)
-		if err != nil {
-			return fmt.Errorf("missing %s in Tart VM directory %s: %w", name, dir, err)
-		}
-		if st.IsDir() {
-			return fmt.Errorf("%s is a directory, want file", p)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			diskPath = p
+			break
 		}
 	}
-	_, err := findNVRAMFile(dir)
-	return err
+	if diskPath == "" {
+		return "", "", fmt.Errorf("missing disk image (%v) in Tart VM directory %s", diskNames, dir)
+	}
+	if _, err := findNVRAMFile(dir); err != nil {
+		return "", "", err
+	}
+	return diskPath, diskFormat, nil
 }
 
 func findNVRAMFile(dir string) (string, error) {
@@ -450,7 +562,7 @@ func findNVRAMFile(dir string) (string, error) {
 }
 
 // cloneOrCopyFile copies src to dst, preferring an APFS copy-on-write clone on
-// macOS so multi-gigabyte sparse disk.img copies are instantaneous.
+// macOS so multi-gigabyte sparse disk copies are instantaneous.
 func cloneOrCopyFile(ctx context.Context, src, dst string) error {
 	if runtime.GOOS == "darwin" {
 		if err := exec.CommandContext(ctx, "cp", "-c", src, dst).Run(); err == nil {

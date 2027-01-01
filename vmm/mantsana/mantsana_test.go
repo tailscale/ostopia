@@ -199,3 +199,32 @@ func TestUnsupportedDiskFormat(t *testing.T) {
 		t.Error("Boot was called")
 	}
 }
+
+func TestWriteDiskASIF(t *testing.T) {
+	tc := testTartConfig()
+	tc.DiskFormat = "asif"
+	tartDir := newTartDir(t, tc)
+	asifPath := filepath.Join(tartDir, "disk.asif")
+	if err := os.WriteFile(asifPath, make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := &mantsanatest.Backend{T: t}
+	cfg := testConfig(t, b, tartDir)
+	cfg.WriteDisk = true
+	vm, err := mantsana.Start(testContext(t), cfg)
+	if err != nil {
+		t.Fatalf("Start(WriteDisk, asif): %v", err)
+	}
+	defer vm.Stop(testContext(t))
+
+	specs := b.Specs()
+	if len(specs) != 1 {
+		t.Fatalf("got %d Boot calls; want 1", len(specs))
+	}
+	if specs[0].DiskPath != asifPath {
+		t.Errorf("DiskPath = %q; want %q", specs[0].DiskPath, asifPath)
+	}
+	if specs[0].NBDURL != "" {
+		t.Errorf("NBDURL = %q; want empty in WriteDisk mode", specs[0].NBDURL)
+	}
+}
