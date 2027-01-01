@@ -111,6 +111,19 @@ func New10Client() ostopia.Builder {
 	}
 }
 
+// New11ClientAMD64 returns the builder for the Windows 11 Pro client amd64 image.
+func New11ClientAMD64() ostopia.Builder {
+	return &builder{
+		spec:       image.Spec{OS: "windows", Distro: "client", Version: "11", Arch: "amd64"},
+		aliases:    []string{"windows-11-amd64", "windows-client-11-amd64"},
+		winVersion: "11",
+		arch:       "amd64",
+		clientISO:  "Windows11_Client_x64_en-us_26300_9457.iso",
+		wimIndex:   "6",
+		productKey: genericWinProKey,
+	}
+}
+
 // New11Client returns the builder for the Windows 11 Pro client arm64 image.
 func New11Client() ostopia.Builder {
 	return &builder{
@@ -143,6 +156,9 @@ func (w *builder) Desc() string {
 	if w.winVersion == "10" {
 		return "Windows 10 Pro (amd64, 22H2)"
 	}
+	if w.spec.Distro == "client" && w.winVersion == "11" && w.arch == "amd64" {
+		return "Windows 11 Pro (amd64, 26300)"
+	}
 	if w.arch == "arm64" {
 		if w.spec.Distro == "ltsc" {
 			return "Windows 11 IoT Enterprise LTSC 2024 (arm64, eval)"
@@ -156,7 +172,7 @@ func (w *builder) Register(b *buildy.Build, cfg ostopia.Config) error {
 	if w.arch == "arm64" {
 		return w.registerARM64(b, cfg)
 	}
-	if w.winVersion == "10" {
+	if w.spec.Distro == "client" {
 		return w.registerWin10(b, cfg)
 	}
 	nitro, err := parseNitro(cfg)
@@ -273,7 +289,7 @@ func (w *builder) manifestSpec(nitro bool) ostopia.ManifestSpec {
 		DiskFile:   "disk.qcow2",
 		USBTablet:  true,
 	}
-	if !nitro && w.arch != "arm64" && w.winVersion != "10" {
+	if !nitro && w.arch != "arm64" && w.spec.Distro != "client" {
 		ms.SnapshotFile = "vm-state.bin"
 	}
 	return ms
@@ -1150,7 +1166,11 @@ func (w *builder) buildWin10Image(ctx context.Context, tc *buildy.TargetContext,
 		return err
 	}
 
-	diskSize := cfg.ExtraOr("disk-size", "40G")
+	defaultDisk := "40G"
+	if w.winVersion == "11" {
+		defaultDisk = "50G"
+	}
+	diskSize := cfg.ExtraOr("disk-size", defaultDisk)
 	ramMB := cfg.ExtraOr("ram", "4096")
 	cpus := cfg.ExtraOr("cpus", "4")
 

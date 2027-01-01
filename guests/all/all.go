@@ -85,6 +85,7 @@ func RegisterAll(r *ostopia.Registry, opts *Options) {
 	r.Register(windows.New2022())
 	r.Register(windows.New2025())
 	r.Register(windows.New10Client())
+	r.Register(windows.New11ClientAMD64())
 	r.Register(windows.New11Client())
 	r.Register(windows.New11LTSC())
 	r.Register(macos.NewSequoia())

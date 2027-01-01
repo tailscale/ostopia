@@ -113,6 +113,7 @@ func TestAllBuildersRegisterAliasesAndGraphs(t *testing.T) {
 		"redox-desktop-0.9.0-amd64",
 		"serenity-rolling-amd64",
 		"windows-client-10-amd64",
+		"windows-client-11-amd64",
 		"windows-client-11-arm64",
 		"windows-ltsc-11-arm64",
 		"windows-server-2022-amd64",

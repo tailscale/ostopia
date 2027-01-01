@@ -10,14 +10,17 @@ $ErrorActionPreference = 'Stop'
 $serial = [System.IO.Ports.SerialPort]::new('COM1', 9600)
 $serial.Open()
 
+$buildNum = [int](Get-CimInstance Win32_OperatingSystem).BuildNumber
+$virtioOS = if ($buildNum -ge 22000) { 'w11' } else { 'w10' }
+
 $virtioRoot = $null
 foreach ($d in (Get-PSDrive -PSProvider FileSystem).Root) {
-    if (Test-Path (Join-Path $d 'viostor\w10\amd64\viostor.inf')) {
+    if (Test-Path (Join-Path $d "viostor\$virtioOS\amd64\viostor.inf")) {
         $virtioRoot = $d
         break
     }
 }
-$serial.WriteLine("INFO: virtioRoot=$virtioRoot")
+$serial.WriteLine("INFO: buildNum=$buildNum virtioOS=$virtioOS virtioRoot=$virtioRoot")
 
 # Windows 10 22H2 PowerShell 5.1 defaults to TLS 1.0/1.1 unless TLS 1.2 is enabled.
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -29,7 +32,7 @@ $steps = @(
             return
         }
         foreach ($drv in 'viostor','vioscsi','NetKVM','vioinput','viogpudo','viorng','Balloon','vioserial') {
-            $dir = Join-Path $virtioRoot "$drv\w10\amd64"
+            $dir = Join-Path $virtioRoot "$drv\$virtioOS\amd64"
             if (Test-Path $dir) {
                 Get-ChildItem -Path $dir -Filter '*.inf' | ForEach-Object {
                     & pnputil.exe /add-driver $_.FullName /install | Out-Null
@@ -93,9 +96,11 @@ $steps = @(
     }},
     @{ Name = 'Set SSH shell to pwsh'; Action = {
         # Disable Intel CET UserShadowStack for pwsh.exe (.NET 10 /CETCOMPAT)
-        # because unpatched Windows 10 22H2 RTM fails CoreCLR's CET startup
+        # on unpatched Windows 10 22H2 RTM, which fails CoreCLR's CET startup
         # check (0x80131506) on CET-capable hosts such as Windows WHPX.
-        Set-ProcessMitigation -Name pwsh.exe -Disable UserShadowStack -ErrorAction SilentlyContinue
+        if ($virtioOS -eq 'w10') {
+            Set-ProcessMitigation -Name pwsh.exe -Disable UserShadowStack -ErrorAction SilentlyContinue
+        }
         $pwsh = Join-Path $Env:ProgramFiles 'PowerShell\*\pwsh.exe' -Resolve -ErrorAction SilentlyContinue
         if ($pwsh) {
             New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -Value $pwsh -PropertyType String -Force | Out-Null

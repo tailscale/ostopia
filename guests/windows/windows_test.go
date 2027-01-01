@@ -130,6 +130,17 @@ func TestRenderAutounattendWin10(t *testing.T) {
 			t.Errorf("output lacks driver path %s", want)
 		}
 	}
+	if !strings.Contains(s, "BypassTPMCheck") || !strings.Contains(s, "BypassNRO") {
+		t.Errorf("output lacks Windows 11 LabConfig/BypassNRO bypasses")
+	}
+
+	got11, err := RenderAutounattendWin10("w11", "6", genericWinProKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got11), `E:\viostor\w11\amd64`) {
+		t.Errorf("w11 output lacks w11 viostor driver path")
+	}
 }
 
 func TestParseNitroAndManifest(t *testing.T) {
