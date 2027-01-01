@@ -20,6 +20,7 @@ import (
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/imgtest"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/tailcatimg"
 	"github.com/tailscale/ostopia/vmboot"
 )
 
@@ -102,8 +103,9 @@ func runTest(reg *ostopia.Registry, args []string) error {
 	}
 
 	type testTarget struct {
-		dir    string
-		ociRef string
+		dir        string
+		ociRef     string
+		tailcatRef string
 	}
 	var targets []testTarget
 	switch {
@@ -129,6 +131,10 @@ func runTest(reg *ostopia.Registry, args []string) error {
 			return errors.New("usage: ostopia test [--all | --image-dir=DIR | <image-or-oci-ref>...]")
 		}
 		for _, name := range fs.Args() {
+			if tailcatimg.IsRef(name) {
+				targets = append(targets, testTarget{tailcatRef: name})
+				continue
+			}
 			if oci.IsRef(name) {
 				targets = append(targets, testTarget{ociRef: name})
 				continue
@@ -154,7 +160,9 @@ func runTest(reg *ostopia.Registry, args []string) error {
 			res []imgtest.Result
 			err error
 		)
-		if tgt.ociRef != "" {
+		if tgt.tailcatRef != "" {
+			res, err = imgtest.RunTailcat(ctx, tgt.tailcatRef, opts)
+		} else if tgt.ociRef != "" {
 			res, err = imgtest.RunOCI(ctx, tgt.ociRef, opts)
 		} else {
 			res, err = imgtest.RunImage(ctx, tgt.dir, opts)

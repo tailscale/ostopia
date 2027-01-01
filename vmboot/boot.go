@@ -13,6 +13,7 @@ import (
 
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/tailcatimg"
 	"github.com/tailscale/tb/guestbd"
 	"golang.org/x/crypto/ssh"
 )
@@ -64,6 +65,32 @@ func OpenOCIImage(ctx context.Context, refStr string, opts Options, hooks *BootH
 		hooks.OnLazyDisk(lazy)
 	}
 	return spec, bootImg, lazy, oimg, nil
+}
+
+// OpenTailcatImage connects to a remote OStopia image served over tailcat,
+// fetches its manifest and small boot files, and starts background boot-extents
+// prefetching if available.
+func OpenTailcatImage(ctx context.Context, refStr string, opts Options, hooks *BootHooks) (image.Spec, *image.Image, *tailcatimg.RemoteImage, error) {
+	opts = opts.Normalized()
+	if hooks != nil && hooks.OnPhase != nil {
+		hooks.OnPhase("connecting to tailcat image server...")
+	} else {
+		fmt.Fprintf(opts.LogWriter, "==> Connecting to tailcat image server...\n")
+	}
+	var logf func(string, ...any)
+	if opts.Verbose {
+		logf = func(format string, args ...any) {
+			fmt.Fprintf(opts.LogWriter, "[tailcat] "+format+"\n", args...)
+		}
+	}
+	ri, err := tailcatimg.Open(ctx, refStr, tailcatimg.OpenOptions{Logf: logf})
+	if err != nil {
+		return image.Spec{}, nil, nil, err
+	}
+	if hooks != nil && hooks.OnSpec != nil {
+		hooks.OnSpec(ri.Spec)
+	}
+	return ri.Spec, ri.Image, ri, nil
 }
 
 // LazyDiskSource wraps lazy as a guestbd.BaseImageSource whose Close is a
@@ -125,13 +152,14 @@ type BootHooks struct {
 	OnVNCReady  func(vncAddr string)
 }
 
-// BootTarget identifies either a local image directory or an OCI image ref to
-// boot via [Boot].
+// BootTarget identifies a local image directory, an OCI image ref, or a
+// tailcat image ref to boot via [Boot].
 type BootTarget struct {
-	ImageDir string     // local version directory containing manifest.json
-	OCIRef   string     // OCI image reference, e.g. "ghcr.io/tailscale/ostopia/freebsd:15.2-unstable"
-	SSHPort  int        // optional fixed localhost port to forward to guest :22 (0 = auto)
-	Hooks    *BootHooks // optional live progress hooks
+	ImageDir   string     // local version directory containing manifest.json
+	OCIRef     string     // OCI image reference, e.g. "ghcr.io/tailscale/ostopia/freebsd:15.2-unstable"
+	TailcatRef string     // tailcat image server address ("tc..." or "tailcat://tc...")
+	SSHPort    int        // optional fixed localhost port to forward to guest :22 (0 = auto)
+	Hooks      *BootHooks // optional live progress hooks
 }
 
 // Boot launches a single VM from target on the selected backend (first entry in
@@ -146,9 +174,16 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 		diskSrc guestbd.BaseImageSource
 		lazy    *oci.LazyDisk
 		oimg    *oci.Image
+		remote  *tailcatimg.RemoteImage
 		err     error
 	)
-	if target.OCIRef != "" {
+	if target.TailcatRef != "" {
+		spec, img, remote, err = OpenTailcatImage(ctx, target.TailcatRef, opts, target.Hooks)
+		if err != nil {
+			return nil, err
+		}
+		diskSrc = remote.Source()
+	} else if target.OCIRef != "" {
 		spec, img, lazy, oimg, err = OpenOCIImage(ctx, target.OCIRef, opts, target.Hooks)
 		if err != nil {
 			return nil, err
@@ -173,6 +208,9 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 	cleanupLazy := func() {
 		if lazy != nil {
 			_ = lazy.Close()
+		}
+		if remote != nil {
+			_ = remote.Close()
 		}
 	}
 
@@ -232,10 +270,17 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 		if lazy != nil {
 			err2 = lazy.Close()
 		}
+		var err3 error
+		if remote != nil {
+			err3 = remote.Close()
+		}
 		if err1 != nil {
 			return err1
 		}
-		return err2
+		if err2 != nil {
+			return err2
+		}
+		return err3
 	}
 	return rvm, nil
 }

@@ -191,6 +191,65 @@ func RunOCI(ctx context.Context, refStr string, opts Options) ([]Result, error) 
 	return results, nil
 }
 
+// RunTailcat connects to a remote OStopia image served over tailcat, fetches
+// its manifest and small boot files, prefetches boot-extents.tar.zst in the
+// background if present, and runs smoke tests across every backend in
+// opts.Backends (or auto-detected backends) via in-process guestbd NBD.
+func RunTailcat(ctx context.Context, refStr string, opts Options) ([]Result, error) {
+	opts = opts.normalized()
+	spec, img, remote, err := vmboot.OpenTailcatImage(ctx, refStr, opts.Options, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer remote.Close()
+
+	prof, ok := vmboot.ProfileFor(spec)
+	if !ok {
+		return nil, fmt.Errorf("no VM profile for image spec %q", spec.ID())
+	}
+
+	backends := opts.Backends
+	if len(backends) == 0 {
+		backends = vmboot.DetectBackends(opts.Options)
+	}
+	if len(backends) == 0 {
+		return nil, fmt.Errorf("no VMM backends detected on this host; pass --backends explicitly")
+	}
+
+	diskSrc := remote.Source()
+	results := make([]Result, 0, len(backends))
+	for _, be := range backends {
+		before := remote.Stats()
+
+		// Pass a sanitized label instead of the raw tailcat capability address
+		// so capability keys are never persisted into bootcheck JSON records.
+		res := runOneBackend(ctx, spec, img, "tailcat:"+spec.ID(), nil, diskSrc, prof, be, opts)
+
+		after := remote.Stats()
+		fetches := after.RangeFetches - before.RangeFetches
+		hits := after.CacheHits - before.CacheHits
+		wireBytes := after.WireBytes - before.WireBytes
+		zeros := after.ZeroFetches - before.ZeroFetches
+		res.OCIRangeFetches = fetches
+		res.OCICacheHits = hits
+		if res.DiskSizeBytes == 0 && remote.Info.DiskFileSize > 0 {
+			res.DiskSizeBytes = remote.Info.DiskFileSize
+		}
+		if res.BootExtentsArchiveBytes == 0 && remote.Info.BootExtentsSize > 0 {
+			res.BootExtentsArchiveBytes = remote.Info.BootExtentsSize
+		}
+		if res.Status == StatusPass {
+			fmt.Fprintf(opts.LogWriter, "    tailcat lazy disk: %d range fetches (%d zero), %d cache hits, %.1f MiB wire (block=%d KiB, boot_extents=%v)\n",
+				fetches, zeros, hits, float64(wireBytes)/(1<<20), after.BlockSize>>10, remote.Info.HasBootExtents)
+		}
+		if opts.OnResult != nil {
+			opts.OnResult(res)
+		}
+		results = append(results, res)
+	}
+	return results, nil
+}
+
 func runOneBackend(ctx context.Context, spec image.Spec, img *image.Image, imgDir string, oimg *oci.Image, diskSrc guestbd.BaseImageSource, prof vmboot.Profile, be vmboot.Backend, opts Options) Result {
 	res := Result{
 		ImageID:  spec.ID(),

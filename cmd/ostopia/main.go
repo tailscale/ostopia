@@ -82,6 +82,9 @@ func run(args []string) error {
 	if args[0] == "bootcheck" {
 		return runBootcheck(reg, args[1:])
 	}
+	if args[0] == "serve" {
+		return runServe(reg, args[1:])
+	}
 
 	name := args[0]
 	builder := reg.Lookup(name)
@@ -228,9 +231,10 @@ func printUsage(reg *ostopia.Registry) {
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Println("  ostopia list [--os=...] [--distro=...] [--version=...] [--arch=...]")
-	fmt.Println("  ostopia boot [--backend=qemu|thv-kvm|thv-nitro] [--gui] [--cmd=CMD] <image-or-oci-ref>")
+	fmt.Println("  ostopia boot [--backend=qemu|thv-kvm|thv-nitro] [--gui] [--cmd=CMD] <image-or-oci-or-tailcat-ref>")
+	fmt.Println("  ostopia serve [--image-dir=DIR | <image-id-or-alias>]")
 	fmt.Println("  ostopia web [--listen=127.0.0.1:8080]")
-	fmt.Println("  ostopia test [--all | --image-dir=DIR | <image-or-oci-ref>...] [--backends=qemu,firecracker,thv-kvm,thv-nitro] [--record-boot-extents]")
+	fmt.Println("  ostopia test [--all | --image-dir=DIR | <image-or-oci-or-tailcat-ref>...] [--backends=qemu,firecracker,thv-kvm,thv-nitro] [--record-boot-extents]")
 	fmt.Println("  ostopia oci <push|pull|inspect> [flags] ...")
 	fmt.Println("  ostopia gh build [--new] [--channel=unstable] [--dry-run] [image...]")
 	fmt.Println("  ostopia bootcheck <status|import|run|serve> [flags]")

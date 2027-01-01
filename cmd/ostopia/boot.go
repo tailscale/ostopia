@@ -18,6 +18,7 @@ import (
 	"github.com/tailscale/ostopia"
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/tailcatimg"
 	"github.com/tailscale/ostopia/vmboot"
 )
 
@@ -87,7 +88,9 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 			return errors.New("usage: ostopia boot [flags] <image-or-oci-ref> | ostopia boot list")
 		}
 		arg := fs.Arg(0)
-		if oci.IsRef(arg) {
+		if tailcatimg.IsRef(arg) {
+			target.TailcatRef = arg
+		} else if oci.IsRef(arg) {
 			target.OCIRef = arg
 		} else {
 			b := reg.Lookup(arg)
