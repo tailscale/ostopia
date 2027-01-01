@@ -83,6 +83,9 @@ func buildTHVArgsForOS(
 	if !nitro && prof.THVHyperV {
 		cpuArg += ",kvm_hyperv=on"
 	}
+	if !nitro && prof.DisableCET && (spec.Arch == "amd64" || spec.Arch == "386") {
+		cpuArg += ",cet=off"
+	}
 	args = append(args,
 		"--cpus", cpuArg,
 		"--memory", fmt.Sprintf("size=%dM", prof.RAMMB),
