@@ -16,7 +16,8 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -239,6 +240,43 @@ func (r *Registry) Lookup(name string) Builder {
 	return nil
 }
 
+// CompareImageID compares two hyphen-separated image IDs component by
+// component without allocating. When corresponding components both begin with
+// an ASCII digit and parse as floating-point numbers, they are compared
+// numerically before falling back to lexical comparison, so
+// "android-aosp-8.1-arm64" sorts before "android-aosp-14-amd64" and
+// "linux-rocky-8-amd64" sorts before "linux-rocky-10-amd64".
+func CompareImageID(a, b string) int {
+	for {
+		ac, arest, ahas := strings.Cut(a, "-")
+		bc, brest, bhas := strings.Cut(b, "-")
+		if ac != bc {
+			if len(ac) > 0 && len(bc) > 0 && isASCIIDigit(ac[0]) && isASCIIDigit(bc[0]) {
+				af, aerr := strconv.ParseFloat(ac, 64)
+				bf, berr := strconv.ParseFloat(bc, 64)
+				if aerr == nil && berr == nil {
+					if c := cmp.Compare(af, bf); c != 0 {
+						return c
+					}
+				}
+			}
+			return cmp.Compare(ac, bc)
+		}
+		if !ahas || !bhas {
+			if ahas == bhas {
+				return 0
+			}
+			if !ahas {
+				return -1
+			}
+			return 1
+		}
+		a, b = arest, brest
+	}
+}
+
+func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
+
 // Matching returns all registered builders whose Spec satisfies f, sorted by ID.
 func (r *Registry) Matching(f image.Filter) []Builder {
 	ids := make([]string, 0, len(r.byID))
@@ -247,7 +285,7 @@ func (r *Registry) Matching(f image.Filter) []Builder {
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.SortFunc(ids, CompareImageID)
 	out := make([]Builder, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, r.byID[id])
@@ -261,7 +299,7 @@ func (r *Registry) IDs() []string {
 	for id := range r.byID {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.SortFunc(ids, CompareImageID)
 	return ids
 }
 

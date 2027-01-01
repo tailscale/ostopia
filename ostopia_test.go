@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/tailscale/ostopia/buildy"
@@ -123,3 +124,45 @@ func TestMintVersionDirAndResolve(t *testing.T) {
 		t.Fatalf("resolved manifest = %+v", img.Manifest)
 	}
 }
+
+func TestCompareImageID(t *testing.T) {
+	in := []string{
+		"android-aosp-14-amd64",
+		"android-aosp-8.1-arm64",
+		"android-aosp-8.1-amd64",
+		"android-aosp-11-amd64",
+		"android-aosp-12-amd64",
+		"android-aosp-13-amd64",
+		"linux-rocky-10-amd64",
+		"linux-rocky-8-amd64",
+		"linux-rocky-9-amd64",
+		"linux-ubuntu-24.04-amd64",
+		"linux-ubuntu-26.10-amd64",
+		"linux-ubuntu-26.04-amd64",
+	}
+	want := []string{
+		"android-aosp-8.1-amd64",
+		"android-aosp-8.1-arm64",
+		"android-aosp-11-amd64",
+		"android-aosp-12-amd64",
+		"android-aosp-13-amd64",
+		"android-aosp-14-amd64",
+		"linux-rocky-8-amd64",
+		"linux-rocky-9-amd64",
+		"linux-rocky-10-amd64",
+		"linux-ubuntu-24.04-amd64",
+		"linux-ubuntu-26.04-amd64",
+		"linux-ubuntu-26.10-amd64",
+	}
+	slices.SortFunc(in, CompareImageID)
+	if !slices.Equal(in, want) {
+		t.Fatalf("sorted =\n%v\nwant =\n%v", in, want)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = CompareImageID("android-aosp-8.1-arm64", "android-aosp-14-amd64")
+	})
+	if allocs != 0 {
+		t.Fatalf("CompareImageID allocated %v times, want 0", allocs)
+	}
+}
+
