@@ -710,7 +710,7 @@ func provisionAIX(ctx context.Context, tc *buildy.TargetContext, tmpDir, workDis
 	}
 
 	tc.Logf("shutting down AIX provisioning VM...")
-	_ = qemubuild.SSHRun(sc, `shutdown -F`, tc.Logf)
+	aixShutdown(sc, tc.Logf)
 	sc.Close()
 
 	if err := vm.Wait(3 * time.Minute); err != nil {
@@ -718,6 +718,20 @@ func provisionAIX(ctx context.Context, tc *buildy.TargetContext, tmpDir, workDis
 	}
 	vm = nil
 	return nil
+}
+
+// aixShutdown triggers a clean AIX poweroff over SSH without blocking forever
+// when AIX stops sshd mid-shutdown and leaves QEMU slirp's TCP socket open.
+func aixShutdown(sc *ssh.Client, logf func(string, ...any)) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = qemubuild.SSHRun(sc, `shutdown -F`, logf)
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+	}
 }
 
 func verifyAIX(ctx context.Context, tc *buildy.TargetContext, tmpDir, workDisk, vscsiID string, ramMB, cpus int) error {
@@ -750,7 +764,7 @@ func verifyAIX(ctx context.Context, tc *buildy.TargetContext, tmpDir, workDisk, 
 		return fmt.Errorf("verify smoke check failed: %w", err)
 	}
 
-	_ = qemubuild.SSHRun(sc, `shutdown -F`, tc.Logf)
+	aixShutdown(sc, tc.Logf)
 	sc.Close()
 
 	if err := vm.Wait(3 * time.Minute); err != nil {
