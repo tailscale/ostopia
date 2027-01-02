@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,4 +176,169 @@ func TestHandlerAndClientBootExtentsAndFaults(t *testing.T) {
 		t.Fatalf("BaseImage.Size() = %d, want %d", bi.Size(), diskSize)
 	}
 	_ = bi.Close()
+}
+
+func TestPersistentDiskAndBootExtentsCache(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := t.TempDir()
+	verDir := filepath.Join(dir, "2027-01-01T000000Z-abcdef1234")
+	if err := os.MkdirAll(verDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const diskSize = 1 << 20
+	disk := make([]byte, diskSize)
+	for i := 0; i < 64<<10; i++ {
+		disk[i] = byte((i*13 + 5) & 0xff)
+	}
+	for i := 256 << 10; i < 512<<10; i++ {
+		disk[i] = byte('a' + (i/4096)%26)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, "disk.raw"), disk, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	kernelData := []byte("cached-kernel-bytes")
+	if err := os.WriteFile(filepath.Join(verDir, "kernel"), kernelData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	beFile, err := os.Create(filepath.Join(verDir, "boot-extents.tar.zst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bootextents.Write(beFile, bootextents.Meta{
+		OS:       "linux",
+		Image:    "2027-01-01T000000Z-abcdef1234",
+		Disk:     "disk.raw",
+		DiskSize: diskSize,
+	}, []bootextents.Extent{{Off: 0, Len: 64 << 10}}, bytes.NewReader(disk)); err != nil {
+		t.Fatal(err)
+	}
+	if err := beFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	mf := image.Manifest{
+		Schema:          1,
+		ID:              "windows-client-11-arm64",
+		OS:              "windows",
+		Distro:          "client",
+		OSVersion:       "11",
+		Arch:            "arm64",
+		Hypervisor:      image.HypervisorQEMU,
+		DiskFile:        "disk.raw",
+		KernelFile:      "kernel",
+		BootExtentsFile: "boot-extents.tar.zst",
+		Version:         "2027-01-01T000000Z-abcdef1234",
+	}
+	mfBytes, err := json.MarshalIndent(&mf, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, "manifest.json"), mfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := NewHandler(verDir, ServeOptions{BlockSize: 256 << 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	var diskReqs, beReqs, fileReqs atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/disk":
+			diskReqs.Add(1)
+		case "/boot-extents.tar.zst":
+			beReqs.Add(1)
+		default:
+			if len(r.URL.Path) >= 7 && r.URL.Path[:7] == "/files/" {
+				fileReqs.Add(1)
+			}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	// Cold run: populates persistent boot files, boot-extents, data block, and zero block.
+	ri1, err := OpenHTTP(context.Background(), srv.Client(), srv.URL, OpenOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !ri1.Stats().BootExtentsDone && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ri1.Stats().BootExtentsFromCache {
+		t.Fatal("cold run unexpectedly reported BootExtentsFromCache=true")
+	}
+
+	buf := make([]byte, 256<<10)
+	if _, err := ri1.ReadAt(buf, 256<<10); err != nil {
+		t.Fatalf("cold data block read: %v", err)
+	}
+	if !bytes.Equal(buf, disk[256<<10:512<<10]) {
+		t.Fatal("cold data block mismatch")
+	}
+	zbuf := make([]byte, 256<<10)
+	if _, err := ri1.ReadAt(zbuf, 512<<10); err != nil {
+		t.Fatalf("cold zero block read: %v", err)
+	}
+	if !isAllZero(zbuf) {
+		t.Fatal("cold zero block mismatch")
+	}
+	if err := ri1.Close(); err != nil {
+		t.Fatalf("ri1.Close: %v", err)
+	}
+	if diskReqs.Load() != 2 || beReqs.Load() != 1 || fileReqs.Load() != 1 {
+		t.Fatalf("cold HTTP counts: disk=%d be=%d files=%d, want 2/1/1", diskReqs.Load(), beReqs.Load(), fileReqs.Load())
+	}
+
+	// Warm run: must hit on-disk cache for boot files, boot-extents, data block, and zero block with 0 extra HTTP requests.
+	diskReqs.Store(0)
+	beReqs.Store(0)
+	fileReqs.Store(0)
+
+	ri2, err := OpenHTTP(context.Background(), srv.Client(), srv.URL, OpenOptions{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ri2.Close()
+
+	gotKernel, err := os.ReadFile(ri2.Image.Kernel)
+	if err != nil || !bytes.Equal(gotKernel, kernelData) {
+		t.Fatalf("warm cached kernel = %q (%v), want %q", gotKernel, err, kernelData)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	for !ri2.Stats().BootExtentsDone && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !ri2.Stats().BootExtentsFromCache {
+		t.Fatalf("warm run expected BootExtentsFromCache=true, got stats %+v", ri2.Stats())
+	}
+
+	gotBE := make([]byte, 64<<10)
+	if _, err := ri2.ReadAt(gotBE, 0); err != nil || !bytes.Equal(gotBE, disk[:64<<10]) {
+		t.Fatalf("warm boot-extent read mismatch: err=%v", err)
+	}
+	gotData := make([]byte, 256<<10)
+	if _, err := ri2.ReadAt(gotData, 256<<10); err != nil || !bytes.Equal(gotData, disk[256<<10:512<<10]) {
+		t.Fatalf("warm cached data block mismatch: err=%v", err)
+	}
+	for i := range zbuf {
+		zbuf[i] = 0xaa
+	}
+	if _, err := ri2.ReadAt(zbuf, 512<<10); err != nil || !isAllZero(zbuf) {
+		t.Fatalf("warm cached zero block mismatch: err=%v", err)
+	}
+
+	st2 := ri2.Stats()
+	if diskReqs.Load() != 0 || beReqs.Load() != 0 || fileReqs.Load() != 0 {
+		t.Fatalf("warm run unexpectedly hit server: disk=%d be=%d files=%d", diskReqs.Load(), beReqs.Load(), fileReqs.Load())
+	}
+	if st2.RangeFetches != 0 || st2.WireBytes != 0 || st2.CacheHits < 2 {
+		t.Fatalf("warm stats = %+v, want RangeFetches=0 WireBytes=0 CacheHits>=2", st2)
+	}
 }

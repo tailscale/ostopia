@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/tailcatimg"
 	"github.com/tailscale/ostopia/vmboot"
 )
 
@@ -90,7 +91,7 @@ func TestFormatOCIStatsLine(t *testing.T) {
 		BootExtentsTotalBytes: 18 << 20,
 	}
 	got := formatOCIStatsLine(st)
-	want := "oci: boot-extents 10.0/18.0 MiB | blocks: 3 fetched (768 KiB), 1 pending, 42 hits (10.5 MiB)"
+	want := "oci: boot-extents [██████░░░░░░] 55% (10.0/18.0 MiB) | blocks: 3 fetched (768 KiB), 1 pending, 42 hits (10.5 MiB)"
 	if got != want {
 		t.Fatalf("formatOCIStatsLine = %q, want %q", got, want)
 	}
@@ -101,5 +102,36 @@ func TestFormatOCIStatsLine(t *testing.T) {
 	wantSum := "oci: boot-extents 18.0 MiB downloaded, blocks: 3 fetched/768 KiB, 42 hits/10.5 MiB"
 	if gotSum != wantSum {
 		t.Fatalf("formatOCISummary = %q, want %q", gotSum, wantSum)
+	}
+}
+
+func TestFormatTailcatStatsLine(t *testing.T) {
+	st := tailcatimg.ClientStats{
+		BlockSize:             256 << 10,
+		RangeFetches:          4,
+		PendingFetches:        2,
+		CacheHits:             80,
+		WireBytes:             512 << 10,
+		BootExtentsBytesRead:  50 << 20,
+		BootExtentsTotalBytes: 100 << 20,
+	}
+	got := formatTailcatStatsLine(st)
+	want := "tailcat: boot-extents [██████░░░░░░] 50% (50.0/100.0 MiB) | blocks: 4 fetched (512 KiB wire), 2 pending, 80 hits (20.0 MiB)"
+	if got != want {
+		t.Fatalf("formatTailcatStatsLine = %q, want %q", got, want)
+	}
+
+	st.BootExtentsBytesRead = 100 << 20
+	st.BootExtentsFromCache = true
+	st.BootExtentsDone = true
+	gotCached := formatTailcatStatsLine(st)
+	if !strings.Contains(gotCached, "[████████████] 100% (100.0/100.0 MiB cached)") {
+		t.Fatalf("cached formatTailcatStatsLine = %q", gotCached)
+	}
+
+	gotSum := formatTailcatSummary(st)
+	wantSum := "tailcat: boot-extents 100.0 MiB cached, blocks: 4 fetched/512 KiB wire, 80 hits/20.0 MiB"
+	if gotSum != wantSum {
+		t.Fatalf("formatTailcatSummary = %q, want %q", gotSum, wantSum)
 	}
 }

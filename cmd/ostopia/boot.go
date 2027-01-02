@@ -193,6 +193,8 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	defer func() {
 		if vm.LazyDisk != nil {
 			fmt.Fprintf(os.Stderr, "==> %s\n", formatOCISummary(vm.LazyDisk.Stats()))
+		} else if vm.RemoteImage != nil {
+			fmt.Fprintf(os.Stderr, "==> %s\n", formatTailcatSummary(vm.RemoteImage.Stats()))
 		}
 		_ = vm.Close()
 	}()
@@ -200,6 +202,8 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	readySuffix := ""
 	if vm.LazyDisk != nil {
 		readySuffix = " (" + formatOCISummary(vm.LazyDisk.Stats()) + ")"
+	} else if vm.RemoteImage != nil {
+		readySuffix = " (" + formatTailcatSummary(vm.RemoteImage.Stats()) + ")"
 	}
 	passHint := fmt.Sprintf("password: %s", vm.Profile.SSHPassword)
 	if vm.Profile.SSHPassword == "" {

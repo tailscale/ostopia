@@ -15,6 +15,7 @@ import (
 
 	"github.com/tailscale/ostopia/image"
 	"github.com/tailscale/ostopia/oci"
+	"github.com/tailscale/ostopia/tailcatimg"
 	"github.com/tailscale/ostopia/vmboot"
 )
 
@@ -37,6 +38,7 @@ type bootProgress struct {
 	backend     vmboot.Backend
 	phase       string
 	lazy        *oci.LazyDisk
+	remote      *tailcatimg.RemoteImage
 	serialPath  string
 	serialOff   int64
 	serialCarry string
@@ -98,6 +100,11 @@ func (bp *bootProgress) Hooks() *vmboot.BootHooks {
 		OnLazyDisk: func(d *oci.LazyDisk) {
 			bp.mu.Lock()
 			bp.lazy = d
+			bp.mu.Unlock()
+		},
+		OnTailcatImage: func(ri *tailcatimg.RemoteImage) {
+			bp.mu.Lock()
+			bp.remote = ri
 			bp.mu.Unlock()
 		},
 		OnSerialLog: func(path string) {
@@ -221,6 +228,9 @@ func (bp *bootProgress) buildLinesLocked(width int) []string {
 	if bp.lazy != nil {
 		st := bp.lazy.Stats()
 		lines = append(lines, truncateRunes("  "+formatOCIStatsLine(st), maxCols))
+	} else if bp.remote != nil {
+		st := bp.remote.Stats()
+		lines = append(lines, truncateRunes("  "+formatTailcatStatsLine(st), maxCols))
 	}
 
 	// Include any partial trailing prompt line if non-empty.
@@ -256,6 +266,28 @@ func (bp *bootProgress) drawLocked() {
 	bp.rendered = len(lines)
 }
 
+const progressBarWidth = 12
+
+// formatProgressBar renders a compact Unicode bar and percentage, such as
+// "[████████░░░░] 67%".
+func formatProgressBar(done, total int64, width int) string {
+	if total <= 0 {
+		return ""
+	}
+	if done < 0 {
+		done = 0
+	}
+	if done > total {
+		done = total
+	}
+	pct := int((done * 100) / total)
+	filled := int((done * int64(width)) / total)
+	if filled > width {
+		filled = width
+	}
+	return fmt.Sprintf("[%s%s] %d%%", strings.Repeat("█", filled), strings.Repeat("░", width-filled), pct)
+}
+
 func formatOCIStatsLine(st oci.LazyDiskStats) string {
 	var parts []string
 	if st.BootExtentsTotalBytes > 0 {
@@ -265,7 +297,9 @@ func formatOCIStatsLine(st oci.LazyDiskStats) string {
 		} else if st.BootExtentsDone {
 			src = " downloaded"
 		}
-		parts = append(parts, fmt.Sprintf("boot-extents %.1f/%.1f MiB%s",
+		bar := formatProgressBar(st.BootExtentsBytesRead, st.BootExtentsTotalBytes, progressBarWidth)
+		parts = append(parts, fmt.Sprintf("boot-extents %s (%.1f/%.1f MiB%s)",
+			bar,
 			float64(st.BootExtentsBytesRead)/(1<<20),
 			float64(st.BootExtentsTotalBytes)/(1<<20),
 			src))
@@ -274,6 +308,45 @@ func formatOCIStatsLine(st oci.LazyDiskStats) string {
 	parts = append(parts, fmt.Sprintf("blocks: %d fetched (%s), %d pending, %d hits (%s)",
 		st.RangeFetches, formatBytesShort(st.BytesFetched), st.PendingFetches, st.CacheHits, formatBytesShort(hitBytes)))
 	return "oci: " + strings.Join(parts, " | ")
+}
+
+func formatTailcatStatsLine(st tailcatimg.ClientStats) string {
+	var parts []string
+	if st.BootExtentsTotalBytes > 0 {
+		src := ""
+		if st.BootExtentsFromCache {
+			src = " cached"
+		} else if st.BootExtentsDone {
+			src = " downloaded"
+		}
+		bar := formatProgressBar(st.BootExtentsBytesRead, st.BootExtentsTotalBytes, progressBarWidth)
+		parts = append(parts, fmt.Sprintf("boot-extents %s (%.1f/%.1f MiB%s)",
+			bar,
+			float64(st.BootExtentsBytesRead)/(1<<20),
+			float64(st.BootExtentsTotalBytes)/(1<<20),
+			src))
+	}
+	hitBytes := st.CacheHits * st.BlockSize
+	parts = append(parts, fmt.Sprintf("blocks: %d fetched (%s wire), %d pending, %d hits (%s)",
+		st.RangeFetches, formatBytesShort(st.WireBytes), st.PendingFetches, st.CacheHits, formatBytesShort(hitBytes)))
+	return "tailcat: " + strings.Join(parts, " | ")
+}
+
+func formatTailcatSummary(st tailcatimg.ClientStats) string {
+	var parts []string
+	if st.BootExtentsTotalBytes > 0 {
+		how := "streaming"
+		if st.BootExtentsFromCache {
+			how = "cached"
+		} else if st.BootExtentsDone {
+			how = "downloaded"
+		}
+		parts = append(parts, fmt.Sprintf("boot-extents %s %s", formatBytesShort(st.BootExtentsBytesRead), how))
+	}
+	hitBytes := st.CacheHits * st.BlockSize
+	parts = append(parts, fmt.Sprintf("blocks: %d fetched/%s wire, %d hits/%s",
+		st.RangeFetches, formatBytesShort(st.WireBytes), st.CacheHits, formatBytesShort(hitBytes)))
+	return "tailcat: " + strings.Join(parts, ", ")
 }
 
 func formatOCISummary(st oci.LazyDiskStats) string {

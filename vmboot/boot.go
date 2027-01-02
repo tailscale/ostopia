@@ -83,12 +83,20 @@ func OpenTailcatImage(ctx context.Context, refStr string, opts Options, hooks *B
 			fmt.Fprintf(opts.LogWriter, "[tailcat] "+format+"\n", args...)
 		}
 	}
-	ri, err := tailcatimg.Open(ctx, refStr, tailcatimg.OpenOptions{Logf: logf})
+	ri, err := tailcatimg.Open(ctx, refStr, tailcatimg.OpenOptions{
+		CacheDir: opts.OCICacheDir,
+		Logf:     logf,
+	})
 	if err != nil {
 		return image.Spec{}, nil, nil, err
 	}
-	if hooks != nil && hooks.OnSpec != nil {
-		hooks.OnSpec(ri.Spec)
+	if hooks != nil {
+		if hooks.OnSpec != nil {
+			hooks.OnSpec(ri.Spec)
+		}
+		if hooks.OnTailcatImage != nil {
+			hooks.OnTailcatImage(ri)
+		}
 	}
 	return ri.Spec, ri.Image, ri, nil
 }
@@ -117,9 +125,10 @@ type RunningVM struct {
 	BootToSSH     time.Duration
 	SSHPort       int
 	SSHClient     *ssh.Client
-	DisplaySocket string        // non-empty when thv --display yardparty deskipc server is active
-	LazyDisk      *oci.LazyDisk // non-nil when booted lazily from an OCI ref
-	OCIImage      *oci.Image    // non-nil when booted lazily from an OCI ref
+	DisplaySocket string                  // non-empty when thv --display yardparty deskipc server is active
+	LazyDisk      *oci.LazyDisk           // non-nil when booted lazily from an OCI ref
+	OCIImage      *oci.Image              // non-nil when booted lazily from an OCI ref
+	RemoteImage   *tailcatimg.RemoteImage // non-nil when booted over tailcat
 
 	closeFn func() error
 }
@@ -147,8 +156,9 @@ type BootHooks struct {
 	OnBackend   func(be Backend)
 	OnPhase     func(status string)
 	OnProgress  func(pct int)
-	OnLazyDisk  func(d *oci.LazyDisk)
-	OnSerialLog func(path string)
+	OnLazyDisk     func(d *oci.LazyDisk)
+	OnTailcatImage func(ri *tailcatimg.RemoteImage)
+	OnSerialLog    func(path string)
 	OnVNCReady  func(vncAddr string)
 }
 
@@ -277,6 +287,7 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 
 	rvm.LazyDisk = lazy
 	rvm.OCIImage = oimg
+	rvm.RemoteImage = remote
 	origClose := rvm.closeFn
 	rvm.closeFn = func() error {
 		err1 := origClose()
