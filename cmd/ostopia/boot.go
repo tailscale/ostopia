@@ -80,6 +80,7 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	}
 
 	var target vmboot.BootTarget
+	var fallbackOCIRef string
 	target.SSHPort = *sshPort
 	switch {
 	case *imageDir != "":
@@ -128,13 +129,11 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 				if err != nil {
 					return err
 				}
-				// If the caller typed an arch-agnostic alias (like "ubuntu" or
-				// "freebsd") without --arch, target the multi-arch OCI Index so
-				// oci.Client.Open picks the host architecture when available.
-				if *arch == "" && !hasExplicitArch(arg) && diskSpec == spec {
-					target.OCIRef = refs.Index.String()
-				} else {
-					target.OCIRef = refs.Arch.String()
+				target.OCIRef = refs.Arch.String()
+				if ch == image.ChannelStable {
+					if urefs, err := oci.RefsForSpec(*repoPrefix, diskSpec, "", image.ChannelUnstable); err == nil {
+						fallbackOCIRef = urefs.Arch.String()
+					}
 				}
 			}
 		}
@@ -188,6 +187,15 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	defer stop()
 
 	vm, err := vmboot.Boot(ctx, target, opts)
+	if err != nil && fallbackOCIRef != "" && strings.Contains(err.Error(), "not found") {
+		if target.Hooks != nil && target.Hooks.OnPhase != nil {
+			target.Hooks.OnPhase("stable not published; falling back to unstable...")
+		} else {
+			fmt.Fprintf(os.Stderr, "==> %s not published yet; falling back to %s\n", target.OCIRef, fallbackOCIRef)
+		}
+		target.OCIRef = fallbackOCIRef
+		vm, err = vmboot.Boot(ctx, target, opts)
+	}
 	if err != nil {
 		if bp != nil {
 			bp.Finish(false)
