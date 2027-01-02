@@ -137,11 +137,20 @@ func (o Options) Normalized() Options {
 			if exe, err := os.Executable(); err == nil {
 				cands = append(cands, filepath.Join(filepath.Dir(exe), "thv.exe"))
 			}
-			cands = append(cands,
-				filepath.Join(home, "thv-bin", "thv.exe"),
-				filepath.Join(home, "src", "thv", "target", "x86_64-pc-windows-gnu", "release", "thv.exe"),
-				`C:\thvtest\thv.exe`,
-			)
+			cands = append(cands, filepath.Join(home, "thv-bin", "thv.exe"))
+			if runtime.GOARCH == "arm64" {
+				cands = append(cands,
+					filepath.Join(home, "src", "thv", "target", "aarch64-pc-windows-msvc", "release", "thv.exe"),
+					filepath.Join(home, "src", "thv", "target", "release", "thv.exe"),
+				)
+			} else {
+				cands = append(cands,
+					filepath.Join(home, "src", "thv", "target", "x86_64-pc-windows-gnu", "release", "thv.exe"),
+					filepath.Join(home, "src", "thv", "target", "x86_64-pc-windows-msvc", "release", "thv.exe"),
+					filepath.Join(home, "src", "thv", "target", "release", "thv.exe"),
+				)
+			}
+			cands = append(cands, `C:\thvtest\thv.exe`)
 			o.THVBin = FindBin("thv.exe", cands...)
 		} else {
 			o.THVBin = FindBin("thv",
@@ -166,7 +175,7 @@ func (o Options) Normalized() Options {
 func DetectBackends(opts Options) []Backend {
 	opts = opts.Normalized()
 	var out []Backend
-	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && opts.THVBin != "" {
+	if runtime.GOOS == "windows" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && opts.THVBin != "" {
 		if FileExists(opts.THVBin) {
 			out = append(out, BackendTHVKVM)
 		} else if _, err := exec.LookPath(opts.THVBin); err == nil {
@@ -217,8 +226,8 @@ func HostPrereqSkip(spec image.Spec, be Backend, opts Options) string {
 			return fmt.Sprintf("host arch %s cannot KVM-run %s", runtime.GOARCH, spec.Arch)
 		}
 		if runtime.GOOS == "windows" {
-			if runtime.GOARCH != "amd64" {
-				return fmt.Sprintf("thv WHPX requires windows/amd64, not windows/%s", runtime.GOARCH)
+			if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+				return fmt.Sprintf("thv WHPX requires windows/amd64 or windows/arm64, not windows/%s", runtime.GOARCH)
 			}
 			if opts.THVBin == "" {
 				return "thv.exe binary not found"
