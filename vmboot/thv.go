@@ -221,16 +221,20 @@ func buildTHVArgsForOS(
 		if nitro {
 			// thv embeds NitroBoot.efi (x86_64 and AArch64) directly, so omit
 			// --firmware and let thv use its built-in image.
-		} else {
+		} else if opts.FirmwareDir != "" {
 			fwName := "CLOUDHV.fd"
 			if spec.Arch == "arm64" {
 				fwName = "CLOUDHV_EFI.fd"
 			}
-			fw := findFirmwareForTHV(opts.FirmwareDir, opts.THVBin, fwName)
-			if fw == "" {
+			fw := filepath.Join(opts.FirmwareDir, fwName)
+			if !FileExists(fw) {
 				return nil
 			}
 			args = append(args, "--firmware", fw)
+		} else {
+			// thv embeds CLOUDHV.fd (x86_64) and CLOUDHV_EFI.fd (aarch64)
+			// directly so no external UEFI firmware files are needed by default.
+			args = append(args, "--firmware", "uefi")
 		}
 	}
 	return args

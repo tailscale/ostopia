@@ -111,8 +111,9 @@ func TestBuildTHVArgsWindowsWHPX(t *testing.T) {
 		t.Errorf("Windows WHPX VNC --display = %q, want vnc=127.0.0.1:5901,width=1280,height=800", got)
 	}
 
-	// FreeBSD 15.2 amd64 on Windows WHPX must boot via UEFI (CLOUDHV.fd) found
-	// in filepath.Dir(THVBin)/firmware instead of BootPVH.
+	// FreeBSD 15.2 amd64 on Windows WHPX must boot via embedded UEFI
+	// (--firmware uefi) by default instead of BootPVH, and honor an explicit
+	// FirmwareDir override when set.
 	fbSpec := image.Spec{OS: "freebsd", Version: "15.2", Arch: "amd64"}
 	fbProf, ok := ProfileFor(fbSpec)
 	if !ok {
@@ -120,11 +121,15 @@ func TestBuildTHVArgsWindowsWHPX(t *testing.T) {
 	}
 	fbImg := &image.Image{Disk: "disk.qcow2", Kernel: "kernel"}
 	fbArgs := buildTHVArgsForOS("windows", fbSpec, fbImg, fbProf, Options{THVBin: thvBin}, false, fbProf.THVKVMBoot, "nbd://127.0.0.1:10809", "tcp:127.0.0.1:12345", "ser.log", "")
-	if got := argValue(fbArgs, "--firmware"); got != filepath.Join(fwDir, "CLOUDHV.fd") {
-		t.Errorf("Windows WHPX FreeBSD --firmware = %q, want %q (args: %v)", got, filepath.Join(fwDir, "CLOUDHV.fd"), fbArgs)
+	if got := argValue(fbArgs, "--firmware"); got != "uefi" {
+		t.Errorf("Windows WHPX FreeBSD default --firmware = %q, want %q (args: %v)", got, "uefi", fbArgs)
 	}
 	if slices.Contains(fbArgs, "--kernel") {
 		t.Errorf("Windows WHPX FreeBSD unexpectedly passed --kernel: %v", fbArgs)
+	}
+	fbOverride := buildTHVArgsForOS("windows", fbSpec, fbImg, fbProf, Options{THVBin: thvBin, FirmwareDir: fwDir}, false, fbProf.THVKVMBoot, "nbd://127.0.0.1:10809", "tcp:127.0.0.1:12345", "ser.log", "")
+	if got := argValue(fbOverride, "--firmware"); got != filepath.Join(fwDir, "CLOUDHV.fd") {
+		t.Errorf("Windows WHPX FreeBSD explicit FirmwareDir --firmware = %q, want %q (args: %v)", got, filepath.Join(fwDir, "CLOUDHV.fd"), fbOverride)
 	}
 }
 

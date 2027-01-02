@@ -73,6 +73,18 @@ func TestBuildTHVArgsNestedAndOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Default (empty FirmwareDir) must pass --firmware uefi to use thv's
+	// embedded UEFI firmware rather than scanning ~/.cache/thv/.
+	defaultArgs := buildTHVArgsForOS("darwin", spec, img, prof, Options{
+		CPUs:   8,
+		RAMMB:  16384,
+		Nested: true,
+		GUI:    true,
+	}, false, prof.THVKVMBoot, "/tmp/nbd.sock", "fd:3", "/tmp/ser.log", "gui=on")
+	if i := slices.Index(defaultArgs, "--firmware"); i < 0 || i+1 >= len(defaultArgs) || defaultArgs[i+1] != "uefi" {
+		t.Errorf("default --firmware = %v, want %q", defaultArgs, "uefi")
+	}
+
 	opts := Options{
 		FirmwareDir: fwDir,
 		CPUs:        8,
