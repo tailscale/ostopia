@@ -248,6 +248,9 @@ $steps = @(
         & bcdedit.exe /timeout 0 | Out-Null
     }},
     @{ Name = 'Mark complete and shut down';  Action = {
+        # Clear cached display modes recorded during QEMU build boots so
+        # BasicDisplay.sys adopts whatever UEFI GOP resolution the VMM offers.
+        Remove-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration\*' -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -Path C:\oobe-complete.txt -ItemType File -Value (Get-Date -Format o) -Force
     }}
 )

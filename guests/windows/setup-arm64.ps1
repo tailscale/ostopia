@@ -171,6 +171,10 @@ $steps = @(
         # Enable Remote Desktop for interactive bridged sessions.
         Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
         Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
+
+        # Clear cached display modes recorded during QEMU build boots so
+        # BasicDisplay.sys adopts whatever UEFI GOP resolution the VMM offers.
+        Remove-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration\*' -Recurse -Force -ErrorAction SilentlyContinue
     }}
 )
 

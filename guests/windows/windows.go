@@ -517,7 +517,7 @@ func settleNitroUEFI(ctx context.Context, tc *buildy.TargetContext, disk string)
 		vm.Kill()
 		return err
 	}
-	_ = qemubuild.SSHRun(sc, "Stop-Computer -Force", tc.Logf)
+	_ = qemubuild.SSHRun(sc, "Remove-Item 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Configuration\\*' -Recurse -Force -ErrorAction SilentlyContinue; Stop-Computer -Force", tc.Logf)
 	sc.Close()
 	if err := vm.Wait(2 * time.Minute); err != nil {
 		vm.Kill()
