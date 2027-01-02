@@ -250,6 +250,13 @@ func BuildQEMUArgs(
 		cpu = prof.QEMUCPU
 	}
 	cpus := prof.CPUs
+	if opts.CPUs > 0 {
+		cpus = opts.CPUs
+	}
+	ramMB := prof.RAMMB
+	if opts.RAMMB > 0 {
+		ramMB = opts.RAMMB
+	}
 	if spec.OS == "reactos" {
 		if strings.Contains(machine, "accel=tcg") {
 			// Under TCG (e.g. OSTOPIA_QEMU_TCG=1 on nested-KVM CI runners or
@@ -271,7 +278,7 @@ func BuildQEMUArgs(
 		"-machine", machine,
 		"-cpu", cpu,
 		"-smp", strconv.Itoa(cpus),
-		"-m", strconv.Itoa(prof.RAMMB),
+		"-m", strconv.Itoa(ramMB),
 		"-nodefaults",
 	}
 	hasRNG := false

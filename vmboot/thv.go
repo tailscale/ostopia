@@ -51,6 +51,14 @@ func buildTHVArgsForOS(
 	bootMode BootMode,
 	nbdSock, tapName, serialLog, displaySock string,
 ) []string {
+	cpus := prof.CPUs
+	if opts.CPUs > 0 {
+		cpus = opts.CPUs
+	}
+	ramMB := prof.RAMMB
+	if opts.RAMMB > 0 {
+		ramMB = opts.RAMMB
+	}
 	if bootMode == BootMacOSVZ {
 		if hostOS != "darwin" || nitro || img == nil || img.Disk == "" {
 			return nil
@@ -61,8 +69,8 @@ func buildTHVArgsForOS(
 		}
 		return []string{
 			"--macos-vz", "dir=" + filepath.Dir(img.Disk),
-			"--cpus", fmt.Sprintf("boot=%d", prof.CPUs),
-			"--memory", fmt.Sprintf("size=%dM", prof.RAMMB),
+			"--cpus", fmt.Sprintf("boot=%d", cpus),
+			"--memory", fmt.Sprintf("size=%dM", ramMB),
 			"--disk", diskArg,
 			"--net", fmt.Sprintf("tap=%s,mac=%s", tapName, guestnet.DefaultGuestMAC.String()),
 			"--console", "off",
@@ -91,7 +99,6 @@ func buildTHVArgsForOS(
 		}
 	}
 
-	cpus := prof.CPUs
 	if nitro && cpus%2 != 0 {
 		cpus++
 	}
@@ -108,9 +115,12 @@ func buildTHVArgsForOS(
 	if !nitro && prof.DisableSSE && (spec.Arch == "amd64" || spec.Arch == "386") {
 		cpuArg += ",sse=off"
 	}
+	if !nitro && opts.Nested {
+		cpuArg += ",nested=on"
+	}
 	args = append(args,
 		"--cpus", cpuArg,
-		"--memory", fmt.Sprintf("size=%dM", prof.RAMMB),
+		"--memory", fmt.Sprintf("size=%dM", ramMB),
 	)
 	if !nitro {
 		args = append(args, "--guest-reset-action=exit-vmm")
@@ -242,17 +252,28 @@ func findFirmwareForTHV(dir, thvBin, name string) string {
 			filepath.Join(thvDir, name),
 			filepath.Join(thvDir, "firmware", name),
 		)
+		// Also check the repo root when thvBin lives under target/release/thv.
+		if repoRoot := filepath.Dir(filepath.Dir(thvDir)); repoRoot != "" && repoRoot != thvDir {
+			candidates = append(candidates,
+				filepath.Join(repoRoot, name),
+				filepath.Join(repoRoot, "firmware", name),
+			)
+		}
 	}
 	home := UserHome()
 	candidates = append(candidates,
 		filepath.Join(home, ".cache", "thv", name),
+		filepath.Join(home, "src", "github.com", "tailscale", "thv", name),
+		filepath.Join(home, "src", "github.com", "tailscale", "thv", "firmware", name),
+		filepath.Join(home, "src", "thv", name),
+		filepath.Join(home, "src", "thv", "firmware", name),
 		filepath.Join(home, "src", "nitrosand", "efi", name),
+		filepath.Join("/opt/homebrew/share/thv", name),
+		filepath.Join("/opt/homebrew/share/cloud-hypervisor", name),
+		filepath.Join("/usr/local/share/thv", name),
 		filepath.Join("/usr/share/seabios", name),
 		filepath.Join("/usr/share/thv", name),
 		filepath.Join("/usr/share/cloud-hypervisor", name),
-		filepath.Join("/usr/local/share/thv", name),
-		filepath.Join(home, "src", "thv", name),
-		filepath.Join(home, "src", "thv", "firmware", name),
 		filepath.Join("/opt/nitro-sandbox", name),
 	)
 	for _, p := range candidates {
@@ -317,6 +338,16 @@ func bootTHV(
 	args := BuildTHVArgs(spec, img, prof, opts, nitro, bootMode, nbdURI, tapSpec, serialLog, displaySpec)
 	if args == nil {
 		runCleanups()
+		if !nitro && bootMode == BootUEFI {
+			fwName := "CLOUDHV.fd"
+			if spec.Arch == "arm64" {
+				fwName = "CLOUDHV_EFI.fd"
+			}
+			return nil, fmt.Errorf("missing required UEFI firmware %s for %s (pass --firmware-dir or place %s in ~/.cache/thv/)", fwName, spec.ID(), fwName)
+		}
+		if !nitro && bootMode == BootBIOS {
+			return nil, fmt.Errorf("missing required BIOS firmware bios-256k.bin for %s (pass --firmware-dir or place bios-256k.bin in ~/.cache/thv/)", spec.ID())
+		}
 		return nil, fmt.Errorf("missing required firmware or kernel for %s (%s)", spec.ID(), bootMode)
 	}
 	logf("running: %s %s", opts.THVBin, strings.Join(args, " "))

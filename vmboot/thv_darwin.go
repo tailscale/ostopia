@@ -59,12 +59,16 @@ func ResolveTHVDisplay(tmpDir string, spec image.Spec, opts Options, nitro bool)
 	if opts.VNC != "" {
 		return "vnc=" + opts.VNC, "", opts.VNC, nil
 	}
-	wantGUI := opts.GUI || opts.DisplaySocket != ""
-	if wantGUI || spec.OS == "android" {
-		sock := opts.DisplaySocket
-		if sock == "" {
-			sock = filepath.Join(tmpDir, "thv-display.sock")
-		}
+	if opts.DisplaySocket != "" {
+		return "socket=" + opts.DisplaySocket, opts.DisplaySocket, "", nil
+	}
+	if opts.GUI {
+		return "gui=on", "", "", nil
+	}
+	if spec.OS == "android" {
+		// Attach a headless display scanout so Android SurfaceFlinger finishes
+		// booting without opening a native macOS window.
+		sock := filepath.Join(tmpDir, "thv-display.sock")
 		return sock, sock, "", nil
 	}
 	return "", "", "", nil

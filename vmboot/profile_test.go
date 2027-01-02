@@ -4,6 +4,8 @@
 package vmboot
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -49,6 +51,50 @@ func TestParseBackend(t *testing.T) {
 	if _, err := ParseBackend("bogus"); err == nil {
 		t.Fatal("expected error for unknown backend")
 	}
+	for _, alias := range []string{"thv", "thv-whpx", "thv-hvf", "thv-vz"} {
+		got, err := ParseBackend(alias)
+		if err != nil || got != BackendTHVKVM {
+			t.Errorf("ParseBackend(%q) = (%q, %v), want %q", alias, got, err, BackendTHVKVM)
+		}
+	}
+}
+
+func TestBuildTHVArgsNestedAndOverrides(t *testing.T) {
+	fwDir := t.TempDir()
+	spec := image.Spec{OS: "windows", Distro: "client", Version: "11", Arch: "arm64"}
+	prof, ok := ProfileFor(spec)
+	if !ok {
+		t.Fatalf("ProfileFor(%s) = false", spec)
+	}
+	img := &image.Image{Disk: "/tmp/disk.qcow2"}
+
+	fwPath := filepath.Join(fwDir, "CLOUDHV_EFI.fd")
+	if err := os.WriteFile(fwPath, []byte("fw"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := Options{
+		FirmwareDir: fwDir,
+		CPUs:        8,
+		RAMMB:       16384,
+		Nested:      true,
+		GUI:         true,
+	}
+	args := buildTHVArgsForOS("darwin", spec, img, prof, opts, false, prof.THVKVMBoot, "/tmp/nbd.sock", "fd:3", "/tmp/ser.log", "gui=on")
+	if args == nil {
+		t.Fatal("buildTHVArgsForOS returned nil")
+	}
+	checkArg := func(flag, want string) {
+		t.Helper()
+		i := slices.Index(args, flag)
+		if i < 0 || i+1 >= len(args) || args[i+1] != want {
+			t.Errorf("%s = %v, want %q", flag, args, want)
+		}
+	}
+	checkArg("--cpus", "boot=8,nested=on")
+	checkArg("--memory", "size=16384M")
+	checkArg("--display", "gui=on,width=1280,height=800")
+	checkArg("--firmware", fwPath)
 }
 
 func TestProfileExpectedBootConfig(t *testing.T) {

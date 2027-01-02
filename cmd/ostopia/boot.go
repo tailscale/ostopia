@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -46,6 +47,9 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		displaySocket = fs.String("display-socket", "", "Unix socket path for thv yardparty deskipc display/input server; implies --gui")
 		displayWidth  = fs.Int("display-width", 1280, "display width in pixels for thv --display")
 		displayHeight = fs.Int("display-height", 800, "display height in pixels for thv --display")
+		cpus          = fs.Int("cpus", 0, "override guest vCPU count (0 = image profile default)")
+		ram           = fs.String("ram", "", "override guest RAM size, e.g. 16G, 16384M, or MiB integer (empty = image profile default)")
+		nested        = fs.Bool("nested", false, "enable nested virtualization on thv (--cpus ...,nested=on)")
 		progress      = fs.Bool("progress", true, "show live inline download/boot status and guest console tail until SSH is ready")
 		verbose       = fs.Bool("verbose", false, "stream detailed VMM and SSH output")
 	)
@@ -129,6 +133,15 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		}
 	}
 
+	var ramMB int
+	if *ram != "" {
+		var err error
+		ramMB, err = parseRAMMB(*ram)
+		if err != nil {
+			return err
+		}
+	}
+
 	opts := vmboot.Options{
 		Backends:      backends,
 		Timeout:       *timeout,
@@ -143,13 +156,20 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		DisplaySocket: *displaySocket,
 		DisplayWidth:  *displayWidth,
 		DisplayHeight: *displayHeight,
+		CPUs:          *cpus,
+		RAMMB:         ramMB,
+		Nested:        *nested,
 		Verbose:       *verbose,
 		LogWriter:     os.Stderr,
 	}
 
 	label := target.OCIRef
 	if label == "" {
-		label = filepath.Base(filepath.Dir(target.ImageDir))
+		if target.TailcatRef != "" {
+			label = "tailcat"
+		} else {
+			label = filepath.Base(filepath.Dir(target.ImageDir))
+		}
 	}
 	var bp *bootProgress
 	if *progress && !*verbose {
@@ -209,6 +229,40 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 	<-ctx.Done()
 	fmt.Fprintf(os.Stderr, "\n==> Shutting down %s...\n", vm.Spec.ID())
 	return nil
+}
+
+// parseRAMMB parses a guest RAM size such as "16G", "16GiB", "16384M",
+// "16384MiB", or a bare MiB integer into MiB.
+func parseRAMMB(s string) (int, error) {
+	raw := strings.TrimSpace(s)
+	if raw == "" {
+		return 0, nil
+	}
+	upper := strings.ToUpper(raw)
+	mult := 1
+	numStr := upper
+	switch {
+	case strings.HasSuffix(upper, "GIB"):
+		mult = 1024
+		numStr = strings.TrimSuffix(upper, "GIB")
+	case strings.HasSuffix(upper, "GB"):
+		mult = 1024
+		numStr = strings.TrimSuffix(upper, "GB")
+	case strings.HasSuffix(upper, "G"):
+		mult = 1024
+		numStr = strings.TrimSuffix(upper, "G")
+	case strings.HasSuffix(upper, "MIB"):
+		numStr = strings.TrimSuffix(upper, "MIB")
+	case strings.HasSuffix(upper, "MB"):
+		numStr = strings.TrimSuffix(upper, "MB")
+	case strings.HasSuffix(upper, "M"):
+		numStr = strings.TrimSuffix(upper, "M")
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(numStr))
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("invalid --ram value %q (want e.g. 16G, 16384M, or MiB integer)", s)
+	}
+	return n * mult, nil
 }
 
 // isPublicGHCRImage reports whether spec has its own OCI image published by

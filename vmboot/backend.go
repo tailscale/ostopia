@@ -47,7 +47,7 @@ func ParseBackend(s string) (Backend, error) {
 	switch b {
 	case BackendQEMU, BackendFirecracker, BackendTHVKVM, BackendTHVNitro, BackendMantsana:
 		return b, nil
-	case "thv", "thv-whpx":
+	case "thv", "thv-whpx", "thv-hvf", "thv-vz":
 		return BackendTHVKVM, nil
 	default:
 		return "", fmt.Errorf("unknown backend %q (want qemu, firecracker, thv-kvm, thv-nitro, or mantsana)", s)
@@ -105,6 +105,15 @@ type Options struct {
 	// dimensions in pixels for thv --display (default 1280x800).
 	DisplayWidth  int
 	DisplayHeight int
+
+	// CPUs and RAMMB, when positive, override the guest profile's default
+	// vCPU count and memory size (in MiB).
+	CPUs  int
+	RAMMB int
+
+	// Nested, when true, enables nested virtualization on thv (appending
+	// ",nested=on" to --cpus for non-Nitro runs).
+	Nested bool
 
 	// Verbose streams detailed VMM and SSH output to LogWriter.
 	Verbose bool

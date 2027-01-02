@@ -227,6 +227,12 @@ func Boot(ctx context.Context, target BootTarget, opts Options) (*RunningVM, err
 		cleanupLazy()
 		return nil, fmt.Errorf("no VM profile for image spec %q", spec.ID())
 	}
+	if opts.CPUs > 0 {
+		prof.CPUs = opts.CPUs
+	}
+	if opts.RAMMB > 0 {
+		prof.RAMMB = opts.RAMMB
+	}
 
 	be, err := PickBootBackend(spec, prof, diskSrc != nil, opts)
 	if err != nil {
