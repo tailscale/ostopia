@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -156,7 +157,11 @@ func runTest(reg *ostopia.Registry, args []string) error {
 				targets = append(targets, testTarget{ociRef: name, spec: overrideSpec})
 				continue
 			}
-			b := reg.Lookup(name)
+			wantArch := *arch
+			if wantArch == "" {
+				wantArch = runtime.GOARCH
+			}
+			b := reg.LookupForArch(name, wantArch)
 			if b == nil {
 				return fmt.Errorf("unknown image %q", name)
 			}

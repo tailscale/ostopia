@@ -240,6 +240,39 @@ func (r *Registry) Lookup(name string) Builder {
 	return nil
 }
 
+// LookupForArch finds a builder by canonical Spec.ID() or alias, preferring
+// the sibling variant matching arch when name does not carry an explicit
+// architecture suffix (such as "-amd64" or "-arm64") and a matching sibling is
+// registered.
+func (r *Registry) LookupForArch(name, arch string) Builder {
+	b := r.Lookup(name)
+	if b == nil || arch == "" {
+		return b
+	}
+	if _, exactID := r.byID[name]; exactID || hasArchSuffix(name) {
+		return b
+	}
+	spec := b.Spec()
+	if spec.Arch == arch {
+		return b
+	}
+	want := spec
+	want.Arch = arch
+	if sib, ok := r.byID[want.ID()]; ok {
+		return sib
+	}
+	return b
+}
+
+func hasArchSuffix(name string) bool {
+	for _, suf := range []string{"-amd64", "-arm64", "-s390x", "-ppc64", "-386", "-i386", "-riscv64"} {
+		if strings.HasSuffix(name, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 // CompareImageID compares two hyphen-separated image IDs component by
 // component without allocating. When corresponding components both begin with
 // an ASCII digit and parse as floating-point numbers, they are compared

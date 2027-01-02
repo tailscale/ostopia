@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -97,13 +98,19 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		} else if oci.IsRef(arg) {
 			target.OCIRef = arg
 		} else {
-			b := reg.Lookup(arg)
+			wantArch := *arch
+			if wantArch == "" {
+				wantArch = runtime.GOARCH
+			}
+			b := reg.LookupForArch(arg, wantArch)
 			if b == nil {
 				return fmt.Errorf("unknown image %q (run 'ostopia boot list' to see available images and ghcr.io refs)", arg)
 			}
 			spec := b.Spec()
 			diskSpec := vmboot.DiskImageSpec(spec)
-			target.Spec = spec
+			if diskSpec != spec {
+				target.Spec = spec
+			}
 			if !*remoteOnly {
 				if img, err := image.ResolveVersion(outRoot, diskSpec, image.Version(*version)); err == nil {
 					target.ImageDir = filepath.Dir(img.Disk)

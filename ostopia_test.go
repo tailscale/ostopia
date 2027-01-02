@@ -55,6 +55,51 @@ func TestRegistryAliasesAndFilter(t *testing.T) {
 	}
 }
 
+func TestRegistryLookupForArch(t *testing.T) {
+	r := NewRegistry()
+	r.Register(stubBuilder{
+		spec:    image.Spec{OS: "linux", Distro: "ubuntu", Version: "26.04", Arch: "amd64"},
+		aliases: []string{"ubuntu", "ubuntu-26.04", "ubuntu-amd64"},
+	})
+	r.Register(stubBuilder{
+		spec:    image.Spec{OS: "linux", Distro: "ubuntu", Version: "26.04", Arch: "arm64"},
+		aliases: []string{"ubuntu-arm64"},
+	})
+	r.Register(stubBuilder{
+		spec:    image.Spec{OS: "windows", Distro: "client", Version: "11", Arch: "arm64"},
+		aliases: []string{"windows-11"},
+	})
+	r.Register(stubBuilder{
+		spec: image.Spec{OS: "windows", Distro: "client", Version: "11", Arch: "amd64"},
+	})
+	r.Register(stubBuilder{
+		spec:    image.Spec{OS: "haiku", Version: "r1beta6", Arch: "amd64"},
+		aliases: []string{"haiku"},
+	})
+
+	cases := []struct {
+		name string
+		arch string
+		want string
+	}{
+		{"ubuntu", "arm64", "linux-ubuntu-26.04-arm64"},
+		{"ubuntu", "amd64", "linux-ubuntu-26.04-amd64"},
+		{"ubuntu-26.04", "arm64", "linux-ubuntu-26.04-arm64"},
+		{"ubuntu-amd64", "arm64", "linux-ubuntu-26.04-amd64"},
+		{"ubuntu-arm64", "amd64", "linux-ubuntu-26.04-arm64"},
+		{"linux-ubuntu-26.04-amd64", "arm64", "linux-ubuntu-26.04-amd64"},
+		{"windows-11", "arm64", "windows-client-11-arm64"},
+		{"windows-11", "amd64", "windows-client-11-amd64"},
+		{"haiku", "arm64", "haiku-r1beta6-amd64"},
+	}
+	for _, tc := range cases {
+		got := r.LookupForArch(tc.name, tc.arch)
+		if got == nil || got.Spec().ID() != tc.want {
+			t.Errorf("LookupForArch(%q, %q) = %v, want %q", tc.name, tc.arch, got, tc.want)
+		}
+	}
+}
+
 func TestDownloadHTTPAndGzipVerify(t *testing.T) {
 	wantBody := []byte("ostopia image payload")
 	var gz bytes.Buffer
