@@ -103,10 +103,21 @@ func TestBuildTHVArgsNestedAndOverrides(t *testing.T) {
 			t.Errorf("%s = %v, want %q", flag, args, want)
 		}
 	}
-	checkArg("--cpus", "boot=8,nested=on")
+	checkArg("--cpus", "boot=8,kvm_hyperv=on,nested=on")
 	checkArg("--memory", "size=16384M")
 	checkArg("--display", "gui=on,width=1280,height=800")
 	checkArg("--firmware", fwPath)
+
+	// Linux arm64 --nested must NOT pass kvm_hyperv=on so ID registers stay unclamped.
+	linSpec := image.Spec{OS: "linux", Distro: "debian", Version: "13", Arch: "arm64"}
+	linProf, ok := ProfileFor(linSpec)
+	if !ok {
+		t.Fatalf("ProfileFor(%s) = false", linSpec)
+	}
+	linArgs := buildTHVArgsForOS("darwin", linSpec, img, linProf, Options{CPUs: 8, RAMMB: 16384, Nested: true}, false, linProf.THVKVMBoot, "/tmp/nbd.sock", "fd:3", "/tmp/ser.log", "")
+	if i := slices.Index(linArgs, "--cpus"); i < 0 || i+1 >= len(linArgs) || linArgs[i+1] != "boot=8,nested=on" {
+		t.Errorf("linux arm64 --nested --cpus = %v, want %q", linArgs, "boot=8,nested=on")
+	}
 }
 
 func TestProfileExpectedBootConfig(t *testing.T) {

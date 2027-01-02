@@ -106,7 +106,7 @@ func buildTHVArgsForOS(
 		cpus = 2
 	}
 	cpuArg := fmt.Sprintf("boot=%d", cpus)
-	if !nitro && prof.THVHyperV {
+	if !nitro && (prof.THVHyperV || (spec.OS == "windows" && opts.Nested)) {
 		cpuArg += ",kvm_hyperv=on"
 	}
 	if !nitro && prof.DisableCET && (spec.Arch == "amd64" || spec.Arch == "386") {
