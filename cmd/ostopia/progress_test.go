@@ -135,3 +135,25 @@ func TestFormatTailcatStatsLine(t *testing.T) {
 		t.Fatalf("formatTailcatSummary = %q, want %q", gotSum, wantSum)
 	}
 }
+
+func TestFaultProgressTransientLine(t *testing.T) {
+	var buf bytes.Buffer
+	fp := &faultProgress{
+		w:       &buf,
+		widthFn: func() int { return 100 },
+		tty:     true,
+		stopCh:  make(chan struct{}),
+		doneCh:  make(chan struct{}),
+	}
+	close(fp.doneCh)
+
+	// Simulate an active line followed by idle timeout and Stop cleanup.
+	fp.visible = true
+	fp.Stop()
+	if got := buf.String(); got != "\r\x1b[K" {
+		t.Fatalf("Stop() wrote %q, want %q", got, "\r\x1b[K")
+	}
+	if fp.visible {
+		t.Fatal("expected visible=false after Stop")
+	}
+}

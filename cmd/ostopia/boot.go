@@ -236,8 +236,12 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 		fmt.Fprintf(os.Stderr, "    VNC: %s\n", *vnc)
 	}
 
+	fp := newFaultProgress(os.Stderr, vm.LazyDisk, vm.RemoteImage, *progress && !*verbose)
+	defer fp.Stop()
+
 	if *cmdStr != "" {
 		out, err := vm.RunSSH(*cmdStr)
+		fp.Stop()
 		if out != "" {
 			fmt.Print(out)
 		}
@@ -246,6 +250,7 @@ func runBoot(reg *ostopia.Registry, args []string) error {
 
 	fmt.Fprintf(os.Stderr, "==> VM is running; press Ctrl-C to power off and clean up.\n")
 	<-ctx.Done()
+	fp.Stop()
 	fmt.Fprintf(os.Stderr, "\n==> Shutting down %s...\n", vm.Spec.ID())
 	return nil
 }

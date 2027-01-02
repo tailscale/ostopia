@@ -143,7 +143,7 @@ func ProfileFor(spec image.Spec) (Profile, bool) {
 			PoweroffCmd:  "Stop-Computer -Force",
 			RAMMB:        4096,
 			CPUs:         4,
-			SmokeCmds:    []string{`cmd /c ver`, `git --version`},
+			SmokeCmds:    []string{`cmd /c ver`, `pwsh -NoProfile -Command "$PSVersionTable.PSVersion"`, `git --version`},
 			Backends:     []Backend{BackendQEMU, BackendTHVKVM, BackendTHVNitro},
 			QEMUBoot:     qemuBoot,
 			THVKVMBoot:   thvKVM,

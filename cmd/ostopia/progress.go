@@ -473,3 +473,149 @@ func truncateRunes(s string, maxRunes int) string {
 	}
 	return b.String()
 }
+
+const faultProgressIdleHide = 1500 * time.Millisecond
+
+// faultProgress renders a transient single-line stderr status indicator while
+// a booted VM is actively faulting remote disk blocks (or still streaming
+// boot-extents) over tailcat or OCI, and erases the line once disk activity
+// goes quiet or [faultProgress.Stop] is called.
+type faultProgress struct {
+	w       io.Writer
+	widthFn func() int
+	tty     bool
+	lazy    *oci.LazyDisk
+	remote  *tailcatimg.RemoteImage
+
+	mu          sync.Mutex
+	lastFetches int64
+	lastBERead  int64
+	lastActive  time.Time
+	visible     bool
+	tick        int
+	stopped     bool
+
+	stopCh chan struct{}
+	doneCh chan struct{}
+}
+
+func newFaultProgress(out *os.File, lazy *oci.LazyDisk, remote *tailcatimg.RemoteImage, enabled bool) *faultProgress {
+	tty := enabled && (lazy != nil || remote != nil) && isTerminalFile(out)
+	fp := &faultProgress{
+		w:       out,
+		widthFn: func() int { return terminalWidth(out) },
+		tty:     tty,
+		lazy:    lazy,
+		remote:  remote,
+		stopCh:  make(chan struct{}),
+		doneCh:  make(chan struct{}),
+	}
+	if remote != nil {
+		st := remote.Stats()
+		fp.lastFetches = st.RangeFetches
+		fp.lastBERead = st.BootExtentsBytesRead
+	} else if lazy != nil {
+		st := lazy.Stats()
+		fp.lastFetches = st.RangeFetches
+		fp.lastBERead = st.BootExtentsBytesRead
+	}
+	if tty {
+		go fp.loop()
+	} else {
+		close(fp.doneCh)
+	}
+	return fp
+}
+
+func (fp *faultProgress) loop() {
+	defer close(fp.doneCh)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-fp.stopCh:
+			return
+		case now := <-ticker.C:
+			fp.mu.Lock()
+			if !fp.stopped {
+				fp.stepLocked(now)
+			}
+			fp.mu.Unlock()
+		}
+	}
+}
+
+func (fp *faultProgress) stepLocked(now time.Time) {
+	var (
+		line    string
+		fetches int64
+		pending int64
+		beRead  int64
+		beBusy  bool
+	)
+	if fp.remote != nil {
+		st := fp.remote.Stats()
+		fetches = st.RangeFetches
+		pending = st.PendingFetches
+		beRead = st.BootExtentsBytesRead
+		beBusy = st.BootExtentsTotalBytes > 0 && !st.BootExtentsDone
+		line = formatTailcatStatsLine(st)
+	} else if fp.lazy != nil {
+		st := fp.lazy.Stats()
+		fetches = st.RangeFetches
+		pending = st.PendingFetches
+		beRead = st.BootExtentsBytesRead
+		beBusy = st.BootExtentsTotalBytes > 0 && !st.BootExtentsDone
+		line = formatOCIStatsLine(st)
+	} else {
+		return
+	}
+
+	if pending > 0 || beBusy || fetches != fp.lastFetches || beRead != fp.lastBERead {
+		fp.lastFetches = fetches
+		fp.lastBERead = beRead
+		fp.lastActive = now
+	}
+
+	active := !fp.lastActive.IsZero() && now.Sub(fp.lastActive) < faultProgressIdleHide
+	if active {
+		fp.tick++
+		spin := spinnerFrames[fp.tick%len(spinnerFrames)]
+		maxCols := max(40, fp.widthFn()-1)
+		msg := truncateRunes(spin+" "+line, maxCols)
+		fmt.Fprintf(fp.w, "\r%s\x1b[K", msg)
+		fp.visible = true
+	} else if fp.visible {
+		fmt.Fprint(fp.w, "\r\x1b[K")
+		fp.visible = false
+	}
+}
+
+// Stop halts background polling and erases any transient status line so
+// subsequent stdout or stderr output starts on a clean line.
+func (fp *faultProgress) Stop() {
+	if fp == nil {
+		return
+	}
+	fp.mu.Lock()
+	if fp.stopped {
+		fp.mu.Unlock()
+		return
+	}
+	fp.stopped = true
+	isTTY := fp.tty
+	fp.mu.Unlock()
+
+	if isTTY {
+		close(fp.stopCh)
+		<-fp.doneCh
+
+		fp.mu.Lock()
+		if fp.visible {
+			fmt.Fprint(fp.w, "\r\x1b[K")
+			fp.visible = false
+		}
+		fp.mu.Unlock()
+	}
+}
