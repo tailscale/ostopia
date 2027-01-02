@@ -399,8 +399,7 @@ func bootTHV(
 		}, prof, logf)
 	}
 	if err != nil {
-		_ = cmd.Process.Kill()
-		<-exited
+		stopTHVProcess(cmd.Process, exited, 500*time.Millisecond)
 		runCleanups()
 		return nil, err
 	}
@@ -412,8 +411,7 @@ func bootTHV(
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", wantSSHPort))
 		if err != nil {
 			_ = sc.Close()
-			_ = cmd.Process.Kill()
-			<-exited
+			stopTHVProcess(cmd.Process, exited, 500*time.Millisecond)
 			runCleanups()
 			return nil, fmt.Errorf("listening local SSH forwarder: %w", err)
 		}
@@ -443,15 +441,29 @@ func bootTHV(
 				select {
 				case <-exited:
 				case <-time.After(10 * time.Second):
-					_ = cmd.Process.Kill()
-					<-exited
+					stopTHVProcess(cmd.Process, exited, 500*time.Millisecond)
 				}
 			} else {
-				_ = cmd.Process.Kill()
-				<-exited
+				stopTHVProcess(cmd.Process, exited, 500*time.Millisecond)
 			}
 			runCleanups()
 			return nil
 		},
 	}, nil
+}
+
+// stopTHVProcess asks a running thv process to shut down cleanly with SIGINT
+// on Unix so it can flush vCPU shutdown state and logs, falling back to Kill
+// if it does not exit within grace.
+func stopTHVProcess(proc *os.Process, exited <-chan error, grace time.Duration) {
+	if runtime.GOOS != "windows" && grace > 0 {
+		_ = proc.Signal(os.Interrupt)
+		select {
+		case <-exited:
+			return
+		case <-time.After(grace):
+		}
+	}
+	_ = proc.Kill()
+	<-exited
 }
