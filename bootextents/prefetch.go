@@ -77,10 +77,11 @@ type PrefetchOptions struct {
 }
 
 // MaxPrefetchBytes is the most extent data a Prefetch loads into memory. A
-// boot extents file listing more is ignored, as it's surely from a bug in
-// recording it, and loading it could exhaust memory. As of 2026-12, Android's
-// boot extents are ~650 MB (the largest image).
-const MaxPrefetchBytes = 1 << 30
+// boot extents file listing more is ignored, as it is likely from a bug in
+// recording it, and loading it could exhaust memory. Windows 11 and macOS
+// images can exceed 1 GiB of uncompressed boot extents (~1.3 GiB), so cap at
+// 4 GiB.
+const MaxPrefetchBytes = 4 << 30
 
 // maxPrefetchBytes is the active limit, overridable by tests.
 var maxPrefetchBytes int64 = MaxPrefetchBytes
